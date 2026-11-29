@@ -332,3 +332,63 @@ async fn a_conversations_messages_are_embedded_in_its_sandbox_and_found_by_words
         .unwrap();
     assert!(r.hits.is_empty(), "{r:?}");
 }
+
+/// `axis` with `w` of `other` mixed in, normalised: cosine distance 1 - 1/sqrt(1 + w^2) from `unit(axis, None)`.
+fn mix(axis: usize, other: usize, w: f32) -> Vec<f32> {
+    let mut v = vec![0.0_f32; DIMENSIONS];
+    v[axis] = 1.0;
+    v[other] = w;
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / norm).collect()
+}
+
+/// A conversation in Recently deleted takes no part in the meaning half: its near messages neither show up nor set the
+/// bar (`nearest`) that drops a live conversation's hits, nor fill the page before the deleted ones are dropped.
+#[tokio::test]
+async fn a_deleted_conversations_vectors_neither_show_nor_crowd_out_live_hits() {
+    let db = common::fresh_db("search_deleted").await;
+    let t = common::Tokens::new();
+    let a = common::replica(&db.url, &t).await;
+    let live = Sandbox::leased(&a, ALICE).await;
+    let gone = Sandbox::leased(&a, ALICE).await;
+    async fn put(s: &Sandbox, seq: i64, v: Vec<f32>) {
+        let put = EmbeddingsPut {
+            model: MODEL.into(),
+            items: vec![EmbeddingVector {
+                seq: seq as u64,
+                chunk: 0,
+                vector: v,
+            }],
+        };
+        s.calls().embeddings_put(&put).await.unwrap();
+    }
+    let l = ev::append1(a.pool(), ALICE, live.conversation, ev::user_sent("l1", "the bus timetable")).await;
+    put(&live, l, mix(1, 3, 0.8)).await; // about 0.22 from the query
+    // the deleted conversation: more near messages than a page holds, each nearer than the live one
+    let mut near = Vec::new();
+    for i in 0..4 {
+        near.push(ev::append1(a.pool(), ALICE, gone.conversation, ev::user_sent(&format!("g{i}"), "a near message")).await);
+    }
+    for (i, seq) in near.iter().enumerate() {
+        put(&gone, *seq, mix(1, 2 + 10 * (i + 1), 0.05)).await; // about 0.001 from the query
+    }
+    let pigeon = a.pigeon();
+    let alice = pigeon.person(ALICE);
+    let q = || ConversationSearchRequest {
+        limit: Some(1),
+        ..search("nothing matches these words", Some(unit(1, None)))
+    };
+    // while both are live, the deleted-to-be conversation's messages are the nearest and set the bar
+    let r = alice.conversation_search(&q()).await.unwrap();
+    assert_eq!(r.hits.len(), 1, "{r:?}");
+    assert_eq!(r.hits[0].conversation_id, gone.conversation, "{r:?}");
+
+    alice.delete_conversation(gone.conversation).await.unwrap();
+    let r = alice.conversation_search(&q()).await.unwrap();
+    assert!(r.semantic, "{r:?}");
+    assert_eq!(
+        r.hits.iter().map(|h| (h.conversation_id, h.matched.as_str())).collect::<Vec<_>>(),
+        vec![(live.conversation, "meaning")],
+        "the live conversation's message is found once the near ones are deleted: {r:?}"
+    );
+}

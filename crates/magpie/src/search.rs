@@ -418,7 +418,8 @@ pub async fn conversation_search(
                 }
             })
             .collect();
-        // the meaning half: the nearest pieces of the person's messages
+        // the meaning half: the nearest pieces of the person's messages in their live conversations (a deleted
+        // conversation's vectors stay until its purge, and must neither show nor set the bar for the live ones)
         let mut semantic = false;
         let mut by_meaning: Vec<(Found, f64)> = Vec::new();
         if let Some((model, vec)) = query_vec {
@@ -428,6 +429,7 @@ pub async fn conversation_search(
                 .query(
                     "select m.conversation_id, m.seq, m.piece_start, (m.vec <=> ($2::text)::vector)::float8 as d
                      from embeddings m where m.person = $1 and m.model = $3
+                       and m.conversation_id in (select id from conversations where person = $1 and deleted_at is null)
                      order by m.vec <=> ($2::text)::vector limit $4",
                     &[person, vec, model, &(HALF * 2)],
                 )
