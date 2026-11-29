@@ -364,9 +364,10 @@ pub struct Placed {
 }
 
 /// Places the uploads `m` names (the person's, unattached, locked) under `uploads/` of the conversation's
-/// workspace: each gets a name no upload of the conversation has, nor any path in `planned` (the paths of messages
-/// on their way into the running turn, src/turns/midturn.rs). Nothing is written: [`attach`] makes them the
-/// conversation's.
+/// workspace: each gets a name no upload of the conversation has, no message of its timeline names (a continued
+/// share's copied messages name the source's attachments, which its cloned workspace holds, with no upload row of
+/// this conversation), nor any path in `planned` (the paths of messages on their way into the running turn,
+/// src/turns/midturn.rs). Nothing is written: [`attach`] makes them the conversation's.
 ///
 /// # Errors
 /// 400 `unknown_upload`; a statement error.
@@ -380,7 +381,11 @@ pub async fn place(
     let (images, files) = uploads(tx, person, m).await?;
     let mut taken: HashSet<String> = tx
         .query(
-            "select workspace_path from uploads where conversation_id = $1 and workspace_path is not null",
+            "select workspace_path from uploads where conversation_id = $1 and workspace_path is not null
+             union
+             select a->>'path' from events e,
+               jsonb_array_elements(coalesce(e.data->'images', '[]') || coalesce(e.data->'files', '[]')) a
+             where e.conversation_id = $1 and e.kind = 'user.sent' and a->>'path' is not null",
             &[&conversation],
         )
         .await?
