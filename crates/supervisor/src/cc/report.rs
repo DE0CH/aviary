@@ -747,6 +747,7 @@ mod tests {
             turn_id: turn,
             origin: magpie_api::turns::TurnOrigin::Agent,
             at,
+            by: None,
         }));
         r.push(Item::state(turn, state(ReportedState::Running)));
         r.push(Item::state(turn, state(ReportedState::Completed)));
@@ -851,6 +852,7 @@ mod tests {
             turn_id: agent,
             origin: magpie_api::turns::TurnOrigin::Agent,
             at: magpie_api::Timestamp::now(),
+            by: None,
         }));
         r.push(Item::state(agent, end()));
         assert!(drained(&r, &clock).await);

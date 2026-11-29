@@ -994,3 +994,46 @@ async fn a_person_picks_the_conversations_model() {
         .unwrap_err();
     assert_eq!(code(&e), ErrorCode::NotFound);
 }
+
+/// An attachment never takes a path a message of the conversation already names, though no upload row of the
+/// conversation has it: a continued share's copied messages name the source's attachments, which its cloned workspace
+/// holds, and a new file of the same name renamed onto it would replace the one those messages and the model refer to.
+#[tokio::test]
+async fn an_attachment_never_takes_a_path_an_earlier_message_names() {
+    use magpie_api::uploads::UploadKind;
+    let w = World::new("midturn_named_path").await;
+    let conv = w.conversation().await;
+    // a message as a continued share has it: copied, naming uploads/a.txt, with no upload row here
+    let mut copied = common::ev::user_sent("c0", "睇下呢個");
+    copied.data["files"] = json!([{"uploadId": Uuid::new_v4(), "name": "a.txt", "mimeType": "text/plain", "size": 5,
+        "path": "uploads/a.txt", "blob": common::ev::blob("b0", "file")}]);
+    common::ev::append1(w.pool(), ALICE, conv, copied).await;
+    let pigeon = w.a.pigeon();
+    let alice = pigeon.person(ALICE);
+    let up = alice
+        .upload("a.txt", UploadKind::File, "text/plain", b"hello".to_vec())
+        .await
+        .unwrap();
+    let mut m = msg("m1", "同埋呢個");
+    m.files.push(FileRef {
+        path: up.path,
+        name: up.name,
+        mime_type: up.mime_type,
+        size: up.size,
+    });
+    alice.send_turn(conv, &m).await.unwrap();
+    let path: String = w
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "select data->'files'->0->>'path' from events where conversation_id = $1 and kind = 'user.sent'
+             order by seq desc limit 1",
+            &[&conv],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(path, "uploads/a (2).txt");
+}

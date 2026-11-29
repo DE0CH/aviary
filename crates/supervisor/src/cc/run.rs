@@ -984,7 +984,14 @@ impl Driver {
     fn run_fx(&self, fx: Vec<Fx>) {
         for f in fx {
             match f {
-                Fx::Report(item) => self.reporter.push(item),
+                Fx::Report(mut item) => {
+                    // an agent turn names this process, as its acks do (magpie 8.5 rule 2: a heartbeat of this
+                    // process built before the turn opened is no evidence that the sandbox lost it)
+                    if let Item::AgentTurn(r) = &mut item {
+                        r.by.get_or_insert_with(|| self.process());
+                    }
+                    self.reporter.push(item);
+                }
                 Fx::Task(ev) => self.reporter.task_event(ev),
                 Fx::Live(turn, frame) => self.reporter.live_frame(turn, frame),
                 Fx::Stdin(bytes) => {
@@ -1169,6 +1176,7 @@ impl Driver {
             turn_id: id,
             origin: magpie_api::turns::TurnOrigin::Agent,
             at: wire(wall(&st.clock)),
+            by: None,
         })));
     }
 
@@ -3400,6 +3408,7 @@ impl Driver {
                             turn_id: t.id,
                             origin: magpie_api::turns::TurnOrigin::Agent,
                             at: wire(wall(&self.cfg.clock)),
+                            by: None,
                         }),
                         _ => Item::state(t.id, running_report(g.harness, &sid)),
                     }));

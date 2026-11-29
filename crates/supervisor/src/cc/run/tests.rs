@@ -1686,6 +1686,16 @@ async fn agent_turns_and_a_start_turn_during_one() {
         serde_json::from_value(w.magpie.script().calls_to("agent_turn")[0].body.as_ref().unwrap()["turnId"].clone())
             .unwrap();
     assert_eq!(w.ended(agent).await["state"], "completed");
+    // the agent turn names the process its heartbeats name, as an ack does (magpie 8.5 rule 2: a heartbeat of this
+    // process built before the turn opened is no evidence the sandbox lost it)
+    until("a heartbeat", || !calls.script().calls_to("heartbeat").is_empty()).await;
+    let opened = calls.script().calls_to("agent_turn")[0].body.clone().unwrap();
+    let hb = calls.script().calls_to("heartbeat").pop().unwrap().body.unwrap();
+    assert!(opened["by"]["bootId"].is_string(), "{opened}");
+    assert_eq!(
+        (&opened["by"]["bootId"], &opened["by"]["restarts"]),
+        (&hb["supervisor"]["bootId"], &hb["supervisor"]["restarts"])
+    );
     w.idle(&sup).await;
 
     // a person's start_turn while an agent turn runs: written at once, the agent turn ends at its own result,

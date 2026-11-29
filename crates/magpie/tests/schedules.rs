@@ -965,3 +965,52 @@ async fn a_repeating_schedule_can_start_later() {
         .unwrap_err();
     assert_eq!(code(&e), ErrorCode::BadRequest);
 }
+
+/// A run waiting to be delivered again (its turn ended before the supervisor took the message) is not delivered once
+/// the AI has deleted its schedule, nor while the admin's pause-all is on: recorded as skipped, never sent.
+#[tokio::test]
+async fn a_redelivery_respects_a_deleted_schedule_and_pause_all() {
+    for case in ["deleted", "paused_all"] {
+        let w = World::new(&format!("sched_redeliver_{case}")).await;
+        let conv = w.conversation(ALICE).await;
+        let ai = w.ai(conv, ALICE);
+        let s = ai
+            .sandbox(None)
+            .create_schedule(&cron("看看進度", "0 9 * * *"))
+            .await
+            .unwrap();
+        w.a.pigeon()
+            .person(ALICE)
+            .send_turn(conv, &msg("m1", "長任務"))
+            .await
+            .unwrap();
+        w.due(&s.id, Duration::from_secs(1)).await;
+        w.pass().await;
+        assert_eq!(
+            w.runs(&s.id).await[0].0,
+            "pending",
+            "{case}: it joined the running turn"
+        );
+        match case {
+            "deleted" => ai.sandbox(None).delete_schedule(&s.id).await.unwrap(),
+            _ => {
+                w.a.pigeon()
+                    .service(Some(ADMIN))
+                    .admin_schedules_pause(&PauseAll { paused: true })
+                    .await
+                    .unwrap();
+            }
+        }
+        // the turn ends before the supervisor took the message: the run would be delivered again
+        w.a.pigeon().person(ALICE).cancel_turn(conv).await.unwrap();
+        w.pass().await;
+        w.pass().await;
+        let want = if case == "deleted" {
+            "skipped_deleted"
+        } else {
+            "skipped_paused"
+        };
+        assert_eq!(w.runs(&s.id).await[0].0, want, "{case}");
+        assert_eq!(w.sent(conv).await, ["長任務"], "{case}: nothing sent after the {case}");
+    }
+}
