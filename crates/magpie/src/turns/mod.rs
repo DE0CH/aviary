@@ -386,21 +386,29 @@ async fn start_turn_row(db: &impl Db, turn: &Turn, lock: &str) -> Result<(bool, 
     Ok(row.map_or((true, true), |r| (r.get(0), r.get(1))))
 }
 
-/// The supervisor process that acknowledged the turn's `start_turn` (`AckRequest.by`): none for an agent-started turn,
-/// an unacknowledged one, or an ack from an older supervisor that does not name itself.
+/// The supervisor process that accepted the turn: the one that acknowledged its `start_turn` (`AckRequest.by`), or for
+/// an agent-started turn the one that opened it (`AgentTurnRequest.by`). None for an unacknowledged turn, or from an
+/// older supervisor that does not name itself.
 ///
 /// # Errors
 /// When a statement fails.
 pub async fn start_turn_acked_by(db: &impl Db, turn: &Turn) -> Result<Option<magpie_api::sandbox::SupervisorProcess>> {
-    let Some(seq) = turn.start_cmd_seq else {
-        return Ok(None);
+    let row = match turn.start_cmd_seq {
+        Some(seq) => {
+            db.query_opt(
+                "select acked_by_boot, acked_by_restarts from commands where conversation_id = $1 and cmd_seq = $2",
+                &[&turn.conversation, &seq],
+            )
+            .await?
+        }
+        None => {
+            db.query_opt(
+                "select opened_by_boot, opened_by_restarts from turns where id = $1",
+                &[&turn.id],
+            )
+            .await?
+        }
     };
-    let row = db
-        .query_opt(
-            "select acked_by_boot, acked_by_restarts from commands where conversation_id = $1 and cmd_seq = $2",
-            &[&turn.conversation, &seq],
-        )
-        .await?;
     Ok(row.and_then(|r| {
         let boot: Option<String> = r.get(0);
         let restarts: Option<i32> = r.get(1);

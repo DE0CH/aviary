@@ -622,6 +622,11 @@ pub struct AgentTurnRequest {
     pub origin: TurnOrigin,
     /// When it started.
     pub at: Timestamp,
+    /// The supervisor process that opened it (the one its heartbeats name). A heartbeat of this process built before
+    /// the turn opened can land after it; only a later process can have lost the turn (magpie 8.5 rule 2). Absent
+    /// from an older supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SupervisorProcess>,
 }
 
 /// A turn state the supervisor reports.

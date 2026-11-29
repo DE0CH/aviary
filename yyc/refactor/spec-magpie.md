@@ -1401,7 +1401,12 @@ backstop for anything that still goes missing.
      `lastTurn`'s outcome and error, exactly as if the end report had arrived (the `lastUuid` check is skipped: the
      supervisor only reports `lastTurn` after its writes landed).
   2. magpie's active turn `T` is running or stopping, its `start_turn` was acked, and the heartbeat shows `idle` with
-     `turnId` null and `lastTurn.id != T`: fail `T` with `run.error` ("the sandbox no longer knows this turn").
+     `turnId` null and `lastTurn.id != T`: fail `T` with `run.error` ("the sandbox no longer knows this turn"), but
+     only when the heartbeat's process (`supervisor.bootId`, `restarts`) started after the one that accepted `T`: the
+     one that acked its `start_turn` (`AckRequest.by`) or opened it as an agent turn (`AgentTurnRequest.by`; rule 3
+     records the heartbeat's own). Heartbeats travel outside the ordered report queue, so one of the accepting
+     process built before the ack or the opening can land after it and is no evidence. An ack or agent turn with no
+     `by` (an older supervisor) reads as before.
   3. `turnId` names a turn magpie does not know and magpie has no active turn: open it as an agent-started turn (as
      `POST /v1/sandbox/turns`).
   4. No active turn: `state: held` sets `run_state = 'held'`; `state: idle` while magpie says `held` sets `idle` and

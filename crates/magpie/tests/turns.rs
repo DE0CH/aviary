@@ -1321,6 +1321,61 @@ async fn a_heartbeat_built_before_the_ack_does_not_end_the_turn() {
     assert_eq!((s.as_str(), c.as_deref()), ("failed", Some("run.error")));
 }
 
+/// Rule 2 for a turn Claude Code started by itself: the agent turn names the supervisor process that opened it, and a
+/// heartbeat of that process (built before the turn opened, landed after) is no evidence the sandbox lost it; one of
+/// a later process is. An agent turn from an older supervisor, which names no process, reads as before.
+#[tokio::test]
+async fn a_heartbeat_built_before_an_agent_turn_does_not_end_it() {
+    let w = World::new("turn_stale_heartbeat_agent", Some(Duration::ZERO)).await;
+    let conv = w.conversation().await;
+    let t1 = w.send(conv, "m1", "hi").await;
+    assert!(w.state_is(t1, "starting").await);
+    let sup = w.supervisor(conv).await;
+    sup.run(t1).await;
+    sup.report(t1, ReportedState::Completed).await.unwrap();
+    let before = Some(HeartbeatLastTurn {
+        id: t1,
+        outcome: TurnOutcome::Completed,
+        error: None,
+    });
+    let open = async |by: Option<SupervisorProcess>| {
+        let id = Uuid::now_v7();
+        sup.calls()
+            .agent_turn(&AgentTurnRequest {
+                turn_id: id,
+                origin: TurnOrigin::Agent,
+                at: Timestamp::now(),
+                by,
+            })
+            .await
+            .unwrap();
+        assert_eq!(w.turn(id).await.0, "running");
+        id
+    };
+    let me = Some(SupervisorProcess {
+        boot_id: "boot".into(),
+        restarts: 0,
+    });
+    // Claude Code starts a turn (a finished background task, a wake-up); the idle heartbeat built a moment before
+    // lands after it
+    let t2 = open(me.clone()).await;
+    sup.heartbeat(None, HeartbeatState::Idle, before.clone()).await;
+    assert_eq!(
+        w.turn(t2).await.0,
+        "running",
+        "a heartbeat of the process that opened the agent turn is no evidence that it lost it"
+    );
+    // a later process idle without it: the sandbox no longer knows the turn
+    sup.heartbeat_after(1, None, HeartbeatState::Idle).await;
+    let (s, c, _) = w.turn(t2).await;
+    assert_eq!((s.as_str(), c.as_deref()), ("failed", Some("run.error")));
+    // an older supervisor's agent turn names no process: its idle heartbeat reads as before
+    let t3 = open(None).await;
+    sup.heartbeat(None, HeartbeatState::Idle, None).await;
+    let (s, c, _) = w.turn(t3).await;
+    assert_eq!((s.as_str(), c.as_deref()), ("failed", Some("run.error")));
+}
+
 #[tokio::test]
 async fn heartbeats_reconcile_lost_reports() {
     let w = World::new("turn_reconcile", Some(Duration::ZERO)).await;
@@ -1460,6 +1515,7 @@ async fn agent_turns_held_tasks_and_stop_tasks() {
         turn_id: agent,
         origin: TurnOrigin::Agent,
         at: Timestamp::now(),
+        by: None,
     };
     assert!(sup.calls().agent_turn(&req).await.unwrap().is_new());
     assert!(!sup.calls().agent_turn(&req).await.unwrap().is_new());
@@ -1502,6 +1558,7 @@ async fn agent_turns_held_tasks_and_stop_tasks() {
         turn_id: Uuid::now_v7(),
         origin: TurnOrigin::Agent,
         at: Timestamp::now(),
+        by: None,
     };
     let e = sup.calls().agent_turn(&busy).await.unwrap_err();
     assert_eq!(code(&e), ErrorCode::BadTransition);
@@ -3037,6 +3094,7 @@ async fn an_agent_turn_refused_while_a_person_turn_waits_writes_into_that_turn()
             turn_id: agent,
             origin: TurnOrigin::Agent,
             at: Timestamp::now(),
+            by: None,
         })
         .await
         .unwrap_err();

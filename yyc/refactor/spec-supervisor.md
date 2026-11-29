@@ -630,8 +630,8 @@ The supervisor keeps one run state for the conversation (persisted in `run.json`
   A `running` turn ends at the `result` that brings it to 0.
 - **CLI-started turns** (A9.F5): when the run is `idle` or `held`, `pending_inputs == 0`, and stdout produces an
   `assistant`, `user` or `stream_event` message (not a `system` task message, not `keep_alive`), the supervisor opens a
-  turn with a new UUIDv7, `POST /v1/sandbox/turns {turnId, origin: "agent", at}` (origin enum `person | agent |
-  import`, platform R30), and that turn ends at the next `result` with `pending_inputs == 0`. This gives every follow-up turn explicit start and end events (today they have
+  turn with a new UUIDv7, `POST /v1/sandbox/turns {turnId, origin: "agent", at, by}` (origin enum `person | agent |
+  import`, platform R30; `by` = this process, `{bootId, restarts}` as the heartbeats name it, as an ack's `by`), and that turn ends at the next `result` with `pending_inputs == 0`. This gives every follow-up turn explicit start and end events (today they have
   none, A9 surprises; pigeon 7.6.2).
 - **A start_turn while an agent turn runs** (a race magpie's admission cannot fully exclude): the supervisor writes
   the user message at once (Claude Code queues it internally and answers it after its current internal turn) and

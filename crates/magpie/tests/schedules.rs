@@ -986,7 +986,11 @@ async fn a_redelivery_respects_a_deleted_schedule_and_pause_all() {
             .unwrap();
         w.due(&s.id, Duration::from_secs(1)).await;
         w.pass().await;
-        assert_eq!(w.runs(&s.id).await[0].0, "pending", "{case}: it joined the running turn");
+        assert_eq!(
+            w.runs(&s.id).await[0].0,
+            "pending",
+            "{case}: it joined the running turn"
+        );
         match case {
             "deleted" => ai.sandbox(None).delete_schedule(&s.id).await.unwrap(),
             _ => {
@@ -1001,7 +1005,11 @@ async fn a_redelivery_respects_a_deleted_schedule_and_pause_all() {
         w.a.pigeon().person(ALICE).cancel_turn(conv).await.unwrap();
         w.pass().await;
         w.pass().await;
-        let want = if case == "deleted" { "skipped_deleted" } else { "skipped_paused" };
+        let want = if case == "deleted" {
+            "skipped_deleted"
+        } else {
+            "skipped_paused"
+        };
         assert_eq!(w.runs(&s.id).await[0].0, want, "{case}");
         assert_eq!(w.sent(conv).await, ["長任務"], "{case}: nothing sent after the {case}");
     }

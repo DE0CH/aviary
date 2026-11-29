@@ -362,12 +362,26 @@ async fn a_deleted_conversations_vectors_neither_show_nor_crowd_out_live_hits() 
         };
         s.calls().embeddings_put(&put).await.unwrap();
     }
-    let l = ev::append1(a.pool(), ALICE, live.conversation, ev::user_sent("l1", "the bus timetable")).await;
+    let l = ev::append1(
+        a.pool(),
+        ALICE,
+        live.conversation,
+        ev::user_sent("l1", "the bus timetable"),
+    )
+    .await;
     put(&live, l, mix(1, 3, 0.8)).await; // about 0.22 from the query
     // the deleted conversation: more near messages than a page holds, each nearer than the live one
     let mut near = Vec::new();
     for i in 0..4 {
-        near.push(ev::append1(a.pool(), ALICE, gone.conversation, ev::user_sent(&format!("g{i}"), "a near message")).await);
+        near.push(
+            ev::append1(
+                a.pool(),
+                ALICE,
+                gone.conversation,
+                ev::user_sent(&format!("g{i}"), "a near message"),
+            )
+            .await,
+        );
     }
     for (i, seq) in near.iter().enumerate() {
         put(&gone, *seq, mix(1, 2 + 10 * (i + 1), 0.05)).await; // about 0.001 from the query
@@ -387,7 +401,10 @@ async fn a_deleted_conversations_vectors_neither_show_nor_crowd_out_live_hits() 
     let r = alice.conversation_search(&q()).await.unwrap();
     assert!(r.semantic, "{r:?}");
     assert_eq!(
-        r.hits.iter().map(|h| (h.conversation_id, h.matched.as_str())).collect::<Vec<_>>(),
+        r.hits
+            .iter()
+            .map(|h| (h.conversation_id, h.matched.as_str()))
+            .collect::<Vec<_>>(),
         vec![(live.conversation, "meaning")],
         "the live conversation's message is found once the near ones are deleted: {r:?}"
     );

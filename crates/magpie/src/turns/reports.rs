@@ -254,8 +254,16 @@ pub async fn turn_state(pool: &Pool, caller: &Sandbox, turn_id: Uuid, r: TurnSta
     .await
 }
 
-/// Opens a turn Claude Code started by itself (`origin: agent`), running from the start.
-async fn open_agent(tx: &Tx<'_>, c: &Locked, caller: &Sandbox, id: Uuid, at: OffsetDateTime) -> Result<()> {
+/// Opens a turn Claude Code started by itself (`origin: agent`), running from the start, as opened by the supervisor
+/// process `by` (none from an older supervisor).
+async fn open_agent(
+    tx: &Tx<'_>,
+    c: &Locked,
+    caller: &Sandbox,
+    id: Uuid,
+    at: OffsetDateTime,
+    by: Option<&magpie_api::sandbox::SupervisorProcess>,
+) -> Result<()> {
     let body = EventBody::TurnStarted(TurnStartedData {
         turn_id: id,
         origin: TurnOrigin::Agent,
@@ -264,10 +272,18 @@ async fn open_agent(tx: &Tx<'_>, c: &Locked, caller: &Sandbox, id: Uuid, at: Off
     tx.execute(
         // it runs on the model Claude Code is on: the one of the conversation's turn before it
         "insert into turns (id, conversation_id, origin, state, start_seq, created_at, ready_at, started_at, sandbox_id,
-                            model)
+                            model, opened_by_boot, opened_by_restarts)
          values ($1, $2, 'agent', 'running', $3, now(), now(), $4, $5,
-                 (select model from turns where conversation_id = $2 order by created_at desc limit 1))",
-        &[&id, &c.id, &seq, &at, &caller.sandbox],
+                 (select model from turns where conversation_id = $2 order by created_at desc limit 1), $6, $7)",
+        &[
+            &id,
+            &c.id,
+            &seq,
+            &at,
+            &caller.sandbox,
+            &by.map(|p| p.boot_id.clone()),
+            &by.map(|p| i32::try_from(p.restarts).unwrap_or(i32::MAX)),
+        ],
     )
     .await?;
     push_running_deadline(tx, id).await?;
@@ -291,6 +307,7 @@ pub async fn agent_turn(pool: &Pool, caller: &Sandbox, r: AgentTurnRequest) -> R
     if r.origin != TurnOrigin::Agent {
         return Err(Error::bad_request("origin must be agent"));
     }
+    let r = &r; // borrowed: the transaction may run more than once (aviary_pg::tx!)
     aviary_pg::tx!(pool, |t| -> Result<Admitted<Empty>> {
         let c = caller::lock(t, caller).await?;
         if let Some(row) = t
@@ -306,7 +323,7 @@ pub async fn agent_turn(pool: &Pool, caller: &Sandbox, r: AgentTurnRequest) -> R
         if let Some(a) = active(t, c.id).await?.filter(|a| !a.state.is_ended()) {
             return Err(bad_transition(a.state));
         }
-        open_agent(t, &c, caller, r.turn_id, r.at.0).await?;
+        open_agent(t, &c, caller, r.turn_id, r.at.0, r.by.as_ref()).await?;
         Ok(Admitted::New(Empty {}))
     })
     .await
@@ -708,10 +725,11 @@ async fn reconcile_active(t: &Tx<'_>, c: &Locked, caller: &Sandbox, hb: &Heartbe
         tracing::info!(turn = %turn.id, "heartbeat reconciled: running");
         return running(t, c, caller, turn, &r).await;
     }
-    // 2: the supervisor no longer knows T: a process started after the one that accepted T says it is idle without
-    // it. A heartbeat of the accepting process itself is no evidence: it may have been built before the ack and
-    // landed after it (2026-11-27: a chaos run's turn failed 0.5 s after its start this way). An ack that does not
-    // name its process (an older supervisor) reads as before.
+    // 2: the supervisor no longer knows T: a process started after the one that accepted T (acked its start_turn,
+    // or opened it as an agent turn) says it is idle without it. A heartbeat of that process itself is no evidence:
+    // it may have been built before the ack or the opening and landed after it (2026-11-27: a chaos run's turn
+    // failed 0.5 s after its start this way). An ack or agent turn that does not name its process (an older
+    // supervisor) reads as before.
     if acked
         && hb.state == HeartbeatState::Idle
         && hb.turn_id.is_none()
@@ -787,7 +805,12 @@ pub async fn heartbeat(pool: &Pool, caller: &Sandbox, hb: Heartbeat) -> Result<(
         if let Some(id) = hb.turn_id {
             let known = t.query_opt("select 1 from turns where id = $1", &[&id]).await?;
             if known.is_none() {
-                return open_agent(t, &c, caller, id, OffsetDateTime::now_utc()).await;
+                // opened by the process whose heartbeat names it
+                let by = magpie_api::sandbox::SupervisorProcess {
+                    boot_id: hb.supervisor.boot_id.clone(),
+                    restarts: hb.supervisor.restarts,
+                };
+                return open_agent(t, &c, caller, id, OffsetDateTime::now_utc(), Some(&by)).await;
             }
         }
         // 4: background tasks after the turn
