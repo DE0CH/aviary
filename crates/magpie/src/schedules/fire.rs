@@ -272,7 +272,18 @@ async fn redeliver_one(pool: &Pool) -> Result<Option<Option<Uuid>>> {
             .as_ref()
             .map(Row::of)
             .ok_or_else(Error::not_found)?;
-        let d = deliver(t, &row, due).await?;
+        // what due_one checks before a delivery holds for a delivery again: a schedule the AI deleted (or paused)
+        // since, or the admin's pause-all, sends nothing (a once-schedule is `done` after its fire and is still due)
+        let paused_all: bool = t
+            .query_one("select paused_all from schedule_settings where id = 1", &[])
+            .await?
+            .get(0);
+        let d = match row.state.as_str() {
+            "deleted" => Delivery::just("skipped_deleted"),
+            "paused" => Delivery::just("skipped_paused"),
+            _ if paused_all => Delivery::just("skipped_paused"),
+            _ => deliver(t, &row, due).await?,
+        };
         t.execute(
             "update schedule_runs set outcome = $3, turn_id = coalesce($4, turn_id), cmd_seq = $5, at = now()
              where schedule_id = $1 and due_at = $2",
