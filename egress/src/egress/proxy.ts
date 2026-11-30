@@ -12,10 +12,13 @@
 //   3. a self host (`selfHosts`, 127.0.0.1, localhost; any port): local paths, the package mirror;
 //   4. anything else: the internet rules (port, deny list, threat DNS, public addresses, upload cap).
 // Every request but the magpie and hermit calls ends up in egress_log.
+import { randomBytes } from "node:crypto";
 import { Agent, createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type Socket } from "node:net";
-import { createReadStream } from "node:fs";
+import { createReadStream, rmSync } from "node:fs";
+import { open as fsOpen, type FileHandle } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import type { Duplex } from "node:stream";
 import { expandEnv, type ModelPlan, type ModelPricing } from "../common/config.ts";
@@ -44,8 +47,10 @@ const DRAIN_KINDS: DrainKind[] = ["model", "tunnel", "fixed", "tools"];
 export const FIXED_BODY_MAX = 64 * 1024 * 1024;
 /** A model request body at most (it streams through, so this is a bound on a runaway caller, not on memory). */
 export const MODEL_BODY_MAX = 1024 * 1024 * 1024;
-/** Bytes of a model body egress keeps before the upstream is opened, waiting for the body's `model`. */
+/** Bytes of a model body egress keeps in memory before spooling to cacheDir/tmp while waiting for the body's `model`. */
 export const MODEL_PREOPEN_BYTES = 256 * 1024;
+/** Max bytes of a pre-`model` body spooled to disk in the fenced `cacheDir/tmp` volume. */
+export const MODEL_SPOOL_MAX = 256 * 1024 * 1024;
 /** A magpie or hermit upstream silent this long ends the request (above the 25-30 s long-polls). */
 const FIXED_IDLE_MS = 120_000;
 /** 3.11.4: an upstream silent this long ends a model call (socket inactivity; the model route has no total timeout, a
@@ -740,11 +745,64 @@ export class Egress {
         }
       };
       void (async () => {
-        // what waits for the upstream to be opened: nothing leaves before the model is known and allowed, unless the
-        // body puts more than MODEL_PREOPEN_BYTES before its `model` (then the check comes at the end)
+        // Nothing leaves for an upstream until `model` is known and allowed: small prefixes stay in RAM up to
+        // MODEL_PREOPEN_BYTES, and larger bodies where `messages` precedes `model` (e.g. Qwen Code with video/audio)
+        // spool to a temp file in the fenced `cacheDir/tmp` volume and stream out once the upstream is known.
         const waiting: Buffer[] = [];
+        const rawWaiting: Buffer[] = [];
         let waitingBytes = 0;
+        let spoolPath: string | null = null;
+        let spoolFh: FileHandle | null = null;
+        let spoolBytes = 0;
         let read = 0;
+        const cleanupSpool = async () => {
+          if (spoolFh) {
+            const fh = spoolFh;
+            spoolFh = null;
+            await fh.close().catch(() => {});
+          }
+          if (spoolPath) {
+            rmSync(spoolPath, { force: true });
+            spoolPath = null;
+          }
+        };
+        const spoolWrite = async (buf: Buffer): Promise<boolean> => {
+          spoolBytes += buf.length;
+          if (spoolBytes > MODEL_SPOOL_MAX) {
+            refuse(413, "request_too_large", `egress: a model request body with late model is limited to ${MODEL_SPOOL_MAX} bytes`, "deny:upload");
+            return false;
+          }
+          if (!spoolFh) {
+            spoolPath = join(this.#o.cacheDir, "tmp", `preopen-${randomBytes(8).toString("hex")}.json`);
+            spoolFh = await fsOpen(spoolPath, "w", 0o600);
+          }
+          let off = 0;
+          while (off < buf.length) {
+            const { bytesWritten } = await spoolFh.write(buf, off, buf.length - off);
+            off += bytesWritten;
+          }
+          return true;
+        };
+        const flushSpoolToUpstream = async (): Promise<ClientRequest | null> => {
+          if (!spoolFh || !spoolPath) return out;
+          const fh = spoolFh;
+          spoolFh = null;
+          await fh.close();
+          const opened = await openForModel();
+          if (!opened) return null;
+          rewrite.reset(outIsVertex);
+          const path = spoolPath;
+          try {
+            for await (const sChunk of createReadStream(path, { highWaterMark: 64 * 1024 })) {
+              if (answered || opened.destroyed) break;
+              const sParts = rewrite.push(sChunk as Buffer);
+              await write(opened, sParts);
+            }
+          } finally {
+            await cleanupSpool();
+          }
+          return opened;
+        };
         try {
           for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
             if (answered || out?.destroyed) break; // the upstream answered or failed early: the rest is not needed
@@ -758,14 +816,33 @@ export class Egress {
               return refuse(400, "invalid_request_error", "egress: a model request body must be a JSON object", "deny:body");
             }
             if (out) await write(out, parts);
-            else {
+            else if (spoolFh) {
+              if (!(await spoolWrite(chunk))) return;
+              if (rewrite.modelSeen) {
+                if (await refusedModel()) return;
+                out = await flushSpoolToUpstream();
+                if (!out) return;
+              }
+            } else {
+              rawWaiting.push(chunk);
               waiting.push(...parts);
               for (const p of parts) waitingBytes += p.length;
-              if (rewrite.modelSeen || waitingBytes > MODEL_PREOPEN_BYTES) {
-                if (rewrite.modelSeen && (await refusedModel())) return;
+              if (rewrite.modelSeen) {
+                if (await refusedModel()) return;
+                if (rewrite.needsVertexReplay) {
+                  waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+                }
+                rawWaiting.length = 0;
                 out = await openForModel();
                 if (!out) return;
                 await write(out, waiting.splice(0));
+              } else if (waitingBytes > MODEL_PREOPEN_BYTES) {
+                const raw = rawWaiting.splice(0);
+                waiting.length = 0;
+                waitingBytes = 0;
+                for (const r of raw) {
+                  if (!(await spoolWrite(r))) return;
+                }
               }
             }
           }
@@ -779,8 +856,19 @@ export class Egress {
           }
           if (await refusedModel()) return;
           if (!out) {
-            out = await openForModel();
-            if (!out) return;
+            if (spoolFh) {
+              out = await flushSpoolToUpstream();
+              if (!out) return;
+              tail = rewrite.end();
+            } else {
+              if (rewrite.needsVertexReplay) {
+                waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+                tail = rewrite.end();
+              }
+              rawWaiting.length = 0;
+              out = await openForModel();
+              if (!out) return;
+            }
           }
           await write(out, [...waiting.splice(0), tail]);
           out.end();
@@ -791,6 +879,8 @@ export class Egress {
           if (!req.destroyed && !(e instanceof Error && /aborted|premature|closed/i.test(e.message))) logError("egress model body", e, { request: caller.request, conversation: caller.claims.conversationId });
           res.destroy();
           finish(null);
+        } finally {
+          await cleanupSpool();
         }
       })();
     });
