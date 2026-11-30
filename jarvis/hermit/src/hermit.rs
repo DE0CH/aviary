@@ -35,10 +35,10 @@ use uuid::Uuid;
 use crate::app::App;
 use crate::db::{self, SandboxRow, SessionRow};
 
-/// What every descriptor says to Claude Code itself: the session's own CLAUDE.md, skills and settings come from its
-/// workspace (`claude.projectSettings`), so this is only the frame.
+/// What every descriptor says to Claude Code itself: the session's own AGENTS.md (or CLAUDE.md), skills and settings
+/// come from its workspace (`claude.projectSettings`), so this is only the frame.
 pub const MANAGED_CLAUDE_MD: &str = "This is a Jarvis 4 session of Deyao's, on its own machine. Its instructions are \
-the workspace's CLAUDE.md, skills and settings (/workspace), loaded as the project's.\n";
+the workspace's AGENTS.md (or CLAUDE.md), skills and settings (/workspace), loaded as the project's.\n";
 
 /// The instructions for magpie's title command.
 pub const TITLE_SYSTEM: &str = "Write a short title (at most 6 words) for the conversation that begins with the \

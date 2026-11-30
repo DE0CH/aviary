@@ -59,6 +59,7 @@ pub const CLAUDE: Table = Table {
         "settings.local.json",
         "CLAUDE.md",
         "CLAUDE.local.md",
+        "AGENTS.md",
         "commands",
         "agents",
         "skills",
@@ -292,11 +293,13 @@ mod tests {
         for p in [
             "claude/settings.json",
             "claude/CLAUDE.md",
+            "claude/AGENTS.md",
             "claude/skills/x/SKILL.md",
             "claude/hooks",
             "claude/rules/a.md",
             "qwen/settings.json",
             "qwen/QWEN.md",
+            "qwen/AGENTS.md",
             "qwen/hooks/x",
             // the mount holds the harness homes and nothing else
             "projects",
