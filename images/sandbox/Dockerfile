@@ -145,14 +145,12 @@ RUN curl --retry 5 --retry-all-errors --retry-delay 3 -fsSL -o /tmp/agy.tar.gz "
  && printf '%s  %s\n' "${AGY_SHA512}" /tmp/agy.tar.gz | sha512sum -c - \
  && mkdir -p /opt/antigravity/bin /tmp/agy-extract \
  && tar -xzf /tmp/agy.tar.gz -C /tmp/agy-extract \
- && agy_bin="$(find /tmp/agy-extract -type f -name agy | head -1)" \
- && test -n "$agy_bin" \
- && install -m 755 "$agy_bin" /opt/antigravity/bin/agy \
+ && install -m 755 /tmp/agy-extract/antigravity /opt/antigravity/bin/agy \
  && rm -rf /tmp/agy.tar.gz /tmp/agy-extract \
  && chown -R root:root /opt/antigravity \
  && chmod -R go-w /opt/antigravity \
  && ln -s /opt/antigravity/bin/agy /usr/local/bin/agy \
- && /opt/antigravity/bin/agy --help >/dev/null
+ && /opt/antigravity/bin/agy --version | grep -qF "${AGY_VERSION}"
 
 # Video editing, for a harness whose model takes video and sound (Qwen Code): ffmpeg; `clip` (a stretch of a video
 # as a small picture file and a sound file the model opens itself), `speech-times` (where each stretch of speech
