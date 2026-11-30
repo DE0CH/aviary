@@ -406,7 +406,7 @@ describe("paseo contract harness", () => {
     const worker = async (index, sha, kind) => {
       for (let attempt = 1; attempt <= 20; attempt++) {
         const build = path.join(root, `build-${index}-${attempt}`);
-        await run("git", ["clone", "-q", origin, build]);
+        await run("git", ["clone", "-q", "--no-local", origin, build]);
         const added = node("append-client.mjs", [sha, kind, "--file", path.join(build, "testing/paseo-contract/clients.txt")]);
         assert.equal(added.status, 0, added.stderr);
         await git(build, "add", "-A", "testing/paseo-contract");
@@ -414,7 +414,7 @@ describe("paseo contract harness", () => {
         const { stdout: base } = await git(build, "rev-parse", "HEAD");
         writeFileSync(path.join(root, `patch-${index}-${attempt}`), patch);
         const landing = path.join(root, `land-${index}-${attempt}`);
-        await run("git", ["clone", "-q", origin, landing]);
+        await run("git", ["clone", "-q", "--no-local", origin, landing]);
         const result = await exec("bash", [land, path.join(root, `patch-${index}-${attempt}`), base.trim(), `client ${sha.slice(0, 12)}`], { cwd: landing });
         if (result.status === 0) return rounds.push(attempt);
         assert.equal(result.status, 3, result.stdout + result.stderr);
@@ -423,7 +423,7 @@ describe("paseo contract harness", () => {
     };
     const unrelated = (async () => {
       const other = path.join(root, "other");
-      await run("git", ["clone", "-q", origin, other]);
+      await run("git", ["clone", "-q", "--no-local", origin, other]);
       writeFileSync(path.join(other, "other.txt"), "1\n");
       await git(other, "commit", "-q", "-am", "unrelated");
       for (let i = 0; i < 10; i++) {
