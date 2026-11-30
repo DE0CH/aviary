@@ -467,6 +467,12 @@ impl Identities {
         self.facts().is_some_and(|f| f.features.person_cards)
     }
 
+    /// Whether the deployment turns on personal projects/folders (hermit `features.projects`).
+    #[must_use]
+    pub fn projects(&self) -> bool {
+        self.facts().is_some_and(|f| f.features.projects)
+    }
+
     /// The product name ("" before the facts load).
     #[must_use]
     pub fn product_name(&self) -> String {

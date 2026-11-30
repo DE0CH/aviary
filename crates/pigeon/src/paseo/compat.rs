@@ -25,6 +25,11 @@ pub const WARM: &str = "/api/jarvis/warm";
 pub const SESSIONS: &str = "/api/jarvis/sessions/";
 /// `/api/jarvis/shares/{shareId}…` (5.10).
 pub const SHARES: &str = "/api/jarvis/shares/";
+/// `/api/jarvis/projects` and `/api/jarvis/projects/{id}…` (personal projects & shared `/project` files).
+pub const PROJECTS: &str = "/api/jarvis/projects";
+pub const PROJECTS_PREFIX: &str = "/api/jarvis/projects/";
+/// `/api/jarvis/project-shares/{shareId}…` (read-only project snapshot shares).
+pub const PROJECT_SHARES: &str = "/api/jarvis/project-shares/";
 
 /// The query parameter that carries a view-as token on REST calls, file links and the socket URL (6.2).
 pub const VIEW_AS_QUERY: &str = "jarvis_view_as";
@@ -36,6 +41,8 @@ pub const SIGNED_OUT_META: &str = r#"<meta name="yyc-signed-out" content="1">"#;
 
 /// The socket message with a conversation's sandbox state (7.6.5).
 pub const SANDBOX_STATUS: &str = "yyc.sandbox_status";
+/// The socket message pushed when a person's project is created, renamed, or deleted.
+pub const PROJECT_UPDATE: &str = "yyc.project_update";
 
 #[cfg(test)]
 mod tests {

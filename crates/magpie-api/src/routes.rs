@@ -120,6 +120,32 @@ pub const SHARE_FILES_RAW: &str = "/v1/shares/{shareId}/files/raw";
 pub const SHARE_CONTINUE: &str = "/v1/shares/{shareId}/continue";
 /// `POST` record view-as (M17).
 pub const VIEW_AS: &str = "/v1/view-as";
+/// `GET` list, `POST` create personal projects.
+pub const PROJECTS: &str = "/v1/projects";
+/// `GET` details, `PATCH` rename, `DELETE` delete a project.
+pub const PROJECT: &str = "/v1/projects/{projectId}";
+/// `GET` project files listing.
+pub const PROJECT_FILES: &str = "/v1/projects/{projectId}/files";
+/// `GET`, `PUT`, `DELETE` a file inside `/project`.
+pub const PROJECT_FILES_RAW: &str = "/v1/projects/{projectId}/files/raw";
+/// `POST` create a resumable chunked project file upload.
+pub const PROJECT_UPLOADS: &str = "/v1/projects/{projectId}/uploads";
+/// `GET`, `PATCH`, `DELETE` an in-flight resumable project file upload.
+pub const PROJECT_UPLOAD: &str = "/v1/projects/{projectId}/uploads/{uploadId}";
+/// `GET` list, `POST` create snapshot shares of a project.
+pub const PROJECT_SHARES: &str = "/v1/projects/{projectId}/shares";
+/// `GET` read-only view, `DELETE` revoke a project snapshot share.
+pub const PROJECT_SHARE: &str = "/v1/project-shares/{shareId}";
+/// `GET` download a file from a project snapshot share.
+pub const PROJECT_SHARE_FILES_RAW: &str = "/v1/project-shares/{shareId}/files/raw";
+/// `POST` copy a project snapshot share into a new personal project for the caller.
+pub const PROJECT_SHARE_COPY: &str = "/v1/project-shares/{shareId}/copy";
+/// `GET` other conversations in the sandbox's project.
+pub const SANDBOX_PROJECT_CONVERSATIONS: &str = "/v1/sandbox/project/conversations";
+/// `POST` search messages across other conversations in the sandbox's project.
+pub const SANDBOX_PROJECT_SEARCH: &str = "/v1/sandbox/project/search";
+/// `GET` messages of another conversation in the sandbox's project.
+pub const SANDBOX_PROJECT_MESSAGES: &str = "/v1/sandbox/project/conversations/{otherId}/messages";
 /// `PUT` a teed upload's old asset path (the legacy-path set, until A7: [`crate::legacy`]).
 pub const UPLOAD_LEGACY_PATH: &str = "/v1/uploads/{uploadId}/legacy-path";
 
@@ -347,6 +373,25 @@ pub const ROUTES: &[Route] = &[
     pigeon_extra("withdraw_pending", Delete, CONVERSATION_PENDING, &[200]),
     pigeon_extra("conversation_tasks", Get, CONVERSATION_TASKS, &[200]),
     pigeon_extra("stop_task", Post, CONVERSATION_TASK_STOP, &[202]),
+    pigeon_extra("list_projects", Get, PROJECTS, &[200]),
+    pigeon_extra("create_project", Post, PROJECTS, &[201]),
+    pigeon_extra("get_project", Get, PROJECT, &[200]),
+    pigeon_extra("rename_project", Patch, PROJECT, &[200]),
+    pigeon_extra("delete_project", Delete, PROJECT, &[204]),
+    pigeon_extra("project_files", Get, PROJECT_FILES, &[200]),
+    pigeon_extra("project_file_get", Get, PROJECT_FILES_RAW, &[200, 206]),
+    pigeon_extra("project_file_put", Put, PROJECT_FILES_RAW, &[204]),
+    pigeon_extra("project_file_delete", Delete, PROJECT_FILES_RAW, &[204]),
+    pigeon_extra("project_upload_create", Post, PROJECT_UPLOADS, &[201]),
+    pigeon_extra("project_upload_get", Get, PROJECT_UPLOAD, &[200]),
+    pigeon_extra("project_upload_patch", Patch, PROJECT_UPLOAD, &[200]),
+    pigeon_extra("project_upload_delete", Delete, PROJECT_UPLOAD, &[204]),
+    pigeon_extra("list_project_shares", Get, PROJECT_SHARES, &[200]),
+    pigeon_extra("create_project_share", Post, PROJECT_SHARES, &[201]),
+    pigeon_extra("get_project_share", Get, PROJECT_SHARE, &[200]),
+    pigeon_extra("revoke_project_share", Delete, PROJECT_SHARE, &[204]),
+    pigeon_extra("project_share_file_get", Get, PROJECT_SHARE_FILES_RAW, &[200, 206]),
+    pigeon_extra("copy_project_share", Post, PROJECT_SHARE_COPY, &[201]),
     Route {
         id: "blob",
         m: Some("M15"),
@@ -416,6 +461,10 @@ pub const ROUTES: &[Route] = &[
     sandbox("get_schedule", Get, SANDBOX_SCHEDULE, &[200], false),
     sandbox("update_schedule", Patch, SANDBOX_SCHEDULE, &[200], false),
     sandbox("delete_schedule", Delete, SANDBOX_SCHEDULE, &[204], false),
+    // project past-conversation recall: Claude/Qwen Code calls these with curl (no lease)
+    sandbox("sandbox_project_conversations", Get, SANDBOX_PROJECT_CONVERSATIONS, &[200], false),
+    sandbox("sandbox_project_search", Post, SANDBOX_PROJECT_SEARCH, &[200], false),
+    sandbox("sandbox_project_messages", Get, SANDBOX_PROJECT_MESSAGES, &[200], false),
     // 16.3 hermit
     service("person_purge", Post, HERMIT_PERSON_PURGE, HERMIT, &[202], false),
     service("hermit_upload", Post, HERMIT_PERSON_UPLOADS, HERMIT, &[201], false),
@@ -619,7 +668,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 91);
+        assert_eq!(ROUTES.len(), 113);
     }
 
     #[test]

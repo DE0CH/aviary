@@ -688,4 +688,168 @@ impl Server for Magpie {
     async fn upload_legacy_path(&self, ctx: Ctx, upload_id: Uuid, body: LegacyPathRequest) -> Answer<()> {
         http::legacy::upload_legacy_path(self, ctx, upload_id, body).await
     }
+
+    async fn list_projects(&self, ctx: Ctx) -> Answer<magpie_api::projects::ProjectList> {
+        http::projects::list(self, ctx).await
+    }
+
+    async fn create_project(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::projects::CreateProjectRequest,
+    ) -> Answer<magpie_api::projects::Project> {
+        http::projects::create(self, ctx, body).await
+    }
+
+    async fn get_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::Project> {
+        http::projects::get(self, ctx, project_id).await
+    }
+
+    async fn rename_project(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: magpie_api::projects::PatchProjectRequest,
+    ) -> Answer<magpie_api::projects::Project> {
+        http::projects::rename(self, ctx, project_id, body).await
+    }
+
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<()> {
+        http::projects::delete(self, ctx, project_id).await
+    }
+
+    async fn project_files(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectFilesQuery,
+    ) -> Answer<magpie_api::projects::ProjectFilesResponse> {
+        http::projects::files_list(self, ctx, project_id, query).await
+    }
+
+    async fn project_file_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Answer<Response> {
+        http::projects::file_get(self, ctx, project_id, query).await
+    }
+
+    async fn project_file_put(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+        body: Body,
+    ) -> Answer<()> {
+        http::projects::file_put(self, ctx, project_id, query, body).await
+    }
+
+    async fn project_file_delete(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Answer<()> {
+        http::projects::file_delete(self, ctx, project_id, query).await
+    }
+
+    async fn project_upload_create(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: magpie_api::projects::CreateProjectUploadRequest,
+    ) -> Answer<magpie_api::projects::ProjectUpload> {
+        http::projects::upload_create(self, ctx, project_id, body).await
+    }
+
+    async fn project_upload_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+    ) -> Answer<magpie_api::projects::ProjectUpload> {
+        http::projects::upload_get(self, ctx, project_id, upload_id).await
+    }
+
+    async fn project_upload_patch(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+        query: magpie_api::projects::PatchProjectUploadQuery,
+        body: axum::body::Body,
+    ) -> Answer<magpie_api::projects::ProjectUpload> {
+        http::projects::upload_patch(self, ctx, project_id, upload_id, query, body).await
+    }
+
+    async fn project_upload_delete(&self, ctx: Ctx, project_id: Uuid, upload_id: Uuid) -> Answer<()> {
+        http::projects::upload_delete(self, ctx, project_id, upload_id).await
+    }
+
+    async fn list_project_shares(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Answer<magpie_api::projects::ProjectSharesList> {
+        http::projects::list_shares(self, ctx, project_id).await
+    }
+
+    async fn create_project_share(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Answer<magpie_api::projects::ProjectShareRef> {
+        http::projects::create_share(self, ctx, project_id).await
+    }
+
+    async fn get_project_share(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+    ) -> Answer<magpie_api::projects::ProjectShareView> {
+        http::projects::get_share(self, ctx, share_id).await
+    }
+
+    async fn revoke_project_share(&self, ctx: Ctx, share_id: String) -> Answer<()> {
+        http::projects::revoke_share(self, ctx, share_id).await
+    }
+
+    async fn project_share_file_get(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Answer<axum::response::Response> {
+        http::projects::share_file_get(self, ctx, share_id, query).await
+    }
+
+    async fn copy_project_share(&self, ctx: Ctx, share_id: String) -> Answer<magpie_api::projects::Project> {
+        http::projects::copy_share(self, ctx, share_id).await
+    }
+
+    async fn sandbox_project_conversations(
+        &self,
+        ctx: Ctx,
+    ) -> Answer<magpie_api::projects::SandboxProjectConversations> {
+        http::projects::sandbox_conversations(self, ctx).await
+    }
+
+    async fn sandbox_project_search(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::projects::SandboxProjectSearchRequest,
+    ) -> Answer<magpie_api::search::ConversationSearchResponse> {
+        http::projects::sandbox_search(self, ctx, body).await
+    }
+
+    async fn sandbox_project_messages(
+        &self,
+        ctx: Ctx,
+        other_id: Uuid,
+        query: magpie_api::projects::SandboxProjectMessagesQuery,
+    ) -> Answer<magpie_api::projects::SandboxProjectMessages> {
+        http::projects::sandbox_messages(self, ctx, other_id, query).await
+    }
 }

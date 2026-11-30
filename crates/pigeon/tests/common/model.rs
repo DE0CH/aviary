@@ -255,6 +255,7 @@ impl Model {
         let t = now();
         Conversation {
             id,
+            project_id: None,
             title: title.map(str::to_owned),
             title_source: title.map(|_| TitleSource::User),
             created_at: t,

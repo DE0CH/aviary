@@ -1,0 +1,25 @@
+{
+  "route": "get_project",
+  "params": {
+    "projectId": "019a0000-0000-7000-8000-000000000001"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "id": "019a0000-0000-7000-8000-000000000001",
+        "name": "梁朝偉品牌發布會",
+        "createdAt": "2026-11-30T05:00:00.000Z",
+        "updatedAt": "2026-11-30T05:00:00.000Z",
+        "conversationCount": 2
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

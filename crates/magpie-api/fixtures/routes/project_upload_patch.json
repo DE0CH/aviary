@@ -1,0 +1,30 @@
+{
+  "route": "project_upload_patch",
+  "params": {
+    "projectId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e5f",
+    "uploadId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60"
+  },
+  "query": {
+    "offset": 0
+  },
+  "requestBytes": "hello-chunk",
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "id": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60",
+        "path": "deck.pdf",
+        "length": 11,
+        "offset": 11,
+        "completed": true
+      }
+    },
+    {
+      "status": 409,
+      "body": {
+        "code": "offset_mismatch",
+        "message": "offset mismatch"
+      }
+    }
+  ]
+}

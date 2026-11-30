@@ -90,6 +90,7 @@ impl World {
                 thinking: None,
                 idempotency_key: key.clone(),
                 message: msg(&format!("{key}:m"), ""),
+                project_id: None,
             })
             .await
             .unwrap()
@@ -2272,6 +2273,7 @@ async fn a_create_with_a_first_message_admits_one_first_turn() {
         thinking: None,
         idempotency_key: "draft-7f3a".into(),
         message: msg("draft-7f3a:initial-message", "幫我整理今日有關港珠澳大橋嘅新聞"),
+        project_id: None,
     };
     let first = w.a.pigeon().person(ALICE).create_conversation(&req).await.unwrap();
     assert!(first.is_new());
@@ -2313,6 +2315,7 @@ async fn a_create_with_a_first_message_admits_one_first_turn() {
             thinking: None,
             idempotency_key: "draft-race".into(),
             message: msg("draft-race:initial-message", &format!("hi {i}")),
+            project_id: None,
         };
         tasks.push(tokio::spawn(async move {
             client.person(ALICE).create_conversation(&req).await
@@ -3923,6 +3926,7 @@ async fn a_turns_start_carries_the_conversations_picked_thinking_level() {
         idempotency_key: "draft-pick".into(),
         message: msg("draft-pick:initial-message", "hi"),
         harness: magpie_api::Harness::default(),
+        project_id: None,
     };
     let made =
         w.a.pigeon()
@@ -3971,6 +3975,7 @@ async fn qwen_conversation(w: &World) -> Uuid {
             thinking: None,
             idempotency_key: key.clone(),
             message: msg(&format!("{key}:m"), ""),
+            project_id: None,
         })
         .await
         .unwrap()

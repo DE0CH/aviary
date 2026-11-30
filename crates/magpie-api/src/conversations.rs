@@ -98,6 +98,9 @@ pub struct Conversation {
     /// When the person pinned the conversation to the top of their list (M5 `pinned`); absent while not pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<Timestamp>,
+    /// The project this conversation belongs to (set only at creation); absent for standalone conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
 }
 
 /// A message sent while a turn ran, still waiting.
@@ -358,6 +361,9 @@ pub struct CreateRequest {
     /// The model picked in the draft (`pickedModel` from the start; the caller has checked it); absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional project to create this conversation inside (immutable once created).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
     /// The thinking level picked in the draft (`pickedThinking` from the start); absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,

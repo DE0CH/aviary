@@ -1,0 +1,23 @@
+{
+  "route": "project_share_file_get",
+  "params": {
+    "shareId": "AbCdEfGhIjKlMnOpQrStUv"
+  },
+  "query": {
+    "path": "brief.txt",
+    "inline": "1"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "bytes": "hello brief"
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

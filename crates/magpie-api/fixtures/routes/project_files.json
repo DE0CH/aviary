@@ -1,0 +1,30 @@
+{
+  "route": "project_files",
+  "params": {
+    "projectId": "019a0000-0000-7000-8000-000000000001"
+  },
+  "query": {},
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "path": "",
+        "entries": [
+          {
+            "name": "MEMORY.md",
+            "type": "file",
+            "size": 128,
+            "mtime": "2026-11-30T05:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

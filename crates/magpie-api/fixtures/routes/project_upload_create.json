@@ -1,0 +1,29 @@
+{
+  "route": "project_upload_create",
+  "params": {
+    "projectId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e5f"
+  },
+  "request": {
+    "path": "deck.pdf",
+    "length": 1048576
+  },
+  "responses": [
+    {
+      "status": 201,
+      "body": {
+        "id": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60",
+        "path": "deck.pdf",
+        "length": 1048576,
+        "offset": 0,
+        "completed": false
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

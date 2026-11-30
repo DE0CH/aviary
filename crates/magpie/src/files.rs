@@ -316,14 +316,14 @@ fn download_headers(name: &str, inline: bool, h: &mut axum::http::HeaderMap) {
     set(h, header::ACCEPT_RANGES, "bytes");
 }
 
-fn range_of(ctx: &Ctx) -> Option<hermit_api::workspaces::ByteRange> {
+pub(crate) fn range_of(ctx: &Ctx) -> Option<hermit_api::workspaces::ByteRange> {
     ctx.headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(hermit_api::workspaces::ByteRange::parse)
 }
 
-fn not_satisfiable(size: u64) -> axum::response::Response {
+pub(crate) fn not_satisfiable(size: u64) -> axum::response::Response {
     use axum::response::IntoResponse as _;
     let mut r = aviary_core::http::ApiError::new(
         axum::http::StatusCode::RANGE_NOT_SATISFIABLE,
@@ -383,8 +383,6 @@ pub async fn workspace_download(
     path: &str,
     inline: bool,
 ) -> Result<axum::response::Response> {
-    use axum::http::{HeaderValue, StatusCode, header};
-    use axum::response::IntoResponse as _;
     let q = hermit_api::workspaces::FilesQuery { path: path.to_owned() };
     let dl = match app.hermit.workspace_file(workspace, &q, range_of(ctx)).await {
         Ok(d) => d,
@@ -399,6 +397,17 @@ pub async fn workspace_download(
             };
         }
     };
+    Ok(stream_hermit_download(path, inline, dl))
+}
+
+/// Turns a hermit file download into an HTTP response with safe download headers and streaming body.
+pub(crate) fn stream_hermit_download(
+    path: &str,
+    inline: bool,
+    dl: hermit_api::client::FileDownload,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse as _;
     let mut h = axum::http::HeaderMap::new();
     download_headers(file_name(path), inline, &mut h);
     let meta = dl.meta.clone();
@@ -430,7 +439,7 @@ pub async fn workspace_download(
             Err(e) => Some((Err(std::io::Error::other(e.to_string())), None)),
         }
     });
-    Ok((status, h, Body::from_stream(stream)).into_response())
+    (status, h, Body::from_stream(stream)).into_response()
 }
 
 /// M14 `GET /v1/conversations/{id}/files/raw`: with `sent`, that send's snapshot; without, the live workspace file.

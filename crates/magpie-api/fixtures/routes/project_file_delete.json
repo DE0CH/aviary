@@ -1,0 +1,21 @@
+{
+  "route": "project_file_delete",
+  "params": {
+    "projectId": "019a0000-0000-7000-8000-000000000001"
+  },
+  "query": {
+    "path": "notes.txt"
+  },
+  "responses": [
+    {
+      "status": 204
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

@@ -90,6 +90,7 @@ async fn mock_model_through_the_reference_gateway_passes() {
             cid,
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
+                project_id: None,
             },
         )
         .await

@@ -49,6 +49,9 @@ pub struct FeaturesJson {
     /// The question and wait cards in the history (magpie rule 11; `hermit_api::deployment::Features`).
     #[serde(default)]
     pub person_cards: bool,
+    /// Personal projects/folders with shared `/project` files, `AGENTS.md`, `MEMORY.md` and project-scoped search.
+    #[serde(default)]
+    pub projects: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

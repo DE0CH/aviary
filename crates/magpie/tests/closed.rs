@@ -48,6 +48,7 @@ async fn a_closed_conversation_refuses_its_person_and_an_ended_one_leaves_the_li
             message: msg(&format!("{key}:m"), "hello"),
             model: None,
             thinking: None,
+            project_id: None,
         })
         .await
         .unwrap()

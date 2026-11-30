@@ -273,6 +273,10 @@ pub struct FreezeSandboxRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PutSandboxRequest {
     pub person: String,
+    /// When the conversation belongs to a project, hermit ensures `projects/{projectId}` on the shared volume and
+    /// mounts it at `/project` in the sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
 }
 
 /// The answer of get-or-start: 200 for a `ready` sandbox, 202 for one that is starting (or resuming).

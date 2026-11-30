@@ -112,6 +112,7 @@ async fn world(dir: PathBuf, model_url: String, memory: Option<u64>) {
             cid,
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
+                project_id: None,
             },
         )
         .await

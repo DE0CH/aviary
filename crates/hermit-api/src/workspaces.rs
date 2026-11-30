@@ -102,6 +102,40 @@ pub struct Entries {
 
 pub const ENTRIES_PAGE: usize = 1000;
 
+/// Largest file accepted by single-shot `PUT /v1/projects/{pid}/files` (64 MiB; used for text/config edits).
+pub const PROJECT_FILE_MAX_BYTES: u64 = 64 << 20;
+/// Practical ceiling for resumable chunked project file uploads (10 GiB, matching volume workspace scale).
+pub const PROJECT_UPLOAD_MAX_BYTES: u64 = 10 << 30;
+/// Largest single `PATCH` chunk accepted by `PATCH /v1/projects/{pid}/uploads/{uid}` (16 MiB).
+pub const PROJECT_UPLOAD_CHUNK_MAX_BYTES: u64 = 16 << 20;
+
+/// `POST /v1/projects/{pid}/uploads` body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectUploadRequest {
+    pub path: String,
+    pub length: u64,
+}
+
+/// Resumable project upload state (`POST|GET|PATCH /v1/projects/{pid}/uploads[/{uid}]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpload {
+    pub id: Uuid,
+    pub path: String,
+    pub length: u64,
+    pub offset: u64,
+    #[serde(default)]
+    pub completed: bool,
+}
+
+/// `PATCH /v1/projects/{pid}/uploads/{uid}?offset=`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchProjectUploadQuery {
+    pub offset: u64,
+}
+
 /// `GET /v1/workspaces/{wid}/files?path=`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

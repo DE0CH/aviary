@@ -77,6 +77,8 @@ pub struct CreateSpec {
     pub open_files: u32,
     /// The conversation's workspace.
     pub workspace: Uuid,
+    /// Optional project folder (`projects/<id>` on the volume, mounted at `/project`).
+    pub project: Option<Uuid>,
 }
 
 impl std::fmt::Debug for CreateSpec {
@@ -311,6 +313,80 @@ pub trait Workspaces: Send + Sync + 'static {
     fn clone_workspace(&self, wid: Uuid, from: Uuid) -> Fut<'_, Result<Workspace, WorkspaceError>>;
     /// Removes the tree and its quota (absent is fine).
     fn delete(&self, wid: Uuid) -> Fut<'_, Result<(), WorkspaceError>>;
+    /// Ensures `projects/<pid>` exists with its quota; `true` when it was made.
+    fn ensure_project(&self, _pid: Uuid) -> Fut<'_, Result<(Workspace, bool), WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Removes `projects/<pid>` and its quota (absent is fine).
+    fn delete_project(&self, _pid: Uuid) -> Fut<'_, Result<(), WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Lists a folder inside `projects/<pid>`.
+    fn project_entries<'a>(
+        &'a self,
+        _pid: Uuid,
+        _path: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, Result<Entries, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Reads a file inside `projects/<pid>`.
+    fn project_file<'a>(
+        &'a self,
+        _pid: Uuid,
+        _path: &'a str,
+        _range: Option<ByteRange>,
+    ) -> Fut<'a, Result<FileContent, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Writes or overwrites a file inside `projects/<pid>` (atomic temp + rename, capped at `PROJECT_FILE_MAX_BYTES`).
+    fn put_project_file<'a>(
+        &'a self,
+        _pid: Uuid,
+        _path: &'a str,
+        _body: axum::body::Body,
+    ) -> Fut<'a, Result<(), WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Deletes a file inside `projects/<pid>` (absent is fine).
+    fn delete_project_file<'a>(&'a self, _pid: Uuid, _path: &'a str) -> Fut<'a, Result<(), WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Copy-on-write clone of `projects/<from>` into `projects/<pid>`.
+    fn clone_project(&self, _pid: Uuid, _from: Uuid) -> Fut<'_, Result<Workspace, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Starts a resumable chunked upload into `projects/<pid>`.
+    fn create_project_upload<'a>(
+        &'a self,
+        _pid: Uuid,
+        _path: &'a str,
+        _length: u64,
+    ) -> Fut<'a, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Returns the current persisted byte offset of an in-flight resumable upload.
+    fn get_project_upload(
+        &self,
+        _pid: Uuid,
+        _uid: Uuid,
+    ) -> Fut<'_, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Appends a chunk at `offset` to an in-flight resumable upload, committing atomically on completion.
+    fn patch_project_upload(
+        &self,
+        _pid: Uuid,
+        _uid: Uuid,
+        _offset: u64,
+        _body: axum::body::Body,
+    ) -> Fut<'_, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
+    /// Cancels an in-flight resumable upload and removes its `.part` file.
+    fn delete_project_upload(&self, _pid: Uuid, _uid: Uuid) -> Fut<'_, Result<(), WorkspaceError>> {
+        Box::pin(async { Err(WorkspaceError::Api(hermit_api::error::not_supported())) })
+    }
     /// The store's state as this replica sees it (fine unless a store says otherwise).
     fn health(&self) -> StoreHealth {
         StoreHealth::default()

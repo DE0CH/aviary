@@ -45,7 +45,8 @@ use crate::sandbox::{
 use crate::sandbox_surface::{ActivityReply, ActivityReport, SandboxSelf, SecretKeys, SecretValue};
 use crate::token::{TokenKeys, TokenLiveness};
 use crate::workspaces::{
-    ByteRange, CloneRequest, Entries, EntriesQuery, FileContent, FilesQuery, PutWorkspace, Workspace,
+    ByteRange, CloneRequest, CreateProjectUploadRequest, Entries, EntriesQuery, FileContent, FilesQuery,
+    PatchProjectUploadQuery, ProjectUpload, PutWorkspace, Workspace,
 };
 use crate::{CORE, SANDBOX, Surface, accepts};
 
@@ -278,6 +279,72 @@ pub trait Server: Send + Sync + 'static {
         wid: Uuid,
         body: CloneRequest,
     ) -> impl Future<Output = Answer<Workspace>> + Send {
+        unsupported()
+    }
+    // shared project folders (projects/{pid}, mounted at /project in sandboxes)
+    fn put_project(&self, ctx: Ctx, pid: Uuid) -> impl Future<Output = Answer<PutWorkspace>> + Send {
+        unsupported()
+    }
+    /// 204, also when absent.
+    fn delete_project(&self, ctx: Ctx, pid: Uuid) -> impl Future<Output = Answer<()>> + Send {
+        unsupported()
+    }
+    fn project_entries(&self, ctx: Ctx, pid: Uuid, q: EntriesQuery) -> impl Future<Output = Answer<Entries>> + Send {
+        unsupported()
+    }
+    fn project_file(
+        &self,
+        ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        range: Option<ByteRange>,
+    ) -> impl Future<Output = Answer<FileContent>> + Send {
+        unsupported()
+    }
+    /// 204: writes or overwrites a file inside `projects/{pid}` (at most `PROJECT_FILE_MAX_BYTES`).
+    fn put_project_file(
+        &self,
+        ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        body: axum::body::Body,
+    ) -> impl Future<Output = Answer<()>> + Send {
+        unsupported()
+    }
+    /// 204, also when absent.
+    fn delete_project_file(&self, ctx: Ctx, pid: Uuid, q: FilesQuery) -> impl Future<Output = Answer<()>> + Send {
+        unsupported()
+    }
+    /// 201: copy-on-write clone of `projects/{from}` into `projects/{pid}`.
+    fn clone_project(&self, ctx: Ctx, pid: Uuid, body: CloneRequest) -> impl Future<Output = Answer<Workspace>> + Send {
+        unsupported()
+    }
+    /// 201: starts a resumable chunked upload into `projects/{pid}`.
+    fn create_project_upload(
+        &self,
+        ctx: Ctx,
+        pid: Uuid,
+        body: CreateProjectUploadRequest,
+    ) -> impl Future<Output = Answer<ProjectUpload>> + Send {
+        unsupported()
+    }
+    /// 200: returns the current byte offset of an in-flight resumable project upload.
+    fn get_project_upload(&self, ctx: Ctx, pid: Uuid, uid: Uuid) -> impl Future<Output = Answer<ProjectUpload>> + Send {
+        unsupported()
+    }
+    /// 200: appends a chunk at `offset` to an in-flight resumable upload, committing atomically on the final byte.
+    fn patch_project_upload(
+        &self,
+        ctx: Ctx,
+        pid: Uuid,
+        uid: Uuid,
+        q: PatchProjectUploadQuery,
+        body: axum::body::Body,
+    ) -> impl Future<Output = Answer<ProjectUpload>> + Send {
+        unsupported()
+    }
+    /// 204: cancels an in-flight resumable upload and removes its temporary `.part` file.
+    fn delete_project_upload(&self, ctx: Ctx, pid: Uuid, uid: Uuid) -> impl Future<Output = Answer<()>> + Send {
         unsupported()
     }
     // token keys and liveness (3.9)
@@ -722,6 +789,120 @@ fn routes_of<S: Server>() -> Router<Arc<S>> {
                 let r = async { s.clone_workspace(ctx!(c, r::WORKSPACE_CLONE), path(p)?, body(b)?).await }.await;
                 reply(201, r)
             }),
+        )
+        .route(
+            r::PROJECT,
+            put(|State(s): St<S>, c: Req, p: P<Uuid>, b: B| async move {
+                let r = async {
+                    let _: crate::workspaces::PutWorkspaceRequest = body(b)?;
+                    s.put_project(ctx!(c, r::PROJECT), path(p)?).await
+                }
+                .await;
+                match r {
+                    Ok(a) => json(a.status(), a.workspace()),
+                    Err(e) => e.into_response(),
+                }
+            })
+            .delete(|State(s): St<S>, c: Req, p: P<Uuid>| async move {
+                let r = async { s.delete_project(ctx!(c, r::PROJECT), path(p)?).await }.await;
+                match r {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(e) => e.into_response(),
+                }
+            }),
+        )
+        .route(
+            r::PROJECT_ENTRIES,
+            get(|State(s): St<S>, c: Req, p: P<Uuid>, q: Q<EntriesQuery>| async move {
+                let r = async { s.project_entries(ctx!(c, r::PROJECT_ENTRIES), path(p)?, query(q)?).await }.await;
+                reply(200, r)
+            }),
+        )
+        .route(
+            r::PROJECT_FILES,
+            get(|State(s): St<S>, c: Req, p: P<Uuid>, q: Q<FilesQuery>| async move {
+                let range = c
+                    .headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(ByteRange::parse);
+                let r = async { s.project_file(ctx!(c, r::PROJECT_FILES), path(p)?, query(q)?, range).await }.await;
+                match r {
+                    Ok(f) => file_response(f),
+                    Err(e) => file_error(e),
+                }
+            })
+            .put(|State(s): St<S>, c: Req, p: P<Uuid>, q: Q<FilesQuery>, body: axum::body::Body| async move {
+                let r = async { s.put_project_file(ctx!(c, r::PROJECT_FILES), path(p)?, query(q)?, body).await }.await;
+                match r {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(e) => e.into_response(),
+                }
+            })
+            .delete(|State(s): St<S>, c: Req, p: P<Uuid>, q: Q<FilesQuery>| async move {
+                let r = async { s.delete_project_file(ctx!(c, r::PROJECT_FILES), path(p)?, query(q)?).await }.await;
+                match r {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(e) => e.into_response(),
+                }
+            })
+            .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            r::PROJECT_CLONE,
+            post(|State(s): St<S>, c: Req, p: P<Uuid>, b: B| async move {
+                reply(
+                    201,
+                    async { s.clone_project(ctx!(c, r::PROJECT_CLONE), path(p)?, body(b)?).await }.await,
+                )
+            }),
+        )
+        .route(
+            r::PROJECT_UPLOADS,
+            post(|State(s): St<S>, c: Req, p: P<Uuid>, b: B| async move {
+                reply(
+                    201,
+                    async { s.create_project_upload(ctx!(c, r::PROJECT_UPLOADS), path(p)?, body(b)?).await }.await,
+                )
+            }),
+        )
+        .route(
+            r::PROJECT_UPLOAD,
+            get(|State(s): St<S>, c: Req, p: P<(Uuid, Uuid)>| async move {
+                reply(
+                    200,
+                    async {
+                        let (pid, uid) = path(p)?;
+                        s.get_project_upload(ctx!(c, r::PROJECT_UPLOAD), pid, uid).await
+                    }
+                    .await,
+                )
+            })
+            .patch(
+                |State(s): St<S>, c: Req, p: P<(Uuid, Uuid)>, q: Q<PatchProjectUploadQuery>, body: axum::body::Body| async move {
+                    reply(
+                        200,
+                        async {
+                            let (pid, uid) = path(p)?;
+                            s.patch_project_upload(ctx!(c, r::PROJECT_UPLOAD), pid, uid, query(q)?, body)
+                                .await
+                        }
+                        .await,
+                    )
+                },
+            )
+            .delete(|State(s): St<S>, c: Req, p: P<(Uuid, Uuid)>| async move {
+                let r = async {
+                    let (pid, uid) = path(p)?;
+                    s.delete_project_upload(ctx!(c, r::PROJECT_UPLOAD), pid, uid).await
+                }
+                .await;
+                match r {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(e) => e.into_response(),
+                }
+            })
+            .layer(DefaultBodyLimit::disable()),
         )
         .route(
             r::SANDBOX_TOKEN_KEYS,

@@ -1,0 +1,26 @@
+{
+  "route": "copy_project_share",
+  "params": {
+    "shareId": "AbCdEfGhIjKlMnOpQrStUv"
+  },
+  "request": {},
+  "responses": [
+    {
+      "status": 201,
+      "body": {
+        "id": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e5f",
+        "name": "Brand Launch",
+        "createdAt": "2026-11-30T06:00:00.000Z",
+        "updatedAt": "2026-11-30T06:00:00.000Z",
+        "conversationCount": 0
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

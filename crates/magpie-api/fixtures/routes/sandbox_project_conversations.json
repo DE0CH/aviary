@@ -1,0 +1,27 @@
+{
+  "route": "sandbox_project_conversations",
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "projectId": "019a0000-0000-7000-8000-000000000001",
+        "projectName": "梁朝偉品牌發布會",
+        "conversations": [
+          {
+            "id": "a103219b-5c1e-4d8f-9a7b-3e2f1c0d9b8a",
+            "title": "新聞稿",
+            "createdAt": "2026-11-30T05:00:00.000Z",
+            "updatedAt": "2026-11-30T05:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

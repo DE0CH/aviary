@@ -11,6 +11,12 @@ use std::path::Path;
 
 /// The managed directory.
 pub const MANAGED_DIR: &str = "/etc/claude-code";
+/// The shared project folder mounted when a conversation belongs to a project.
+pub const PROJECT_DIR: &str = "/project";
+/// Cap per project markdown doc (`AGENTS.md` / `MEMORY.md`) auto-loaded into the harness prompt.
+pub const PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
+/// Maximum top-level filenames listed in the auto-loaded project context block.
+const PROJECT_FILES_MAX: usize = 50;
 
 /// `managed-settings.json`: managed hooks only, transcripts never swept, the `SendUserFile` hook.
 pub const MANAGED_SETTINGS: &str = r#"{
@@ -46,8 +52,25 @@ pub const SKILLS: &str = ".claude/skills";
 /// # Errors
 /// The first write error.
 pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::io::Result<()> {
+    write_with_project(dir, claude, None)
+}
+
+/// Writes the managed files into `dir`, appending optional auto-loaded project context (`AGENTS.md`, `MEMORY.md`,
+/// file listing) to `CLAUDE.md`.
+///
+/// # Errors
+/// The first write error.
+pub fn write_with_project(
+    dir: &Path,
+    claude: &hermit_api::sandbox_surface::Claude,
+    project_ctx: Option<&str>,
+) -> std::io::Result<()> {
     mkdir(dir)?;
-    put(dir, "CLAUDE.md", claude.managed_claude_md.as_bytes())?;
+    let md = match project_ctx {
+        Some(ctx) if !ctx.is_empty() => format!("{}\n\n{ctx}", claude.managed_claude_md),
+        _ => claude.managed_claude_md.clone(),
+    };
+    put(dir, "CLAUDE.md", md.as_bytes())?;
     let settings = if claude.project_settings {
         MANAGED_SETTINGS_PROJECT
     } else {
@@ -60,6 +83,120 @@ pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::i
         _ => {}
     }
     write_skills(&dir.join(SKILLS), &claude.managed_skills)
+}
+
+fn read_project_doc(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let truncated = bytes.len() > PROJECT_DOC_MAX_BYTES;
+    let slice = if truncated {
+        let mut end = PROJECT_DOC_MAX_BYTES;
+        while end > 0 && !bytes[..end].is_ascii() && std::str::from_utf8(&bytes[..end]).is_err() {
+            end -= 1;
+        }
+        &bytes[..end]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(slice).trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    Some(if truncated {
+        format!("{text}\n\n[Truncated at 32 KiB; read the full file at {}]", path.display())
+    } else {
+        text
+    })
+}
+
+/// Builds the auto-loaded project context block from `project_dir` (`AGENTS.md`, `MEMORY.md`, and shared file list).
+/// Returns `None` when `project_dir` is not mounted.
+#[must_use]
+pub fn project_context(project_dir: &Path) -> Option<String> {
+    if !project_dir.is_dir() {
+        return None;
+    }
+    let agents = read_project_doc(&project_dir.join("AGENTS.md"));
+    let memory = read_project_doc(&project_dir.join("MEMORY.md"));
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(project_dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "AGENTS.md" || name == "MEMORY.md" {
+                continue;
+            }
+            let suffix = if e.file_type().is_ok_and(|t| t.is_dir()) { "/" } else { "" };
+            files.push(format!("{name}{suffix}"));
+        }
+    }
+    files.sort();
+    let more = files.len().saturating_sub(PROJECT_FILES_MAX);
+    files.truncate(PROJECT_FILES_MAX);
+
+    let mut out = String::from(
+        "# Project Context (/project)\n\n\
+         This conversation belongs to a personal project. `/project` is shared across every conversation in this project \
+         (whereas `/workspace` belongs only to this conversation, and `/drive` is company-wide).\n\
+         Follow the `project-memory` skill: keep `/project/MEMORY.md` up to date when the user asks you to remember \
+         something or establishes durable project facts, and use the project search API when earlier chats may hold details.\n",
+    );
+    out.push_str("\n## Project Instructions (/project/AGENTS.md)\n");
+    match agents {
+        Some(a) => {
+            out.push_str(&a);
+            out.push('\n');
+        }
+        None => out.push_str("(No project instructions yet.)\n"),
+    }
+    out.push_str("\n## Project Memory (/project/MEMORY.md)\n");
+    match memory {
+        Some(m) => {
+            out.push_str(&m);
+            out.push('\n');
+        }
+        None => out.push_str("(No project memory yet.)\n"),
+    }
+    out.push_str("\n## Shared Project Files (/project)\n");
+    if files.is_empty() {
+        out.push_str("(No shared files yet.)\n");
+    } else {
+        for f in &files {
+            out.push_str("- /project/");
+            out.push_str(f);
+            out.push('\n');
+        }
+        if more > 0 {
+            use std::fmt::Write as _;
+            let _ = writeln!(out, "- ... and {more} more (run `ls /project` to see all)");
+        }
+    }
+    Some(out)
+}
+
+/// Fast fingerprint of `AGENTS.md` and `MEMORY.md` under `project_dir` so a live generation restarts when staff edit
+/// either file in the UI between turns. `None` when `project_dir` is not mounted.
+#[must_use]
+pub fn project_fingerprint(project_dir: &Path) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    if !project_dir.is_dir() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for name in ["AGENTS.md", "MEMORY.md"] {
+        name.hash(&mut h);
+        match std::fs::metadata(project_dir.join(name)) {
+            Ok(m) => {
+                true.hash(&mut h);
+                m.len().hash(&mut h);
+                if let Ok(t) = m.modified()
+                    && let Ok(d) = t.duration_since(std::time::UNIX_EPOCH)
+                {
+                    d.as_nanos().hash(&mut h);
+                }
+            }
+            Err(_) => false.hash(&mut h),
+        }
+    }
+    Some(h.finish())
 }
 
 /// Qwen Code's managed directory: its system settings file's place on Linux.
@@ -357,5 +494,37 @@ mod tests {
         write(&d, &claude("x", &[])).unwrap();
         assert_eq!(std::fs::read_dir(&skills).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn project_context_and_fingerprint_track_memory_instructions_and_files() {
+        let dir = std::env::temp_dir().join(format!("sup-proj-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(project_context(&dir).is_none());
+        assert!(project_fingerprint(&dir).is_none());
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty_ctx = project_context(&dir).expect("existing project dir yields context");
+        assert!(empty_ctx.contains("/project"));
+        let fp1 = project_fingerprint(&dir).unwrap();
+
+        std::fs::write(dir.join("AGENTS.md"), "一律使用繁體中文。").unwrap();
+        std::fs::write(dir.join("MEMORY.md"), "- 場地：會展 3G 廳\n").unwrap();
+        std::fs::write(dir.join("brief.pdf"), b"%PDF-1.7").unwrap();
+
+        let ctx = project_context(&dir).unwrap();
+        assert!(ctx.contains("一律使用繁體中文。"));
+        assert!(ctx.contains("場地：會展 3G 廳"));
+        assert!(ctx.contains("brief.pdf"));
+
+        let fp2 = project_fingerprint(&dir).unwrap();
+        assert_ne!(fp1, fp2);
+
+        // Editing MEMORY.md changes the fingerprint so idle generations restart with fresh context.
+        std::fs::write(dir.join("MEMORY.md"), "- 場地：會展 3G 廳\n- 預算：五十萬\n").unwrap();
+        let fp3 = project_fingerprint(&dir).unwrap();
+        assert_ne!(fp2, fp3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

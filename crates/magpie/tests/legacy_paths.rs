@@ -212,6 +212,7 @@ async fn legacy_paths_resolve_through_both_tables_any_number_of_times() {
             thinking: None,
             idempotency_key: "p3".into(),
             message: send("p3:1", vec![file(&teed_path, &teed)]),
+            project_id: None,
         })
         .await
         .unwrap()

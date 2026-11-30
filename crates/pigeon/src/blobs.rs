@@ -116,7 +116,7 @@ impl Signer {
 }
 
 /// The request headers relayed to magpie (range and conditionals).
-fn forwarded(headers: &HeaderMap) -> reqwest::header::HeaderMap {
+pub(crate) fn forwarded(headers: &HeaderMap) -> reqwest::header::HeaderMap {
     let mut out = reqwest::header::HeaderMap::new();
     for name in &magpie_api::client::RELAY_REQUEST_HEADERS {
         for v in headers.get_all(name) {

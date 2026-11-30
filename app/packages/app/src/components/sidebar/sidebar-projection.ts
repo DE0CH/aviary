@@ -46,6 +46,8 @@ export interface SidebarProjectionInput {
   pinnedCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  /** When true (YYC personal projects enabled), conversations belonging to a project live under the Projects tree instead of the unpinned standalone list. */
+  hideProjectWorkspaces?: boolean;
   t: TFunction;
 }
 
@@ -56,8 +58,25 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
   });
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
+  const filteredUnpinnedProjects = input.hideProjectWorkspaces
+    ? pinnedGroups.unpinnedProjects
+        .map((project) => ({
+          ...project,
+          workspaces: project.workspaces.filter((ws) => {
+            const entry = input.workspaceEntriesByKey.get(ws.workspaceKey);
+            return !entry?.aviaryProjectId;
+          }),
+        }))
+        .filter((project) => project.workspaces.length > 0)
+    : pinnedGroups.unpinnedProjects;
+  const effectivePinnedGroups: PinnedSidebarGroups = {
+    ...pinnedGroups,
+    unpinnedProjects: filteredUnpinnedProjects,
+  };
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
-    (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
+    (workspace) =>
+      !pinnedWorkspaceKeys.has(workspace.workspaceKey) &&
+      (!input.hideProjectWorkspaces || !workspace.aviaryProjectId),
   );
   // One switch decides both what the list groups by and what the keyboard shortcuts walk, so the
   // two cannot disagree and a new grouping mode is a compile error here rather than a silent
@@ -66,11 +85,11 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
+    sections.push({ workspaces: effectivePinnedGroups.pinnedChats });
   }
   if (input.groupMode === "project") {
     sections.push(
-      ...pinnedGroups.unpinnedProjects.map((project) => ({
+      ...effectivePinnedGroups.unpinnedProjects.map((project) => ({
         workspaces: project.workspaces,
         collapsed: input.collapsedProjectKeys.has(project.viewKey),
       })),
@@ -85,7 +104,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   }
 
   return {
-    pinnedGroups,
+    pinnedGroups: effectivePinnedGroups,
     workspaceGroups,
     projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
     shortcutModel: buildSidebarShortcutSections({ sections }),

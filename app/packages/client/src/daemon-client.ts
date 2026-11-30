@@ -541,6 +541,7 @@ export interface CreateWorkspaceRequestOptions {
   /** Workspace discovery visibility; contents retain normal durability. */
   background?: boolean;
   callerAgentId?: string;
+  aviaryProjectId?: string | null;
   idempotencyKey?: string;
   workspaceId?: string;
   agent?: Omit<
@@ -4988,6 +4989,9 @@ export class DaemonClient {
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.background !== undefined ? { background: input.background } : {}),
         ...(input.callerAgentId ? { callerAgentId: input.callerAgentId } : {}),
+        ...(input.aviaryProjectId !== undefined
+          ? { aviaryProjectId: input.aviaryProjectId }
+          : {}),
         ...(input.firstAgentContext !== undefined
           ? { firstAgentContext: input.firstAgentContext }
           : {}),

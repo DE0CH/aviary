@@ -281,6 +281,24 @@ impl Poller {
             ChangeBody::ConversationUpserted { .. } | ChangeBody::ConversationRemoved { .. } => {
                 self.list_change(conns, ch, view, None);
             }
+            ChangeBody::ProjectUpserted { project } => {
+                let f = session(
+                    crate::paseo::compat::PROJECT_UPDATE,
+                    &serde_json::json!({"kind": "upsert", "project": project}),
+                );
+                for conn in conns {
+                    conn.send(crate::paseo::compat::PROJECT_UPDATE, f.clone());
+                }
+            }
+            ChangeBody::ProjectRemoved { project_id } => {
+                let f = session(
+                    crate::paseo::compat::PROJECT_UPDATE,
+                    &serde_json::json!({"kind": "remove", "projectId": project_id}),
+                );
+                for conn in conns {
+                    conn.send(crate::paseo::compat::PROJECT_UPDATE, f.clone());
+                }
+            }
             ChangeBody::Turn(t) => {
                 let ended = t.phase != TurnPhase::Started;
                 self.hub.to_timeline(

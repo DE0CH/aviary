@@ -35,6 +35,7 @@ pub fn of(cfg: &Config) -> Deployment {
         // what hermit.json turns on (the question and wait cards: YYC AI's go, Deyao 2026-11-20)
         features: hermit_api::deployment::Features {
             person_cards: f.features.person_cards,
+            projects: f.features.projects,
         },
     }
 }

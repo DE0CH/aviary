@@ -12,6 +12,7 @@ import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
 import { RawTranscriptChip } from "@/yyc/raw-transcript";
 import { ScheduleChip } from "@/yyc/schedules";
 import { ActivityChip } from "@/yyc/activity";
+import { ProjectBreadcrumb, ProjectMemoryChip } from "@/yyc/projects/project-header-controls";
 import { ConversationSidePanel } from "@/yyc/conversation-side-panel";
 import { sessionIdOfWorkspace } from "@/yyc/api";
 import { ExplorerFrame } from "./explorer-sidebar/frame";
@@ -3175,6 +3176,11 @@ function WorkspaceScreenContent({
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
+        <ProjectBreadcrumb projectId={workspaceDescriptor?.aviaryProjectId} />
+        <ProjectMemoryChip
+          sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)}
+          projectId={workspaceDescriptor?.aviaryProjectId}
+        />
         {/* what the conversation runs beside its reply (yyc/activity.tsx) */}
         <ActivityChip sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)} />
         {/* the conversation's schedules (yyc/schedules.tsx) */}
@@ -3348,6 +3354,10 @@ function WorkspaceScreenContent({
           explorerToggleLabel={explorerSidebarToggleLabel}
           explorerToggleAccessibilityState={explorerSidebarToggleAccessibilityState}
         >
+          <ProjectMemoryChip
+            sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)}
+            projectId={workspaceDescriptor?.aviaryProjectId}
+          />
           <ActivityChip sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)} />
           <ScheduleChip sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)} />
           <RawTranscriptChip sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)} />
@@ -3707,6 +3717,7 @@ function WorkspaceScreenContent({
               {sharedExplorer}
               <ConversationSidePanel
                 sessionId={sessionIdOfWorkspace(normalizedWorkspaceId)}
+                projectId={workspaceDescriptor?.aviaryProjectId ?? null}
                 compact={isMobile}
                 persistenceKey={persistenceKey}
                 containerWidth={workspaceViewportWidth}

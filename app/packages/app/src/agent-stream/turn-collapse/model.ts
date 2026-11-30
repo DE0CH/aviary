@@ -1,4 +1,5 @@
 import { isScheduleCallDetail } from "@/yyc/schedules-text";
+import { isProjectMemoryCallDetail } from "@/yyc/projects/project-memory-text";
 import { isPersonCardCall } from "@/yyc/person-cards-text";
 import { isSentFilesCall } from "@/yyc/sent-files-text";
 import { getStreamItemMessageId, type StreamItem, type ToolCallItem } from "@/types/stream";
@@ -59,7 +60,12 @@ function summarizeTurn(
 function isSentFileCall(item: StreamItem): boolean {
   if (item.kind !== "tool_call" || item.payload.source !== "agent") return false;
   const { name, metadata, detail } = item.payload.data;
-  return isSentFilesCall(name, metadata) || isScheduleCallDetail(detail) || isPersonCardCall(metadata);
+  return (
+    isSentFilesCall(name, metadata) ||
+    isScheduleCallDetail(detail) ||
+    isProjectMemoryCallDetail(detail) ||
+    isPersonCardCall(metadata)
+  );
 }
 
 function isPersonCardItem(item: StreamItem): boolean {

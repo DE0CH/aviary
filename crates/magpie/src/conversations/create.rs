@@ -142,6 +142,17 @@ async fn create_tx(
     named: Option<&str>,
 ) -> Result<(bool, Uuid)> {
     ensure_person(t, &person.email).await?;
+    if let Some(pid) = req.project_id {
+        let owns = t
+            .query_opt(
+                "select 1 from projects where id = $1 and person = $2 and deleted_at is null",
+                &[&pid, &person.email],
+            )
+            .await?;
+        if owns.is_none() {
+            return Err(Error::not_found());
+        }
+    }
     let id = Uuid::new_v4();
     let now = OffsetDateTime::now_utc();
     let title = named.map_or_else(|| provisional_title(&req.message.text), |n| Some(n.to_owned()));
@@ -153,8 +164,8 @@ async fn create_tx(
     let inserted = t
         .query_opt(
             "insert into conversations (id, person, create_key, title, created_at, activity_at, origin, picked_model,
-                                        picked_thinking, picked_harness, name_source)
-             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10)
+                                        picked_thinking, picked_harness, name_source, project_id)
+             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11)
              on conflict (person, create_key) do nothing
              returning id",
             &[
@@ -168,6 +179,7 @@ async fn create_tx(
                 &req.thinking.as_deref().map(str::trim),
                 &req.harness.as_str(),
                 &name_source,
+                &req.project_id,
             ],
         )
         .await?;
@@ -197,6 +209,10 @@ async fn create_tx(
     }
     if turns::has_content(&req.message) {
         turns::admit_first(t, id, person, &req.message).await?;
+    }
+    if let Some(pid) = req.project_id {
+        t.execute("update projects set updated_at = $2 where id = $1", &[&pid, &now])
+            .await?;
     }
     changes::upserted(t, &person.email, id).await?;
     Ok((true, id))

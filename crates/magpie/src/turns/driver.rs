@@ -490,13 +490,14 @@ async fn acquire(d: &Driver, c: &Claimed, turn: Uuid) -> Result<()> {
                     tokio::time::sleep(backoff(failures - 1)).await;
                 }
                 // a conversation deleted while its turn waited gets no new sandbox (its release already ran)
-                if deleted(d, c.conversation).await? {
+                let Some(project_id) = active_project(d, c.conversation).await? else {
                     let e = ErrorInfo::new(DataCode::SandboxFailed, "the conversation was deleted");
                     step_fail(d, c.conversation, turn, e).await?;
                     return Ok(());
-                }
+                };
                 let req = PutSandboxRequest {
                     person: c.person.clone(),
+                    project_id,
                 };
                 match tokio::time::timeout(limits::HERMIT_PUT_TIMEOUT, d.hermit.put_sandbox(c.conversation, &req)).await
                 {
@@ -608,17 +609,18 @@ macro_rules! waiting_step {
     }};
 }
 
-async fn deleted(d: &Driver, conversation: Uuid) -> Result<bool> {
+/// Returns `None` if the conversation is missing or soft-deleted, else `Some(project_id)`.
+async fn active_project(d: &Driver, conversation: Uuid) -> Result<Option<Option<Uuid>>> {
     let row = d
         .pool
         .get()
         .await?
         .query_opt(
-            "select deleted_at is not null from conversations where id = $1",
+            "select deleted_at is not null, project_id from conversations where id = $1",
             &[&conversation],
         )
         .await?;
-    Ok(row.is_none_or(|r| r.get(0)))
+    Ok(row.and_then(|r| (!r.get::<_, bool>(0)).then(|| r.get::<_, Option<Uuid>>(1))))
 }
 
 async fn still_waiting(d: &Driver, turn: Uuid) -> Result<bool> {

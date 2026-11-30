@@ -1,0 +1,23 @@
+{
+  "route": "project_file_get",
+  "params": {
+    "projectId": "019a0000-0000-7000-8000-000000000001"
+  },
+  "query": {
+    "path": "MEMORY.md",
+    "inline": "1"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "bytes": "# Memory\n"
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

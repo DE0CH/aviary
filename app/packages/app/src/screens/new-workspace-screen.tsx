@@ -8,7 +8,7 @@ import type {
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { encodeImages } from "@/utils/encode-images";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, Text, View } from "react-native";
@@ -104,6 +104,12 @@ import {
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 import { YYC_GREETING_LINE_HEIGHT, YYC_HERO_LOGO_SIZE } from "@/yyc/hero";
+import { lazyWithRetry } from "@/utils/lazy-with-retry";
+
+const LazyProjectBreadcrumb = lazyWithRetry(
+  () => import("@/yyc/projects/project-header-controls"),
+  (m) => m.ProjectBreadcrumb,
+);
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -155,8 +161,11 @@ interface NewWorkspaceScreenProps {
   serverId: string;
   sourceDirectory?: string;
   projectId?: string;
+  aviaryProjectId?: string;
   displayName?: string;
   draftId?: string;
+  /** Render only the real chat Composer inline (embedded inside Project Home). */
+  embeddedInProjectHome?: boolean;
 }
 
 // A terminal launch sends argv, not a message: there is nothing to attach and
@@ -274,6 +283,7 @@ async function createMultiplicityWorkspace(input: {
     workspaces: ReturnType<typeof normalizeWorkspaceDescriptor>[],
   ) => void;
   serverId: string;
+  aviaryProjectId?: string;
   createFailedMessage: string;
 }): Promise<WorkspaceCreationResult> {
   const projectId = getHostProjectId(input.project, input.serverId);
@@ -287,6 +297,7 @@ async function createMultiplicityWorkspace(input: {
     idempotencyKey: input.idempotencyKey,
     agent: input.agent,
     onEvent: input.onEvent,
+    ...(input.aviaryProjectId ? { aviaryProjectId: input.aviaryProjectId } : {}),
     source: isWorktree
       ? {
           kind: "worktree",
@@ -848,8 +859,10 @@ function NewWorkspaceComposerScreen({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
+  aviaryProjectId,
   displayName: displayNameProp,
   draftId,
+  embeddedInProjectHome = false,
 }: NewWorkspaceScreenProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -1061,6 +1074,7 @@ function NewWorkspaceComposerScreen({
         onEvent: input.onEvent,
         mergeWorkspaces,
         serverId: selectedServerId,
+        aviaryProjectId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
       setCreationResult(normalizedWorkspace);
@@ -1313,11 +1327,24 @@ function NewWorkspaceComposerScreen({
       agentControls={agentControlsWithDisabled}
     />
   );
+  if (embeddedInProjectHome) {
+    return (
+      <View style={styles.embeddedContainer} testID="project-home-embedded-composer">
+        {errorMessage ? (
+          <Text accessibilityRole="alert" style={styles.errorText}>
+            {errorMessage}
+          </Text>
+        ) : null}
+        {composer}
+      </View>
+    );
+  }
   return (
     <FileDropZone style={styles.container}>
       <NewWorkspaceLayout
         fullscreen={isComposerFullscreen}
         title={t("newWorkspace.title")}
+        aviaryProjectId={aviaryProjectId}
         onImportSession={importSession.open}
         errorMessage={errorMessage}
       >
@@ -1352,12 +1379,14 @@ function useNewWorkspaceComposerEditing() {
 function NewWorkspaceLayout({
   fullscreen,
   title,
+  aviaryProjectId,
   errorMessage,
   children,
 }: {
   /** The composer covers the screen; the header leaves and the dock fills the content. */
   fullscreen: boolean;
   title: string;
+  aviaryProjectId?: string;
   /** A failed send's reason, drawn above the composer so the box stays where it is. */
   errorMessage: string | null;
   onImportSession: () => void;
@@ -1374,9 +1403,16 @@ function NewWorkspaceLayout({
       ? "\u00a0"
       : greeting(greetingLocale(i18n.language), new Date(), GREETING_DRAW, firstName);
   const welcome = (
-    <View style={styles.composerTitleColumn} pointerEvents="none">
+    <View style={styles.composerTitleColumn} pointerEvents="box-none">
       <View style={styles.composerTitleContainer}>
         <BrandLogoImage style={styles.brandLogo} />
+        {aviaryProjectId ? (
+          <View style={{ marginBottom: 8, alignSelf: "flex-start" }}>
+            <Suspense fallback={null}>
+              <LazyProjectBreadcrumb projectId={aviaryProjectId} />
+            </Suspense>
+          </View>
+        ) : null}
         <Text style={styles.composerTitle}>{greetingText ?? title}</Text>
       </View>
     </View>
@@ -1409,6 +1445,10 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colors.surface0,
     userSelect: "none",
+  },
+  embeddedContainer: {
+    width: "100%",
+    gap: theme.spacing[2],
   },
   closedContent: {
     flex: 1,

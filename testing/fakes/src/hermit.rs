@@ -147,10 +147,18 @@ struct Sbx {
     pending: Option<PendingRelease>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Ws {
     created_at: Option<Timestamp>,
     files: BTreeMap<String, (Vec<u8>, Timestamp)>,
+}
+
+#[derive(Debug)]
+struct FakeProjectUpload {
+    pid: Uuid,
+    path: String,
+    length: u64,
+    bytes: Vec<u8>,
 }
 
 #[derive(Debug, Default)]
@@ -160,6 +168,7 @@ struct Model {
     next_seq: u64,
     oldest_kept: u64,
     workspaces: HashMap<Uuid, Ws>,
+    project_uploads: HashMap<Uuid, FakeProjectUpload>,
     hints: Vec<WarmRequest>,
 }
 
@@ -238,6 +247,17 @@ pub const NAMES: &[(&str, &str, &str)] = &[
     ("GET", routes::WORKSPACE_ENTRIES, "workspace_entries"),
     ("GET", routes::WORKSPACE_FILES, "workspace_file"),
     ("POST", routes::WORKSPACE_CLONE, "clone_workspace"),
+    ("PUT", routes::PROJECT, "put_project"),
+    ("DELETE", routes::PROJECT, "delete_project"),
+    ("GET", routes::PROJECT_ENTRIES, "project_entries"),
+    ("GET", routes::PROJECT_FILES, "project_file"),
+    ("PUT", routes::PROJECT_FILES, "put_project_file"),
+    ("DELETE", routes::PROJECT_FILES, "delete_project_file"),
+    ("POST", routes::PROJECT_CLONE, "clone_project"),
+    ("POST", routes::PROJECT_UPLOADS, "create_project_upload"),
+    ("GET", routes::PROJECT_UPLOAD, "get_project_upload"),
+    ("PATCH", routes::PROJECT_UPLOAD, "patch_project_upload"),
+    ("DELETE", routes::PROJECT_UPLOAD, "delete_project_upload"),
     ("GET", routes::SANDBOX_TOKEN_KEYS, "token_keys"),
     ("GET", routes::SANDBOX_TOKEN, "token_liveness"),
     ("GET", routes::SANDBOX_SELF, "sandbox_self"),
@@ -1239,6 +1259,206 @@ impl Server for FakeHermit {
         let w = Self::workspace_of(&ws, wid_, quota);
         m.workspaces.insert(wid_, ws);
         Ok(w)
+    }
+
+    async fn put_project(&self, _ctx: Ctx, pid: Uuid) -> Result<PutWorkspace, ApiError> {
+        let quota = self.config().workspace_quota;
+        let mut m = self.lock();
+        let existed = m.workspaces.contains_key(&pid);
+        let ws = m.workspaces.entry(pid).or_default();
+        ws.created_at.get_or_insert_with(Timestamp::now);
+        let w = Self::workspace_of(ws, pid, quota);
+        Ok(if existed {
+            PutWorkspace::Existed(w)
+        } else {
+            PutWorkspace::Created(w)
+        })
+    }
+
+    async fn delete_project(&self, _ctx: Ctx, pid: Uuid) -> Result<(), ApiError> {
+        self.lock().workspaces.remove(&pid);
+        Ok(())
+    }
+
+    async fn project_entries(&self, _ctx: Ctx, pid: Uuid, q: EntriesQuery) -> Result<Entries, ApiError> {
+        self.model_entries(pid, &q)
+    }
+
+    async fn project_file(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        range: Option<ByteRange>,
+    ) -> Result<FileContent, ApiError> {
+        self.model_file(pid, &q, range)
+    }
+
+    async fn put_project_file(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        body: axum::body::Body,
+    ) -> Result<(), ApiError> {
+        let bytes = axum::body::to_bytes(body, 64 << 20)
+            .await
+            .map_err(|_| error::api(413, codes::TOO_LARGE, "too large"))?;
+        let mut m = self.lock();
+        let ws = m.workspaces.get_mut(&pid).ok_or_else(no_workspace)?;
+        ws.files.insert(q.path, (bytes.to_vec(), hermit_api::Timestamp::now()));
+        Ok(())
+    }
+
+    async fn delete_project_file(&self, _ctx: Ctx, pid: Uuid, q: FilesQuery) -> Result<(), ApiError> {
+        let mut m = self.lock();
+        let ws = m.workspaces.get_mut(&pid).ok_or_else(no_workspace)?;
+        ws.files.remove(&q.path);
+        Ok(())
+    }
+
+    async fn clone_project(&self, _ctx: Ctx, pid: Uuid, body: CloneRequest) -> Result<Workspace, ApiError> {
+        let mut m = self.lock();
+        if m.workspaces.contains_key(&pid) {
+            return Err(error::api(409, codes::EXISTS, "the project folder exists"));
+        }
+        let src = m.workspaces.get(&body.from).ok_or_else(no_workspace)?.clone();
+        let mut copy = src;
+        let created_at = Timestamp::now();
+        copy.created_at = Some(created_at);
+        m.workspaces.insert(pid, copy);
+        Ok(Workspace {
+            id: pid,
+            created_at,
+            quota: hermit_api::workspaces::Amount { bytes: 0, inodes: 0 },
+            usage: hermit_api::workspaces::Amount { bytes: 0, inodes: 0 },
+        })
+    }
+
+    async fn create_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        body: hermit_api::workspaces::CreateProjectUploadRequest,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        if body.path.is_empty() || !hermit_api::workspaces::valid_path(&body.path) {
+            return Err(error::api(400, codes::BAD_PATH, "bad path"));
+        }
+        if body.length > hermit_api::workspaces::PROJECT_UPLOAD_MAX_BYTES {
+            return Err(error::api(413, codes::TOO_LARGE, "too large"));
+        }
+        let mut m = self.lock();
+        if !m.workspaces.contains_key(&pid) {
+            return Err(no_workspace());
+        }
+        let id = Uuid::now_v7();
+        if body.length == 0 {
+            if let Some(ws) = m.workspaces.get_mut(&pid) {
+                ws.files.insert(body.path.clone(), (Vec::new(), Timestamp::now()));
+            }
+            return Ok(hermit_api::workspaces::ProjectUpload {
+                id,
+                path: body.path,
+                length: 0,
+                offset: 0,
+                completed: true,
+            });
+        }
+        m.project_uploads.insert(
+            id,
+            FakeProjectUpload {
+                pid,
+                path: body.path.clone(),
+                length: body.length,
+                bytes: Vec::new(),
+            },
+        );
+        Ok(hermit_api::workspaces::ProjectUpload {
+            id,
+            path: body.path,
+            length: body.length,
+            offset: 0,
+            completed: false,
+        })
+    }
+
+    async fn get_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        uid: Uuid,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        let m = self.lock();
+        let u = m
+            .project_uploads
+            .get(&uid)
+            .filter(|u| u.pid == pid)
+            .ok_or_else(|| error::not_found(codes::NOT_FOUND, "upload not found"))?;
+        Ok(hermit_api::workspaces::ProjectUpload {
+            id: uid,
+            path: u.path.clone(),
+            length: u.length,
+            offset: u.bytes.len() as u64,
+            completed: false,
+        })
+    }
+
+    async fn patch_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        uid: Uuid,
+        q: hermit_api::workspaces::PatchProjectUploadQuery,
+        body: axum::body::Body,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        let chunk = axum::body::to_bytes(body, hermit_api::workspaces::PROJECT_UPLOAD_CHUNK_MAX_BYTES as usize)
+            .await
+            .map_err(|_| error::api(413, codes::TOO_LARGE, "chunk too large"))?;
+        let mut m = self.lock();
+        let u = m
+            .project_uploads
+            .get_mut(&uid)
+            .filter(|u| u.pid == pid)
+            .ok_or_else(|| error::not_found(codes::NOT_FOUND, "upload not found"))?;
+        let cur = u.bytes.len() as u64;
+        if cur != q.offset {
+            return Err(error::api(409, codes::OFFSET_MISMATCH, "offset mismatch"));
+        }
+        if cur.saturating_add(chunk.len() as u64) > u.length {
+            return Err(error::api(413, codes::TOO_LARGE, "exceeds declared length"));
+        }
+        u.bytes.extend_from_slice(&chunk);
+        let offset = u.bytes.len() as u64;
+        let path = u.path.clone();
+        let length = u.length;
+        if offset == length {
+            let done = m.project_uploads.remove(&uid).unwrap();
+            if let Some(ws) = m.workspaces.get_mut(&pid) {
+                ws.files.insert(done.path, (done.bytes, Timestamp::now()));
+            }
+            return Ok(hermit_api::workspaces::ProjectUpload {
+                id: uid,
+                path,
+                length,
+                offset,
+                completed: true,
+            });
+        }
+        Ok(hermit_api::workspaces::ProjectUpload {
+            id: uid,
+            path,
+            length,
+            offset,
+            completed: false,
+        })
+    }
+
+    async fn delete_project_upload(&self, _ctx: Ctx, pid: Uuid, uid: Uuid) -> Result<(), ApiError> {
+        let mut m = self.lock();
+        if m.project_uploads.get(&uid).is_some_and(|u| u.pid == pid) {
+            m.project_uploads.remove(&uid);
+        }
+        Ok(())
     }
 
     async fn token_keys(&self, ctx: Ctx) -> Result<TokenKeys, ApiError> {

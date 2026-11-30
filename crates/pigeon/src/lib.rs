@@ -20,6 +20,7 @@ pub mod identity;
 pub mod metrics;
 pub mod ops;
 pub mod paseo;
+pub mod projects;
 pub mod raw;
 pub mod schedules;
 pub mod server;

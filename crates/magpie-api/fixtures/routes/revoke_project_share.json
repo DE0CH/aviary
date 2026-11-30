@@ -1,0 +1,18 @@
+{
+  "route": "revoke_project_share",
+  "params": {
+    "shareId": "AbCdEfGhIjKlMnOpQrStUv"
+  },
+  "responses": [
+    {
+      "status": 204
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

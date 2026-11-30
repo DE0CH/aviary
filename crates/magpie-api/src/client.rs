@@ -33,6 +33,12 @@ use crate::ops::{
     LegacyImportStatus, OpsStats, PeopleQuery, PeopleResponse, PersonPurgeRequest, PersonPurgeResponse, ViewAsLog,
     ViewAsLogQuery, ViewAsRequest, WorkspacesExistsRequest, WorkspacesExistsResponse,
 };
+use crate::projects::{
+    CreateProjectRequest, CreateProjectUploadRequest, PatchProjectRequest, PatchProjectUploadQuery, Project,
+    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectRawFileQuery, ProjectShareRef, ProjectShareView,
+    ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages, SandboxProjectMessagesQuery,
+    SandboxProjectSearchRequest,
+};
 use crate::routes::{self, Route, Surface};
 use crate::rows::{
     PromptsResponse, SearchQuery, SearchResponse, TimelinePage, TimelineQuery, TranscriptPage, TranscriptQuery,
@@ -699,6 +705,215 @@ impl PersonCalls<'_> {
         self.get("conversation_schedules", &[&id.to_string()], NO_QUERY).await
     }
 
+    /// List the person's active projects.
+    pub async fn list_projects(&self) -> Result<ProjectList, ClientError> {
+        self.get("list_projects", &[], NO_QUERY).await
+    }
+
+    /// Create a personal project.
+    pub async fn create_project(&self, req: &CreateProjectRequest) -> Result<Project, ClientError> {
+        self.send_json("create_project", &[], req).await
+    }
+
+    /// Get one project's details.
+    pub async fn get_project(&self, id: Uuid) -> Result<Project, ClientError> {
+        self.get("get_project", &[&id.to_string()], NO_QUERY).await
+    }
+
+    /// Rename a project.
+    pub async fn rename_project(&self, id: Uuid, req: &PatchProjectRequest) -> Result<Project, ClientError> {
+        self.send_json("rename_project", &[&id.to_string()], req).await
+    }
+
+    /// Delete a project (soft-deletes the project and its conversations).
+    pub async fn delete_project(&self, id: Uuid) -> Result<(), ClientError> {
+        self.empty("delete_project", &[&id.to_string()], Body::None).await
+    }
+
+    /// List entries inside a project's `/project` folder.
+    pub async fn project_files(
+        &self,
+        id: Uuid,
+        q: &ProjectFilesQuery,
+    ) -> Result<ProjectFilesResponse, ClientError> {
+        self.get("project_files", &[&id.to_string()], Some(q)).await
+    }
+
+    /// Download/read a file inside `/project`.
+    pub async fn project_file_get(
+        &self,
+        id: Uuid,
+        q: &ProjectRawFileQuery,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, ClientError> {
+        self.client
+            .exec(
+                &self.scope,
+                route("project_file_get"),
+                &[&id.to_string()],
+                Some(q),
+                Body::None,
+                range,
+            )
+            .await
+    }
+
+    /// Relay download/read of a file inside `/project` (preserves status and headers).
+    pub async fn project_file_get_relay(
+        &self,
+        id: Uuid,
+        q: &ProjectRawFileQuery,
+        forward: &reqwest::header::HeaderMap,
+    ) -> Result<reqwest::Response, ClientError> {
+        self.client
+            .relay(&self.scope, route("project_file_get"), &[&id.to_string()], q, forward)
+            .await
+    }
+
+    /// Upload/overwrite a file inside `/project`.
+    pub async fn project_file_put(
+        &self,
+        id: Uuid,
+        q: &ProjectRawFileQuery,
+        bytes: impl Into<reqwest::Body>,
+    ) -> Result<(), ClientError> {
+        let body = Body::Raw(bytes.into(), "application/octet-stream".to_owned());
+        self.client
+            .exec(
+                &self.scope,
+                route("project_file_put"),
+                &[&id.to_string()],
+                Some(q),
+                body,
+                None,
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Delete a file inside `/project`.
+    pub async fn project_file_delete(&self, id: Uuid, q: &ProjectRawFileQuery) -> Result<(), ClientError> {
+        self.client
+            .exec(
+                &self.scope,
+                route("project_file_delete"),
+                &[&id.to_string()],
+                Some(q),
+                Body::None,
+                None,
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Start a resumable chunked project file upload.
+    pub async fn project_upload_create(
+        &self,
+        id: Uuid,
+        req: &CreateProjectUploadRequest,
+    ) -> Result<ProjectUpload, ClientError> {
+        self.send_json("project_upload_create", &[&id.to_string()], req).await
+    }
+
+    /// Read the persisted byte offset of a resumable project upload.
+    pub async fn project_upload_get(&self, id: Uuid, upload_id: Uuid) -> Result<ProjectUpload, ClientError> {
+        self.get("project_upload_get", &[&id.to_string(), &upload_id.to_string()], NO_QUERY)
+            .await
+    }
+
+    /// Append a chunk at `offset` to a resumable project upload.
+    pub async fn project_upload_patch(
+        &self,
+        id: Uuid,
+        upload_id: Uuid,
+        q: &PatchProjectUploadQuery,
+        body: impl Into<reqwest::Body>,
+    ) -> Result<ProjectUpload, ClientError> {
+        let resp = self
+            .client
+            .exec(
+                &self.scope,
+                route("project_upload_patch"),
+                &[&id.to_string(), &upload_id.to_string()],
+                Some(q),
+                Body::Raw(body.into(), "application/offset+octet-stream".to_owned()),
+                None,
+            )
+            .await?;
+        let text = resp.text().await?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Decode {
+            route: "project_upload_patch",
+            error: error.to_string(),
+        })
+    }
+
+    /// Cancel an in-flight resumable project upload.
+    pub async fn project_upload_delete(&self, id: Uuid, upload_id: Uuid) -> Result<(), ClientError> {
+        self.empty(
+            "project_upload_delete",
+            &[&id.to_string(), &upload_id.to_string()],
+            Body::None,
+        )
+        .await
+    }
+
+    /// List live snapshot shares of a project.
+    pub async fn list_project_shares(&self, id: Uuid) -> Result<ProjectSharesList, ClientError> {
+        self.get("list_project_shares", &[&id.to_string()], NO_QUERY).await
+    }
+
+    /// Create a frozen snapshot share link for a project.
+    pub async fn create_project_share(&self, id: Uuid) -> Result<ProjectShareRef, ClientError> {
+        self.send_json("create_project_share", &[&id.to_string()], &Empty {})
+            .await
+    }
+
+    /// Read a project snapshot share preview.
+    pub async fn get_project_share(&self, share_id: &str) -> Result<ProjectShareView, ClientError> {
+        self.get("get_project_share", &[share_id], NO_QUERY).await
+    }
+
+    /// Revoke a project snapshot share (owner only).
+    pub async fn revoke_project_share(&self, share_id: &str) -> Result<(), ClientError> {
+        self.empty("revoke_project_share", &[share_id], Body::None).await
+    }
+
+    /// Download a raw file from a project snapshot share.
+    pub async fn project_share_file_get(
+        &self,
+        share_id: &str,
+        q: &ProjectRawFileQuery,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, ClientError> {
+        self.client
+            .exec(
+                &self.scope,
+                route("project_share_file_get"),
+                &[share_id],
+                Some(q),
+                Body::None,
+                range,
+            )
+            .await
+    }
+
+    /// Relay download of a raw file from a project snapshot share (preserves status and headers).
+    pub async fn project_share_file_get_relay(
+        &self,
+        share_id: &str,
+        q: &ProjectRawFileQuery,
+        forward: &reqwest::header::HeaderMap,
+    ) -> Result<reqwest::Response, ClientError> {
+        self.client
+            .relay(&self.scope, route("project_share_file_get"), &[share_id], q, forward)
+            .await
+    }
+
+    /// Copy a project snapshot share into a new personal project owned by the caller.
+    pub async fn copy_project_share(&self, share_id: &str) -> Result<Project, ClientError> {
+        self.send_json("copy_project_share", &[share_id], &Empty {}).await
+    }
+
     /// M16 list.
     pub async fn list_shares(&self, id: Uuid) -> Result<SharesList, ClientError> {
         self.get("list_shares", &[&id.to_string()], NO_QUERY).await
@@ -1034,6 +1249,44 @@ impl SandboxCalls<'_> {
             )
             .await
             .map(drop)
+    }
+
+    /// List other active conversations in this sandbox's project.
+    pub async fn sandbox_project_conversations(&self) -> Result<SandboxProjectConversations, ClientError> {
+        self.client
+            .exec_json(
+                &self.scope,
+                route("sandbox_project_conversations"),
+                &[],
+                NO_QUERY,
+                Body::None,
+            )
+            .await
+    }
+
+    /// Search messages across other conversations in this sandbox's project.
+    pub async fn sandbox_project_search(
+        &self,
+        req: &SandboxProjectSearchRequest,
+    ) -> Result<ConversationSearchResponse, ClientError> {
+        self.post("sandbox_project_search", &[], req).await
+    }
+
+    /// Read messages of another conversation in this sandbox's project.
+    pub async fn sandbox_project_messages(
+        &self,
+        other_id: Uuid,
+        q: &SandboxProjectMessagesQuery,
+    ) -> Result<SandboxProjectMessages, ClientError> {
+        self.client
+            .exec_json(
+                &self.scope,
+                route("sandbox_project_messages"),
+                &[&other_id.to_string()],
+                Some(q),
+                Body::None,
+            )
+            .await
     }
 }
 

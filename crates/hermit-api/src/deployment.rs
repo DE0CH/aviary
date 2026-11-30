@@ -24,6 +24,10 @@ pub struct Features {
     /// rule 11; pigeon tells the app, `GET /api/jarvis/me` `personCards`). False: the app leaves those rows out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub person_cards: bool,
+    /// The app offers personal projects/folders with shared `/project` files, `AGENTS.md`, `MEMORY.md`, and
+    /// project-scoped conversation search (pigeon tells the app, `GET /api/jarvis/me` `projects`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub projects: bool,
 }
 
 impl Features {

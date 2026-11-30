@@ -1,0 +1,25 @@
+{
+  "route": "create_project",
+  "request": {
+    "name": "梁朝偉品牌發布會"
+  },
+  "responses": [
+    {
+      "status": 201,
+      "body": {
+        "id": "019a0000-0000-7000-8000-000000000001",
+        "name": "梁朝偉品牌發布會",
+        "createdAt": "2026-11-30T05:00:00.000Z",
+        "updatedAt": "2026-11-30T05:00:00.000Z",
+        "conversationCount": 2
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "code": "bad_request",
+        "message": "invalid request"
+      }
+    }
+  ]
+}

@@ -47,9 +47,10 @@ use futures_util::future::{BoxFuture, Shared};
 use hermit_api::Timestamp;
 use hermit_api::error::{self, codes};
 use hermit_api::workspaces::{
-    Amount, ByteRange, ENTRIES_PAGE, Entries, Entry, EntryType, FileContent, FileMeta, Workspace,
+    Amount, ByteRange, ENTRIES_PAGE, Entries, Entry, EntryType, FileContent, FileMeta, PROJECT_FILE_MAX_BYTES,
+    Workspace,
 };
-use rustix::fs::{FileType, Mode, OFlags, RenameFlags, ResolveFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -91,6 +92,8 @@ pub const CLONE_STALE: Duration = Duration::from_mins(30);
 pub const SWEEP_EVERY: Duration = Duration::from_hours(1);
 const CHUNK: usize = 64 * 1024;
 const GIB: u64 = 1 << 30;
+const PROJECT_QUOTA_GIB: u32 = 2;
+const PROJECT_QUOTA_INODES: u64 = 2000;
 
 /// A directory quota as `juicefs quota get` reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,6 +461,18 @@ impl JuiceFs {
 
     fn dir(&self, wid: Uuid) -> PathBuf {
         self.ws_root().join(wid.to_string())
+    }
+
+    fn projects_root(&self) -> PathBuf {
+        self.root.join("projects")
+    }
+
+    fn project_dir(&self, pid: Uuid) -> PathBuf {
+        self.projects_root().join(pid.to_string())
+    }
+
+    fn project_volume_path(pid: Uuid) -> String {
+        format!("/projects/{pid}")
     }
 
     /// The store with the deployment's other per-conversation folders (`sandbox.mounts`).
@@ -1267,6 +1282,567 @@ impl Workspaces for JuiceFs {
             self.health()
         })
     }
+
+    fn ensure_project(&self, pid: Uuid) -> Fut<'_, Result<(Workspace, bool), WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let made = self
+                .blocking("mkdir of a project folder", FS_TIMEOUT, move || {
+                    use std::os::unix::fs::DirBuilderExt as _;
+                    let existed = dir.symlink_metadata().is_ok();
+                    std::fs::DirBuilder::new().mode(0o755).recursive(true).create(&dir)?;
+                    Ok::<bool, io::Error>(!existed)
+                })
+                .await?
+                .map_err(|e| unavailable(format!("mkdir projects/{pid}: {e}")))?;
+            let vpath = Self::project_volume_path(pid);
+            let want_bytes = u64::from(PROJECT_QUOTA_GIB) * GIB;
+            let have = self
+                .cli
+                .quota_get(&vpath)
+                .await
+                .map_err(|e| unavailable(e.to_string()))?;
+            if !have.is_some_and(|q| q.capacity_bytes == want_bytes && q.inodes == PROJECT_QUOTA_INODES) {
+                self.cli
+                    .quota_set(&vpath, PROJECT_QUOTA_GIB, PROJECT_QUOTA_INODES)
+                    .await
+                    .map_err(|e| unavailable(e.to_string()))?;
+            }
+            let q = self
+                .cli
+                .quota_get(&vpath)
+                .await
+                .map_err(|e| unavailable(e.to_string()))?;
+            Ok((
+                Workspace {
+                    id: pid,
+                    created_at: Timestamp::now(),
+                    quota: q.map_or(
+                        Amount {
+                            bytes: want_bytes,
+                            inodes: PROJECT_QUOTA_INODES,
+                        },
+                        |q| Amount {
+                            bytes: q.capacity_bytes,
+                            inodes: q.inodes,
+                        },
+                    ),
+                    usage: q.map_or(Amount { bytes: 0, inodes: 0 }, |q| Amount {
+                        bytes: q.used_bytes,
+                        inodes: q.used_inodes,
+                    }),
+                },
+                made,
+            ))
+        })
+    }
+
+    fn delete_project(&self, pid: Uuid) -> Fut<'_, Result<(), WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let probe = dir.clone();
+            let there = self
+                .blocking("stat of a project folder", FS_TIMEOUT, move || {
+                    probe.symlink_metadata().is_ok()
+                })
+                .await?;
+            if there {
+                match self.cli.rmr(&dir).await {
+                    Ok(()) => {}
+                    Err(CliError::PermissionDenied(m)) => {
+                        return Err(unavailable(format!("project delete refused: projects/{pid}: {m}")));
+                    }
+                    Err(CliError::Failed(m)) => return Err(unavailable(m)),
+                }
+            }
+            let _ = self.cli.quota_delete(&Self::project_volume_path(pid)).await;
+            Ok(())
+        })
+    }
+
+    fn project_entries<'a>(
+        &'a self,
+        pid: Uuid,
+        path: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, Result<Entries, WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let p = path.to_owned();
+            let c = cursor.map(str::to_owned);
+            self.blocking("list project entries", LIST_TIMEOUT, move || {
+                Self::list(&dir, &p, c.as_deref())
+            })
+            .await?
+        })
+    }
+
+    fn project_file<'a>(
+        &'a self,
+        pid: Uuid,
+        path: &'a str,
+        range: Option<ByteRange>,
+    ) -> Fut<'a, Result<FileContent, WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let permit = tokio::time::timeout(READ_WAIT, self.reads.clone().acquire_owned())
+                .await
+                .map_err(|_| unavailable(format!("{MAX_READS} file reads are running on this replica")))?
+                .map_err(|e| unavailable(e.to_string()))?;
+            let dir = self.project_dir(pid);
+            let p = path.to_owned();
+            let (opened, permit) = self
+                .blocking("open of a project file", FS_TIMEOUT, move || {
+                    (Self::open_file(&dir, &p), permit)
+                })
+                .await?;
+            let (file, st) = opened?;
+            let size = u64::try_from(st.st_size).unwrap_or(0);
+            let served = match range {
+                Some(r) => Some(r.resolve(size).ok_or_else(|| api(error::range_not_satisfiable(size)))?),
+                None => None,
+            };
+            let mtime_ns = i128::from(st.st_mtime) * 1_000_000_000 + i128::from(st.st_mtime_nsec);
+            let mtime = Timestamp::from_unix_millis(i64::try_from(mtime_ns / 1_000_000).unwrap_or(0))
+                .unwrap_or_else(Timestamp::now);
+            let meta = FileMeta {
+                size,
+                mtime,
+                etag: FileMeta::etag_for(size, mtime_ns),
+                served,
+            };
+            let (file, permit) = match served {
+                Some((first, _)) => {
+                    let (sought, file, permit) = self
+                        .blocking("seek in a project file", FS_TIMEOUT, move || {
+                            use std::io::Seek as _;
+                            let mut file = file;
+                            (file.seek(io::SeekFrom::Start(first)), file, permit)
+                        })
+                        .await?;
+                    sought.map_err(|e| unavailable(format!("seek: {e}")))?;
+                    (file, permit)
+                }
+                None => (file, permit),
+            };
+            let len = meta.content_length();
+            Ok(FileContent::streamed(meta, stream(file, len, permit)))
+        })
+    }
+
+    fn put_project_file<'a>(
+        &'a self,
+        pid: Uuid,
+        path: &'a str,
+        body: axum::body::Body,
+    ) -> Fut<'a, Result<(), WorkspaceError>> {
+        Box::pin(async move {
+            use futures_util::StreamExt as _;
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let mut stream = body.into_data_stream();
+            let mut bytes: Vec<u8> = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| unavailable(format!("project file body: {e}")))?;
+                if (bytes.len() as u64).saturating_add(chunk.len() as u64) > PROJECT_FILE_MAX_BYTES {
+                    return Err(api(error::api(
+                        413,
+                        codes::TOO_LARGE,
+                        format!("project file exceeds {} MiB", PROJECT_FILE_MAX_BYTES >> 20),
+                    )));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            let rel = path.to_owned();
+            self.blocking("write of a project file", READ_TIMEOUT, move || {
+                write_file_beneath(&dir, &rel, &bytes)
+            })
+            .await?
+        })
+    }
+
+    fn delete_project_file<'a>(&'a self, pid: Uuid, path: &'a str) -> Fut<'a, Result<(), WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let rel = path.to_owned();
+            self.blocking("delete of a project file", FS_TIMEOUT, move || {
+                delete_file_beneath(&dir, &rel)
+            })
+            .await?
+        })
+    }
+
+    fn clone_project(&self, pid: Uuid, from: Uuid) -> Fut<'_, Result<Workspace, WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let src = self.project_dir(from);
+            let target = self.project_dir(pid);
+            let projects_root = self.projects_root();
+            let (src_exists, dst_exists) = self
+                .blocking("stat project clone paths", FS_TIMEOUT, {
+                    let src = src.clone();
+                    let target = target.clone();
+                    let projects_root = projects_root.clone();
+                    move || {
+                        std::fs::create_dir_all(&projects_root)
+                            .map_err(|e| unavailable(format!("mkdir projects: {e}")))?;
+                        Ok::<_, WorkspaceError>((src.is_dir(), target.exists()))
+                    }
+                })
+                .await??;
+            if !src_exists {
+                return Err(no_workspace());
+            }
+            if dst_exists {
+                return Err(api(error::api(409, codes::EXISTS, "the project folder exists")));
+            }
+            let tmp = projects_root.join(format!(
+                "{CLONE_PREFIX}{pid}-{}-{}",
+                unix_now(),
+                Uuid::new_v4().simple()
+            ));
+            let guard = TempTree {
+                cli: self.cli.clone(),
+                path: Some(tmp.clone()),
+                bg: self.background.clone(),
+            };
+            self.cli
+                .clone_tree(&src, &tmp)
+                .await
+                .map_err(|e| unavailable(e.to_string()))?;
+            let t = tmp.clone();
+            let tgt = target.clone();
+            let renamed = self
+                .blocking("rename cloned project folder", FS_TIMEOUT, move || rename_noreplace(&t, &tgt))
+                .await?;
+            match renamed {
+                Ok(()) => guard.keep(),
+                Err(Errno::EXIST | Errno::NOTEMPTY) => {
+                    return Err(api(error::api(409, codes::EXISTS, "the project folder exists")));
+                }
+                Err(e) => return Err(unavailable(format!("rename cloned project: {e}"))),
+            }
+            Ok(Workspace {
+                id: pid,
+                created_at: Timestamp::now(),
+                quota: hermit_api::workspaces::Amount { bytes: 0, inodes: 0 },
+                usage: hermit_api::workspaces::Amount { bytes: 0, inodes: 0 },
+            })
+        })
+    }
+
+    fn create_project_upload<'a>(
+        &'a self,
+        pid: Uuid,
+        path: &'a str,
+        length: u64,
+    ) -> Fut<'a, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async move {
+            use hermit_api::workspaces::{PROJECT_UPLOAD_MAX_BYTES, ProjectUpload, valid_path};
+            self.check().await?;
+            if path.is_empty() || !valid_path(path) {
+                return Err(api(error::api(400, codes::BAD_PATH, "invalid project file path")));
+            }
+            if length > PROJECT_UPLOAD_MAX_BYTES {
+                return Err(api(error::api(
+                    413,
+                    codes::TOO_LARGE,
+                    format!("project upload exceeds {} GiB", PROJECT_UPLOAD_MAX_BYTES >> 30),
+                )));
+            }
+            let dir = self.project_dir(pid);
+            let uploads_dir = self.root.join("project-uploads").join(pid.to_string());
+            let rel = path.to_owned();
+            let uid = Uuid::now_v7();
+            self.blocking("create resumable project upload", FS_TIMEOUT, move || {
+                if !dir.is_dir() {
+                    return Err(no_workspace());
+                }
+                if length == 0 {
+                    write_file_beneath(&dir, &rel, b"")?;
+                    return Ok(ProjectUpload {
+                        id: uid,
+                        path: rel,
+                        length: 0,
+                        offset: 0,
+                        completed: true,
+                    });
+                }
+                std::fs::create_dir_all(&uploads_dir)
+                    .map_err(|e| unavailable(format!("mkdir project-uploads: {e}")))?;
+                let part_path = uploads_dir.join(format!("{uid}.part"));
+                let meta_path = uploads_dir.join(format!("{uid}.json"));
+                std::fs::File::create(&part_path)
+                    .map_err(|e| unavailable(format!("create upload part: {e}")))?;
+                let meta = serde_json::json!({ "path": rel, "length": length });
+                std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap_or_default())
+                    .map_err(|e| unavailable(format!("write upload meta: {e}")))?;
+                Ok(ProjectUpload {
+                    id: uid,
+                    path: rel,
+                    length,
+                    offset: 0,
+                    completed: false,
+                })
+            })
+            .await?
+        })
+    }
+
+    fn get_project_upload(
+        &self,
+        pid: Uuid,
+        uid: Uuid,
+    ) -> Fut<'_, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let uploads_dir = self.root.join("project-uploads").join(pid.to_string());
+            self.blocking("read resumable project upload", FS_TIMEOUT, move || {
+                read_upload_state(&uploads_dir, uid)
+            })
+            .await?
+        })
+    }
+
+    fn patch_project_upload(
+        &self,
+        pid: Uuid,
+        uid: Uuid,
+        offset: u64,
+        body: axum::body::Body,
+    ) -> Fut<'_, Result<hermit_api::workspaces::ProjectUpload, WorkspaceError>> {
+        Box::pin(async move {
+            use futures_util::StreamExt as _;
+            use hermit_api::workspaces::{PROJECT_UPLOAD_CHUNK_MAX_BYTES, ProjectUpload};
+            use tokio::io::AsyncWriteExt as _;
+
+            self.check().await?;
+            let dir = self.project_dir(pid);
+            let uploads_dir = self.root.join("project-uploads").join(pid.to_string());
+            let state = self
+                .blocking("check upload offset", FS_TIMEOUT, {
+                    let uploads_dir = uploads_dir.clone();
+                    move || read_upload_state(&uploads_dir, uid)
+                })
+                .await??;
+            if state.offset != offset {
+                return Err(api(error::api(
+                    409,
+                    codes::OFFSET_MISMATCH,
+                    format!("expected offset {}, got {offset}", state.offset),
+                )));
+            }
+
+            let part_path = uploads_dir.join(format!("{uid}.part"));
+            let mut file = tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&part_path)
+                .await
+                .map_err(|e| unavailable(format!("open upload part: {e}")))?;
+
+            let mut written: u64 = 0;
+            let mut stream = body.into_data_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| unavailable(format!("upload chunk body: {e}")))?;
+                let next_written = written.saturating_add(chunk.len() as u64);
+                if next_written > PROJECT_UPLOAD_CHUNK_MAX_BYTES {
+                    return Err(api(error::api(
+                        413,
+                        codes::TOO_LARGE,
+                        format!("chunk exceeds {} MiB", PROJECT_UPLOAD_CHUNK_MAX_BYTES >> 20),
+                    )));
+                }
+                if state.offset.saturating_add(next_written) > state.length {
+                    return Err(api(error::api(
+                        413,
+                        codes::TOO_LARGE,
+                        "chunk exceeds declared upload length",
+                    )));
+                }
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| unavailable(format!("append upload chunk: {e}")))?;
+                written = next_written;
+            }
+            file.flush()
+                .await
+                .map_err(|e| unavailable(format!("flush upload chunk: {e}")))?;
+            drop(file);
+
+            let new_offset = state.offset + written;
+            if new_offset < state.length {
+                return Ok(ProjectUpload {
+                    id: uid,
+                    path: state.path,
+                    length: state.length,
+                    offset: new_offset,
+                    completed: false,
+                });
+            }
+
+            let target_rel = state.path.clone();
+            let meta_path = uploads_dir.join(format!("{uid}.json"));
+            self.blocking("commit completed upload", FS_TIMEOUT, move || {
+                commit_file_beneath(&dir, &target_rel, &part_path)?;
+                let _ = std::fs::remove_file(&meta_path);
+                Ok::<_, WorkspaceError>(())
+            })
+            .await??;
+
+            Ok(ProjectUpload {
+                id: uid,
+                path: state.path,
+                length: state.length,
+                offset: new_offset,
+                completed: true,
+            })
+        })
+    }
+
+    fn delete_project_upload(&self, pid: Uuid, uid: Uuid) -> Fut<'_, Result<(), WorkspaceError>> {
+        Box::pin(async move {
+            self.check().await?;
+            let uploads_dir = self.root.join("project-uploads").join(pid.to_string());
+            self.blocking("delete resumable project upload", FS_TIMEOUT, move || {
+                let _ = std::fs::remove_file(uploads_dir.join(format!("{uid}.part")));
+                let _ = std::fs::remove_file(uploads_dir.join(format!("{uid}.json")));
+                Ok::<_, WorkspaceError>(())
+            })
+            .await?
+        })
+    }
+}
+
+fn read_upload_state(
+    uploads_dir: &Path,
+    uid: Uuid,
+) -> Result<hermit_api::workspaces::ProjectUpload, WorkspaceError> {
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        path: String,
+        length: u64,
+    }
+    let meta_path = uploads_dir.join(format!("{uid}.json"));
+    let part_path = uploads_dir.join(format!("{uid}.part"));
+    let raw = match std::fs::read(&meta_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(api(error::not_found(codes::NOT_FOUND, "upload not found")));
+        }
+        Err(e) => return Err(unavailable(format!("read upload meta: {e}"))),
+    };
+    let meta: Meta =
+        serde_json::from_slice(&raw).map_err(|e| unavailable(format!("parse upload meta: {e}")))?;
+    let offset = match std::fs::metadata(&part_path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(api(error::not_found(codes::NOT_FOUND, "upload part not found")));
+        }
+        Err(e) => return Err(unavailable(format!("stat upload part: {e}"))),
+    };
+    Ok(hermit_api::workspaces::ProjectUpload {
+        id: uid,
+        path: meta.path,
+        length: meta.length,
+        offset,
+        completed: false,
+    })
+}
+
+/// Atomically moves a completed `.part` file into `rel` beneath `dir`, creating parent dirs safely.
+fn commit_file_beneath(dir: &Path, rel: &str, part_path: &Path) -> Result<(), WorkspaceError> {
+    let root = JuiceFs::open_root(dir)?;
+    let (parent_rel, file_name) = match rel.rsplit_once('/') {
+        Some((p, n)) => (Some(p), n),
+        None => (None, rel),
+    };
+    let parent_fd = if let Some(p) = parent_rel {
+        let mut cur = root;
+        for seg in p.split('/') {
+            match rustix::fs::mkdirat(&cur, seg, Mode::from_raw_mode(0o755)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(unavailable(format!("mkdir {seg}: {e}"))),
+            }
+            cur = JuiceFs::open_beneath(&cur, seg, OFlags::RDONLY | OFlags::DIRECTORY, true)?;
+        }
+        cur
+    } else {
+        root
+    };
+    match rustix::fs::renameat(rustix::fs::CWD, part_path, &parent_fd, file_name) {
+        Ok(()) => Ok(()),
+        Err(Errno::ISDIR) => Err(api(error::api(409, codes::NOT_A_FILE, "target path is a directory"))),
+        Err(e) => Err(unavailable(format!("commit upload file: {e}"))),
+    }
+}
+
+/// Writes `bytes` to `rel` beneath `dir` atomically via a sibling temporary file, creating any missing parent
+/// subdirectories safely with `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`.
+fn write_file_beneath(dir: &Path, rel: &str, bytes: &[u8]) -> Result<(), WorkspaceError> {
+    use std::io::Write as _;
+    let root = JuiceFs::open_root(dir)?;
+    let (parent_rel, file_name) = match rel.rsplit_once('/') {
+        Some((p, n)) => (Some(p), n),
+        None => (None, rel),
+    };
+    let parent_fd = if let Some(p) = parent_rel {
+        let mut cur = root;
+        for seg in p.split('/') {
+            match rustix::fs::mkdirat(&cur, seg, Mode::from_raw_mode(0o755)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(unavailable(format!("mkdir {seg}: {e}"))),
+            }
+            cur = JuiceFs::open_beneath(&cur, seg, OFlags::RDONLY | OFlags::DIRECTORY, true)?;
+        }
+        cur
+    } else {
+        root
+    };
+    let tmp_name = format!(".tmp-{}", Uuid::new_v4().simple());
+    let fd = rustix::fs::openat(
+        &parent_fd,
+        &tmp_name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )
+    .map_err(|e| unavailable(format!("create temp project file: {e}")))?;
+    let mut f = std::fs::File::from(fd);
+    if let Err(e) = f.write_all(bytes).and_then(|()| f.flush()) {
+        drop(f);
+        let _ = rustix::fs::unlinkat(&parent_fd, &tmp_name, AtFlags::empty());
+        return Err(unavailable(format!("write project file: {e}")));
+    }
+    drop(f);
+    if let Err(e) = rustix::fs::renameat(&parent_fd, &tmp_name, &parent_fd, file_name) {
+        let _ = rustix::fs::unlinkat(&parent_fd, &tmp_name, AtFlags::empty());
+        return Err(match e {
+            Errno::ISDIR => api(error::api(409, codes::NOT_A_FILE, "target path is a directory")),
+            other => unavailable(format!("rename project file: {other}")),
+        });
+    }
+    Ok(())
+}
+
+/// Deletes file `rel` beneath `dir` safely; absent is fine.
+fn delete_file_beneath(dir: &Path, rel: &str) -> Result<(), WorkspaceError> {
+    let root = JuiceFs::open_root(dir)?;
+    let (parent_fd, file_name) = match rel.rsplit_once('/') {
+        Some((p, n)) => match JuiceFs::open_beneath(&root, p, OFlags::RDONLY | OFlags::DIRECTORY, true) {
+            Ok(fd) => (fd, n),
+            Err(WorkspaceError::Api(a)) if a.status() == 404 => return Ok(()),
+            Err(e) => return Err(e),
+        },
+        None => (root, rel),
+    };
+    match rustix::fs::unlinkat(&parent_fd, file_name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(Errno::ISDIR) => Err(api(error::api(409, codes::NOT_A_FILE, "cannot delete a directory"))),
+        Err(e) => Err(unavailable(format!("delete project file: {e}"))),
+    }
 }
 
 #[cfg(test)]
@@ -1628,5 +2204,205 @@ mod tests {
         assert_eq!(parse_size("0 B"), Some(0));
         assert_eq!(parse_size("2.0 KiB"), Some(2048));
         assert_eq!(parse_size("3 parsecs"), None);
+    }
+
+    #[tokio::test]
+    async fn project_folder_crud_and_path_safety() {
+        let (root, s) = temp_store();
+        let pid = Uuid::now_v7();
+
+        s.ensure_project(pid).await.unwrap();
+        assert!(root.join("projects").join(pid.to_string()).is_dir());
+
+        // Write MEMORY.md and a nested file, list, read, overwrite, delete.
+        s.put_project_file(pid, "MEMORY.md", axum::body::Body::from("# Memory\nv1\n"))
+            .await
+            .unwrap();
+        s.put_project_file(pid, "docs/brief.txt", axum::body::Body::from("hello brief"))
+            .await
+            .unwrap();
+
+        let entries = s.project_entries(pid, "", None).await.unwrap();
+        let names: Vec<_> = entries.entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"MEMORY.md"), "{names:?}");
+        assert!(names.contains(&"docs"), "{names:?}");
+
+        let got = s.project_file(pid, "MEMORY.md", None).await.unwrap();
+        assert_eq!(got.meta.size, "# Memory\nv1\n".len() as u64);
+
+        // Overwrite atomically.
+        s.put_project_file(pid, "MEMORY.md", axum::body::Body::from("# Memory\nv2\n"))
+            .await
+            .unwrap();
+        let disk = std::fs::read_to_string(root.join("projects").join(pid.to_string()).join("MEMORY.md")).unwrap();
+        assert_eq!(disk, "# Memory\nv2\n");
+
+        // Reject path traversal.
+        let err = s
+            .put_project_file(pid, "../escape.txt", axum::body::Body::from("bad"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WorkspaceError::Api(_)));
+
+        // Delete file and then delete project.
+        s.delete_project_file(pid, "docs/brief.txt").await.unwrap();
+        assert!(!root.join("projects").join(pid.to_string()).join("docs/brief.txt").exists());
+
+        s.delete_project(pid).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn project_clone_and_resumable_upload() {
+        struct CopyCli;
+        impl JfsCli for CopyCli {
+            fn quota_get<'a>(&'a self, _: &'a str) -> Fut<'a, Result<Option<Quota>, CliError>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn quota_set<'a>(&'a self, _: &'a str, _: u32, _: u64) -> Fut<'a, Result<(), CliError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn quota_delete<'a>(&'a self, _: &'a str) -> Fut<'a, Result<(), CliError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn clone_tree<'a>(&'a self, src: &'a Path, dst: &'a Path) -> Fut<'a, Result<(), CliError>> {
+                let src = src.to_path_buf();
+                let dst = dst.to_path_buf();
+                Box::pin(async move {
+                    fn copy_dir(s: &Path, d: &Path) -> std::io::Result<()> {
+                        std::fs::create_dir_all(d)?;
+                        for entry in std::fs::read_dir(s)? {
+                            let entry = entry?;
+                            let to = d.join(entry.file_name());
+                            if entry.file_type()?.is_dir() {
+                                copy_dir(&entry.path(), &to)?;
+                            } else {
+                                std::fs::copy(entry.path(), to)?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    copy_dir(&src, &dst).map_err(|e| CliError::Failed(e.to_string()))
+                })
+            }
+            fn rmr<'a>(&'a self, p: &'a Path) -> Fut<'a, Result<(), CliError>> {
+                let p = p.to_path_buf();
+                Box::pin(async move {
+                    let _ = std::fs::remove_dir_all(&p);
+                    Ok(())
+                })
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hermit-proj-tdd-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("ws")).unwrap();
+        let s = JuiceFs::new(&root, Arc::new(CopyCli), 1, 1000);
+        let src = Uuid::now_v7();
+        let dst = Uuid::now_v7();
+
+        s.ensure_project(src).await.unwrap();
+        s.put_project_file(src, "AGENTS.md", axum::body::Body::from("Always be concise"))
+            .await
+            .unwrap();
+        s.put_project_file(src, "MEMORY.md", axum::body::Body::from("# Shared Memory\n"))
+            .await
+            .unwrap();
+        s.put_project_file(src, "docs/brief.txt", axum::body::Body::from("v1 brief"))
+            .await
+            .unwrap();
+
+        // 1. Copy-on-write clone creates isolated copy of project folder.
+        s.clone_project(dst, src).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("projects").join(dst.to_string()).join("AGENTS.md")).unwrap(),
+            "Always be concise"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("projects").join(dst.to_string()).join("docs/brief.txt")).unwrap(),
+            "v1 brief"
+        );
+        // Mutating clone does not affect source.
+        s.put_project_file(dst, "MEMORY.md", axum::body::Body::from("# Edited clone\n"))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("projects").join(src.to_string()).join("MEMORY.md")).unwrap(),
+            "# Shared Memory\n"
+        );
+        // Cloning onto an existing destination fails with 409 exists.
+        let exists_err = s.clone_project(dst, src).await.unwrap_err();
+        assert!(matches!(exists_err, WorkspaceError::Api(ref e) if e.status() == axum::http::StatusCode::CONFLICT));
+
+        // 2. Resumable chunked upload: create -> chunk 1 -> offset mismatch 409 -> HEAD offset -> resume -> atomic commit.
+        let part1 = b"first-chunk-of-large-file-";
+        let part2 = b"second-chunk-after-reconnect";
+        let total = (part1.len() + part2.len()) as u64;
+        let created = s
+            .create_project_upload(src, "media/deck.bin", total)
+            .await
+            .unwrap();
+        assert_eq!(created.offset, 0);
+        assert!(!created.completed);
+
+        let after1 = s
+            .patch_project_upload(src, created.id, 0, axum::body::Body::from(&part1[..]))
+            .await
+            .unwrap();
+        assert_eq!(after1.offset, part1.len() as u64);
+        assert!(!after1.completed);
+
+        // In-flight .part must NEVER show up in project entries before completion.
+        let entries = s.project_entries(src, "", None).await.unwrap();
+        assert!(!entries.entries.iter().any(|e| e.name.contains("media") || e.name.contains(".part")));
+
+        // Wrong offset (e.g. stale retry) returns 409 offset_mismatch.
+        let mismatch = s
+            .patch_project_upload(src, created.id, 0, axum::body::Body::from(&part2[..]))
+            .await
+            .unwrap_err();
+        assert!(matches!(mismatch, WorkspaceError::Api(ref e) if e.status() == axum::http::StatusCode::CONFLICT));
+
+        // HEAD/GET reports exact persisted byte offset after disconnect.
+        let head = s.get_project_upload(src, created.id).await.unwrap();
+        assert_eq!(head.offset, part1.len() as u64);
+
+        // Resume with exact offset -> commits atomically to projects/{src}/media/deck.bin.
+        let finished = s
+            .patch_project_upload(src, created.id, head.offset, axum::body::Body::from(&part2[..]))
+            .await
+            .unwrap();
+        assert_eq!(finished.offset, total);
+        assert!(finished.completed);
+        let on_disk = std::fs::read(root.join("projects").join(src.to_string()).join("media/deck.bin")).unwrap();
+        let mut expected = Vec::new();
+        expected.extend_from_slice(part1);
+        expected.extend_from_slice(part2);
+        assert_eq!(on_disk, expected);
+
+        // 3. Cancel cleans up partial file; path traversal and over-limit rejected.
+        let cancelled = s.create_project_upload(src, "abort.bin", 1024).await.unwrap();
+        s.patch_project_upload(src, cancelled.id, 0, axum::body::Body::from("partial"))
+            .await
+            .unwrap();
+        s.delete_project_upload(src, cancelled.id).await.unwrap();
+        assert!(s.get_project_upload(src, cancelled.id).await.is_err());
+
+        let bad_path = s.create_project_upload(src, "../evil.bin", 10).await.unwrap_err();
+        assert!(matches!(bad_path, WorkspaceError::Api(_)));
+
+        let too_big = s
+            .create_project_upload(src, "huge.bin", hermit_api::workspaces::PROJECT_UPLOAD_MAX_BYTES + 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(too_big, WorkspaceError::Api(ref e) if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE));
+
+        // 4. Zero-byte upload commits immediately.
+        let empty = s.create_project_upload(src, "empty.txt", 0).await.unwrap();
+        assert!(empty.completed);
+        assert_eq!(
+            std::fs::read(root.join("projects").join(src.to_string()).join("empty.txt")).unwrap(),
+            b""
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

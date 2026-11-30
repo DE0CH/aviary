@@ -34,6 +34,7 @@ fn empty(key: &str) -> CreateRequest {
             images: Vec::new(),
             files: Vec::new(),
         },
+        project_id: None,
     }
 }
 

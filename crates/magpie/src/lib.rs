@@ -23,6 +23,7 @@ pub mod jobs;
 pub mod legacy;
 pub mod limits;
 pub mod live;
+pub mod projects;
 pub mod rows;
 pub mod sandbox;
 pub mod schedules;

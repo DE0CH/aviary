@@ -225,6 +225,155 @@ impl Server for Hermit {
         Ok(w)
     }
 
+    async fn put_project(&self, _ctx: Ctx, pid: Uuid) -> Result<PutWorkspace, ApiError> {
+        let (w, made) = self.core().providers.workspaces.ensure_project(pid).await?;
+        Ok(if made {
+            PutWorkspace::Created(w)
+        } else {
+            PutWorkspace::Existed(w)
+        })
+    }
+
+    async fn delete_project(&self, _ctx: Ctx, pid: Uuid) -> Result<(), ApiError> {
+        self.core().providers.workspaces.delete_project(pid).await?;
+        Ok(())
+    }
+
+    async fn project_entries(&self, _ctx: Ctx, pid: Uuid, q: EntriesQuery) -> Result<Entries, ApiError> {
+        let path = q.path.unwrap_or_default();
+        if !path.is_empty() && !valid_path(&path) {
+            return Err(bad_path());
+        }
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .project_entries(pid, &path, q.cursor.as_deref())
+            .await?)
+    }
+
+    async fn project_file(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        range: Option<ByteRange>,
+    ) -> Result<FileContent, ApiError> {
+        if q.path.is_empty() {
+            return Err(error::api(409, codes::NOT_A_FILE, "the root is a directory"));
+        }
+        if !valid_path(&q.path) {
+            return Err(bad_path());
+        }
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .project_file(pid, &q.path, range)
+            .await?)
+    }
+
+    async fn put_project_file(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        q: FilesQuery,
+        body: axum::body::Body,
+    ) -> Result<(), ApiError> {
+        if q.path.is_empty() {
+            return Err(error::api(409, codes::NOT_A_FILE, "the root is a directory"));
+        }
+        if !valid_path(&q.path) {
+            return Err(bad_path());
+        }
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .put_project_file(pid, &q.path, body)
+            .await?)
+    }
+
+    async fn delete_project_file(&self, _ctx: Ctx, pid: Uuid, q: FilesQuery) -> Result<(), ApiError> {
+        if q.path.is_empty() {
+            return Err(error::api(409, codes::NOT_A_FILE, "the root is a directory"));
+        }
+        if !valid_path(&q.path) {
+            return Err(bad_path());
+        }
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .delete_project_file(pid, &q.path)
+            .await?)
+    }
+
+    async fn clone_project(&self, _ctx: Ctx, pid: Uuid, body: CloneRequest) -> Result<Workspace, ApiError> {
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .clone_project(pid, body.from)
+            .await?)
+    }
+
+    async fn create_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        body: hermit_api::workspaces::CreateProjectUploadRequest,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        if body.path.is_empty() || !valid_path(&body.path) {
+            return Err(bad_path());
+        }
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .create_project_upload(pid, &body.path, body.length)
+            .await?)
+    }
+
+    async fn get_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        uid: Uuid,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .get_project_upload(pid, uid)
+            .await?)
+    }
+
+    async fn patch_project_upload(
+        &self,
+        _ctx: Ctx,
+        pid: Uuid,
+        uid: Uuid,
+        q: hermit_api::workspaces::PatchProjectUploadQuery,
+        body: axum::body::Body,
+    ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .patch_project_upload(pid, uid, q.offset, body)
+            .await?)
+    }
+
+    async fn delete_project_upload(&self, _ctx: Ctx, pid: Uuid, uid: Uuid) -> Result<(), ApiError> {
+        Ok(self
+            .core()
+            .providers
+            .workspaces
+            .delete_project_upload(pid, uid)
+            .await?)
+    }
+
     async fn token_keys(&self, _ctx: Ctx) -> Result<TokenKeys, ApiError> {
         Ok(sandbox_routes::token_keys(self.core()))
     }

@@ -1,5 +1,6 @@
 import { siteOrigin } from "@/yyc/site";
 import { mountSandboxStatusHandler } from "@/yyc/sandbox-status";
+import { mountProjectUpdateHandler } from "@/yyc/projects/projects-store";
 import { personaConnectionStatus } from "@/yyc/persona";
 import { watchdog } from "@/watchdog";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
@@ -697,9 +698,11 @@ function createDefaultDeps(
         serverId: host.serverId,
       });
       const unmountSandboxStatus = mountSandboxStatusHandler(client, host.serverId);
+      const unmountProjectUpdate = mountProjectUpdateHandler(client);
       const unmountServerData = () => {
         unmountServerDataPush();
         unmountSandboxStatus();
+        unmountProjectUpdate();
       };
       if (!browserAutomationCapabilities) {
         return unmountServerData;

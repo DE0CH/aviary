@@ -31,6 +31,7 @@ pub async fn conversation(r: &Replica, person: &str) -> Uuid {
                 images: Vec::new(),
                 files: Vec::new(),
             },
+            project_id: None,
         })
         .await
         .unwrap()

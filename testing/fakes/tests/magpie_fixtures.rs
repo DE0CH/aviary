@@ -20,6 +20,7 @@ use magpie_api::files::*;
 use magpie_api::legacy::*;
 use magpie_api::live::*;
 use magpie_api::ops::*;
+use magpie_api::projects::*;
 use magpie_api::rows::*;
 use magpie_api::sandbox::*;
 use magpie_api::schedules::*;
@@ -560,6 +561,131 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "admin_schedules_pause" => c
             .service(Some(ADMIN))
             .admin_schedules_pause(&request::<PauseAll>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "list_projects" => c
+            .person(PERSON)
+            .list_projects()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "create_project" => c
+            .person(PERSON)
+            .create_project(&request::<CreateProjectRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "get_project" => c
+            .person(PERSON)
+            .get_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "rename_project" => c
+            .person(PERSON)
+            .rename_project(param_uuid(&f, "projectId"), &request::<PatchProjectRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "delete_project" => c
+            .person(PERSON)
+            .delete_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|()| Value::Null),
+        "project_files" => c
+            .person(PERSON)
+            .project_files(param_uuid(&f, "projectId"), &query::<ProjectFilesQuery>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_file_get" => {
+            raw_value(
+                c.person(PERSON)
+                    .project_file_get(param_uuid(&f, "projectId"), &query::<ProjectRawFileQuery>(&f), None)
+                    .await,
+            )
+            .await
+        }
+        "project_file_put" => c
+            .person(PERSON)
+            .project_file_put(
+                param_uuid(&f, "projectId"),
+                &query::<ProjectRawFileQuery>(&f),
+                request_bytes(&f),
+            )
+            .await
+            .map(|()| Value::Null),
+        "project_file_delete" => c
+            .person(PERSON)
+            .project_file_delete(param_uuid(&f, "projectId"), &query::<ProjectRawFileQuery>(&f))
+            .await
+            .map(|()| Value::Null),
+        "project_upload_create" => c
+            .person(PERSON)
+            .project_upload_create(param_uuid(&f, "projectId"), &request::<CreateProjectUploadRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_get" => c
+            .person(PERSON)
+            .project_upload_get(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_patch" => c
+            .person(PERSON)
+            .project_upload_patch(
+                param_uuid(&f, "projectId"),
+                param_uuid(&f, "uploadId"),
+                &query::<PatchProjectUploadQuery>(&f),
+                request_bytes(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_delete" => c
+            .person(PERSON)
+            .project_upload_delete(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
+            .await
+            .map(|()| Value::Null),
+        "list_project_shares" => c
+            .person(PERSON)
+            .list_project_shares(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "create_project_share" => c
+            .person(PERSON)
+            .create_project_share(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "get_project_share" => c
+            .person(PERSON)
+            .get_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "revoke_project_share" => c
+            .person(PERSON)
+            .revoke_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|()| Value::Null),
+        "project_share_file_get" => {
+            raw_value(
+                c.person(PERSON)
+                    .project_share_file_get(&param_str(&f, "shareId"), &query::<ProjectRawFileQuery>(&f), None)
+                    .await,
+            )
+            .await
+        }
+        "copy_project_share" => c
+            .person(PERSON)
+            .copy_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_conversations" => c
+            .sandbox(None)
+            .sandbox_project_conversations()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_search" => c
+            .sandbox(None)
+            .sandbox_project_search(&request::<SandboxProjectSearchRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_messages" => c
+            .sandbox(None)
+            .sandbox_project_messages(param_uuid(&f, "otherId"), &query::<SandboxProjectMessagesQuery>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),

@@ -367,11 +367,25 @@ fn first_word(text: &str, words: &[String]) -> usize {
 ///
 /// # Errors
 /// 400 for an empty or long query, a bad limit or vector; a statement error.
-#[allow(clippy::too_many_lines)] // one query plan, read top to bottom
 pub async fn conversation_search(
     pool: &Pool,
     person: &str,
     req: ConversationSearchRequest,
+) -> Result<ConversationSearchResponse> {
+    conversation_search_scoped(pool, person, req, None).await
+}
+
+/// Same as [`conversation_search`], optionally restricted to a single project (and excluding one conversation, e.g.
+/// the caller's own conversation when called from a sandbox).
+///
+/// # Errors
+/// As [`conversation_search`].
+#[allow(clippy::too_many_lines)] // one query plan, read top to bottom
+pub async fn conversation_search_scoped(
+    pool: &Pool,
+    person: &str,
+    req: ConversationSearchRequest,
+    project_scope: Option<(Uuid, Uuid)>,
 ) -> Result<ConversationSearchResponse> {
     let q = req.q.trim().to_owned();
     if q.is_empty() {
@@ -393,6 +407,8 @@ pub async fn conversation_search(
         None => None,
     };
     let person = person.to_owned();
+    let scope_project = project_scope.map(|(p, _)| p);
+    let scope_exclude = project_scope.map(|(_, e)| e);
     let (person, patterns, query_vec, words) = (&person, &patterns, &query_vec, &words);
     aviary_pg::tx!(pool, |t| -> Result<ConversationSearchResponse> {
         crate::db::snapshot(t).await?;
@@ -401,11 +417,15 @@ pub async fn conversation_search(
             .query(
                 &format!(
                     "select e.conversation_id, e.seq, e.text from events e
-                     where e.conversation_id in (select id from conversations where person = $1 and deleted_at is null)
+                     where e.conversation_id in (
+                         select id from conversations
+                         where person = $1 and deleted_at is null
+                           and ($4::uuid is null or (project_id = $4 and id <> $5))
+                     )
                        and e.text ilike all($2) and {IS_MESSAGE}
                      order by e.at desc limit $3"
                 ),
-                &[person, patterns, &HALF],
+                &[person, patterns, &HALF, &scope_project, &scope_exclude],
             )
             .await?
             .into_iter()
@@ -427,9 +447,14 @@ pub async fn conversation_search(
             let near = t
                 .query(
                     "select m.conversation_id, m.seq, m.piece_start, (m.vec <=> ($2::text)::vector)::float8 as d
-                     from embeddings m where m.person = $1 and m.model = $3
+                     from embeddings m
+                     where m.person = $1 and m.model = $3
+                       and ($5::uuid is null or m.conversation_id in (
+                           select id from conversations
+                           where person = $1 and deleted_at is null and project_id = $5 and id <> $6
+                       ))
                      order by m.vec <=> ($2::text)::vector limit $4",
-                    &[person, vec, model, &(HALF * 2)],
+                    &[person, vec, model, &(HALF * 2), &scope_project, &scope_exclude],
                 )
                 .await?;
             semantic = !near.is_empty();

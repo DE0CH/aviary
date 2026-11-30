@@ -132,6 +132,8 @@ export interface WorkspaceDescriptor {
   backgroundTasks?: number;
   /** When the soonest armed schedule fires next (the list's clock); null when none. */
   nextScheduleAt?: Date | null;
+  /** Aviary personal project UUID that owns this conversation; null for standalone chats. */
+  aviaryProjectId?: string | null;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -178,6 +180,7 @@ export function normalizeWorkspaceDescriptor(
     statusEnteredAt,
     backgroundTasks: payload.backgroundTasks ?? 0,
     nextScheduleAt: payload.nextScheduleAt ? new Date(payload.nextScheduleAt) : null,
+    aviaryProjectId: payload.aviaryProjectId ?? null,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),

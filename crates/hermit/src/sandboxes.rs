@@ -126,7 +126,7 @@ pub async fn put(core: &Arc<Core>, cid: Uuid, body: &PutSandboxRequest) -> Resul
     }
     let waited_since = tokio::time::Instant::now();
     loop {
-        match put_once(core, cid, &person).await? {
+        match put_once(core, cid, &person, body.project_id).await? {
             PutStep::Answer(a) => return Ok(a),
             PutStep::Started(a, id, owned) => {
                 if let Some(row) = db::load(&core.pool, id).await.ok().flatten() {
@@ -217,7 +217,7 @@ async fn new_sandbox_image(core: &Core) -> (String, String) {
 }
 
 #[allow(clippy::too_many_lines)] // one transaction: the live row's cases, then the new row with its parameters
-async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str) -> Result<PutStep, ApiError> {
+async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str, project_id: Option<Uuid>) -> Result<PutStep, ApiError> {
     let cfg = &core.cfg;
     let s = cfg.sandbox();
     let reserve = ms(crate::config::Config::secs(s.reserve_seconds));
@@ -296,11 +296,11 @@ async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str) -> Result<PutStep, 
         t.execute(
             "insert into sandboxes (id, conversation_id, person, status, phase, name, token_kid, cpu, memory_bytes,
                task, task_owner, task_until, start_deadline, expires_at, hard_expires_at, reserved_until,
-               image, image_ref)
+               image, image_ref, project_id)
              values ($1, $2, $3, 'starting', 'capacity', $4, $5, $6, $7,
                'start', $8, now() + $9::bigint * interval '1 millisecond', now() + $10::bigint * interval '1 millisecond',
                now() + $11::bigint * interval '1 millisecond', now() + ($11::bigint + $12::bigint) * interval '1 millisecond',
-               now() + $13::bigint * interval '1 millisecond', $14, $15)",
+               now() + $13::bigint * interval '1 millisecond', $14, $15, $16)",
             &[
                 &id,
                 &cid,
@@ -317,6 +317,7 @@ async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str) -> Result<PutStep, 
                 &reserve,
                 &image,
                 &image_ref,
+                &project_id,
             ],
         )
         .await?;
@@ -343,7 +344,7 @@ async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str) -> Result<PutStep, 
         Err(PutError::Db(e))
             if e.code() == Some(&aviary_pg::reexports::tokio_postgres::error::SqlState::UNIQUE_VIOLATION) =>
         {
-            Box::pin(put_once(core, cid, person)).await
+            Box::pin(put_once(core, cid, person, project_id)).await
         }
         Err(PutError::Db(e)) => Err(unavailable(&e)),
     }

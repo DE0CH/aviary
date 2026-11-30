@@ -92,6 +92,8 @@ pub struct DriverConfig {
     pub claude_dir: PathBuf,
     /// Qwen Code's managed directory (`/etc/qwen-code`).
     pub qwen_managed_dir: PathBuf,
+    /// Project shared directory (`/project`), when the conversation belongs to a project.
+    pub project_dir: PathBuf,
     /// The time every rule reads (the interrupt's grace, the hold's silence, the ends of a generation, the
     /// heartbeat); real in production, a test's manual clock in tests.
     pub clock: Clock,
@@ -107,6 +109,7 @@ impl DriverConfig {
             uploads: Uploads::sandbox(),
             claude_dir: PathBuf::from(crate::boot::AGENT_HOME).join(".claude"),
             qwen_managed_dir: PathBuf::from(managed::QWEN_MANAGED_DIR),
+            project_dir: PathBuf::from(managed::PROJECT_DIR),
             clock: Clock::real(),
         }
     }
@@ -241,6 +244,8 @@ struct Gen {
     /// The slash commands its `initialize` answer named, until a turn's `running` report has carried them to magpie
     /// (the app's `/` completion). A re-attached generation has none: magpie keeps the list it was told.
     commands: Option<Vec<magpie_api::sandbox::SlashCommand>>,
+    /// Fingerprint of `/project/{AGENTS,MEMORY}.md` when this generation started (restarts if staff edit them).
+    project_sig: Option<u64>,
 }
 
 /// Whether a generation of `harness` on `current` can be switched to the model a turn wants (`picked`, else the
@@ -1533,7 +1538,11 @@ impl Driver {
             // harness is named after the conversation)
             if h == session.harness && sid == session.id() {
                 if init {
-                    if self.runs_the_turns_model(n, turn).await {
+                    let project_current = lock(&self.st)
+                        .live
+                        .as_ref()
+                        .is_some_and(|g| g.n == n && g.project_sig == managed::project_fingerprint(&self.cfg.project_dir));
+                    if project_current && self.runs_the_turns_model(n, turn).await {
                         return Ok(n);
                     }
                     self.end_for_the_turns_model(n).await;
@@ -1547,7 +1556,11 @@ impl Driver {
                         return Err(GenError::Canceled);
                     }
                     if lock(&self.st).live.as_ref().is_some_and(|g| g.n == n && g.initialized) {
-                        if self.runs_the_turns_model(n, turn).await {
+                        let project_current = lock(&self.st)
+                            .live
+                            .as_ref()
+                            .is_some_and(|g| g.n == n && g.project_sig == managed::project_fingerprint(&self.cfg.project_dir));
+                        if project_current && self.runs_the_turns_model(n, turn).await {
                             return Ok(n);
                         }
                         self.end_for_the_turns_model(n).await;
@@ -1791,11 +1804,28 @@ impl Driver {
             }
         }
         let env = launch::env(session.harness, &ctx.boot, &descriptor.env, &models);
+        let project_ctx = managed::project_context(&self.cfg.project_dir);
+        let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
+        let instructions = match &project_ctx {
+            Some(ctx) if !ctx.is_empty() => format!("{}\n\n{ctx}", descriptor.claude.managed_claude_md),
+            _ => descriptor.claude.managed_claude_md.clone(),
+        };
         let start = Start {
             project_settings: descriptor.claude.project_settings,
-            instructions: descriptor.claude.managed_claude_md.clone(),
+            instructions,
             model: models.default.clone(),
         };
+        if session.harness == Harness::Claude && project_ctx.is_some() {
+            let (dir, claude, ctx) = (
+                self.cfg.managed_dir.clone(),
+                descriptor.claude.clone(),
+                project_ctx.clone(),
+            );
+            tokio::task::spawn_blocking(move || managed::write_with_project(&dir, &claude, ctx.as_deref()))
+                .await
+                .map_err(|e| GenError::Failed(format!("Claude Code's managed files: {e}")))?
+                .map_err(|e| GenError::Failed(format!("Claude Code's managed files: {e}")))?;
+        }
         if session.harness == Harness::Qwen {
             // its settings name the model it runs, so they are written at each start
             let (dir, claude, m) = (
@@ -1857,6 +1887,7 @@ impl Driver {
                 picked,
                 thinking: Thinking::Unknown,
                 commands: None,
+                project_sig,
             });
             st.control_waiters.insert(init_id.clone(), init_tx);
         });
@@ -3390,6 +3421,7 @@ impl Driver {
                     picked: g.picked,
                     thinking: Thinking::Unknown,
                     commands: None,
+                    project_sig: managed::project_fingerprint(&self.cfg.project_dir),
                 });
                 // the model the conversation was on (the next start_turn says it again)
                 st.model = g.picked.then(|| g.model.clone());

@@ -47,7 +47,8 @@ pub async fn migrate(pool: &Pool) -> Result<Vec<i32>, aviary_pg::Error> {
         "0007_legacy_share_tombstones.sql",
         "0008_start_person_limit.sql",
         "0009_frozen.sql",
-        "0010_freeze_tasks.sql"
+        "0010_freeze_tasks.sql",
+        "0011_project_id.sql"
     ]?;
     aviary_pg::migrate(pool, &LOCK_MIGRATIONS, &list).await
 }
@@ -243,6 +244,8 @@ pub struct SandboxRow {
     pub frozen_until: Option<OffsetDateTime>,
     /// Where a frozen sandbox is (migration 0009; set from the freeze's start until the thaw has it back).
     pub frozen: Option<Frozen>,
+    /// The conversation's project (migration 0011): mounts `projects/<id>` at `/project` in the sandbox.
+    pub project_id: Option<Uuid>,
 }
 
 /// Where a frozen sandbox is: its memory is `object`, its scratch file `object` + `.scratch`, both sealed under a key
@@ -318,6 +321,7 @@ impl SandboxRow {
             frozen: r
                 .try_get::<_, Option<Value>>("frozen")?
                 .and_then(|v| serde_json::from_value(v).ok()),
+            project_id: r.try_get("project_id")?,
         })
     }
 

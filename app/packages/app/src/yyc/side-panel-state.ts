@@ -1,4 +1,4 @@
-export type SidePanelKind = "activity" | "schedules";
+export type SidePanelKind = "activity" | "schedules" | "project";
 
 /**
  * A conversation's panel is on screen when it is the one chosen and, on a phone, the right-hand overlay is out (a

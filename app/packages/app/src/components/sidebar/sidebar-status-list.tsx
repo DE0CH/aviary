@@ -57,6 +57,7 @@ import {
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { conversationMenuHasItems } from "@/components/sidebar/conversation-menu";
 import { useSharingAvailable } from "@/yyc/me";
+import { SidebarProjectsSection } from "@/yyc/projects/sidebar-projects-section";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
@@ -113,6 +114,7 @@ function statusWorkspaceKeyExtractor(workspace: SidebarWorkspaceEntry): string {
 interface StatusWorkspaceListProps {
   groups: SidebarWorkspaceGroup[];
   pinnedWorkspaces: SidebarWorkspaceEntry[];
+  workspaceEntriesByKey?: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   showShortcutBadges: boolean;
@@ -131,6 +133,7 @@ interface StatusWorkspaceListProps {
 export function SidebarStatusWorkspaceList({
   groups,
   pinnedWorkspaces,
+  workspaceEntriesByKey,
   projectIconByProjectViewKey,
   shortcutIndexByWorkspaceKey,
   showShortcutBadges,
@@ -231,6 +234,14 @@ export function SidebarStatusWorkspaceList({
             </>
           )}
         </View>
+      ) : null}
+      {workspaceEntriesByKey ? (
+        <SidebarProjectsSection
+          workspaceEntriesByKey={workspaceEntriesByKey}
+          onWorkspacePress={onWorkspacePress}
+          supportsPinningByServerId={supportsPinningByServerId}
+          onToggleWorkspacePin={onToggleWorkspacePin}
+        />
       ) : null}
       {listHeaderComponent}
       {sidebarFilterEmpty ? (

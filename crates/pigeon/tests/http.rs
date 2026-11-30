@@ -729,7 +729,7 @@ async fn me_gives_the_first_name() {
     assert_eq!(
         body_json(r).await,
         json!({"firstName": "Tai", "sharing": true, "product": PRODUCT, "newConversations": true,
-               "conversationDelete": true, "modelPick": false, "personCards": false, "midTurn": true})
+               "conversationDelete": true, "modelPick": false, "personCards": false, "projects": false, "midTurn": true})
     );
     // no name claim: Access's get-identity answers (fake-access answers from the token's own name)
     let t1 = &h.teams[0];
@@ -1882,4 +1882,186 @@ async fn a_body_on_a_get_is_drained_and_the_connection_closed() {
     let (answer, closed) = raw_exchange(&h, b"GET / HTTP/1.1\r\nhost: pigeon.test\r\n\r\n").await;
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(!closed, "keep-alive without a body");
+}
+
+#[tokio::test]
+async fn project_tus_uploads_and_project_shares() {
+    let h = Harness::start().await;
+    let t = h.token(STAFF);
+    let pid = uuid::Uuid::now_v7();
+    let uid = uuid::Uuid::now_v7();
+    let sid = "AbCdEfGhIjKlMnOpQrStUv";
+    let s = h.magpie.fake.script();
+
+    // 1. OPTIONS discovery for tus v1.0.0
+    let uploads_url = format!("{}{}{pid}/uploads", h.url, compat::PROJECTS_PREFIX);
+    let r = h
+        .as_token(h.http.request(reqwest::Method::OPTIONS, &uploads_url), &t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(r.headers()["tus-version"], "1.0.0");
+
+    // 2. POST create tus upload with base64 filename metadata ("deck.pdf" = "ZGVjay5wZGY=")
+    s.always(
+        "project_upload_create",
+        Reply::json(
+            201,
+            json!({"id": uid, "path": "deck.pdf", "length": 16, "offset": 0, "completed": false}),
+        ),
+    );
+    let r = h
+        .as_token(h.http.post(&uploads_url), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "16")
+        .header("upload-metadata", "filename ZGVjay5wZGY=")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(
+        r.headers()["location"],
+        format!("{}{pid}/uploads/{uid}", compat::PROJECTS_PREFIX).as_str()
+    );
+
+    // 3. HEAD returns exact persisted offset
+    let upload_item_url = format!("{uploads_url}/{uid}");
+    s.always(
+        "project_upload_get",
+        Reply::json(
+            200,
+            json!({"id": uid, "path": "deck.pdf", "length": 16, "offset": 8, "completed": false}),
+        ),
+    );
+    let r = h
+        .as_token(h.http.head(&upload_item_url), &t)
+        .header("tus-resumable", "1.0.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(r.headers()["upload-offset"], "8");
+    assert_eq!(r.headers()["upload-length"], "16");
+
+    // 4. PATCH appends chunk and returns 204 + updated Upload-Offset
+    s.always(
+        "project_upload_patch",
+        Reply::json(
+            200,
+            json!({"id": uid, "path": "deck.pdf", "length": 16, "offset": 16, "completed": true}),
+        ),
+    );
+    let r = h
+        .as_token(h.http.patch(&upload_item_url), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "8")
+        .header("content-type", "application/offset+octet-stream")
+        .body("12345678")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(r.headers()["upload-offset"], "16");
+
+    // 5. PATCH offset mismatch surfaces 409 Conflict
+    s.always(
+        "project_upload_patch",
+        Reply::error(409, "offset_mismatch", "expected offset 8"),
+    );
+    let r = h
+        .as_token(h.http.patch(&upload_item_url), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body("12345678")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+
+    // 6. DELETE cancels upload
+    s.always("project_upload_delete", Reply::empty(204));
+    let r = h
+        .as_token(h.http.delete(&upload_item_url), &t)
+        .header("tus-resumable", "1.0.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+
+    // 7. Project snapshot share create/list/get/copy/revoke + /p/{sid} app shell
+    let ts = "2026-11-30T06:00:00.000Z";
+    let shares_url = format!("{}{}{pid}/shares", h.url, compat::PROJECTS_PREFIX);
+    s.always("create_project_share", Reply::json(201, json!({"id": sid, "createdAt": ts})));
+    let r = h.as_token(h.http.post(&shares_url), &t).send().await.unwrap();
+    assert_eq!(r.status(), 201);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["id"], sid);
+    assert_eq!(body["url"], format!("/p/{sid}"));
+
+    s.always(
+        "get_project_share",
+        Reply::json(
+            200,
+            json!({
+                "id": sid,
+                "name": "發布會",
+                "ownerName": "deyao",
+                "isOwner": true,
+                "createdAt": ts,
+                "instructions": "Be concise",
+                "memory": "# Memory",
+                "files": []
+            }),
+        ),
+    );
+    let r = h
+        .get_as(&format!("{}{sid}", compat::PROJECT_SHARES), STAFF)
+        .await;
+    assert_eq!(r.status(), 200);
+    let view: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(view["name"], "發布會");
+
+    s.always(
+        "copy_project_share",
+        Reply::json(
+            201,
+            json!({"id": pid, "name": "發布會", "createdAt": ts, "updatedAt": ts, "conversationCount": 0}),
+        ),
+    );
+    let r = h
+        .as_token(
+            h.http.post(format!("{}{}{sid}/copy", h.url, compat::PROJECT_SHARES)),
+            &t,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+
+    s.always("revoke_project_share", Reply::empty(204));
+    let r = h
+        .as_token(
+            h.http.delete(format!("{}{}{sid}", h.url, compat::PROJECT_SHARES)),
+            &t,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+
+    // Public SPA route /p/{sid} serves the app shell when signed in
+    let r = h
+        .get(&format!("/p/{sid}"))
+        .header("cookie", format!("CF_Authorization={t}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.text().await.unwrap(), signed_in_index());
 }

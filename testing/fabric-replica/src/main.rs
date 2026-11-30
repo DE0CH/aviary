@@ -484,7 +484,7 @@ fn spec(cfg: &hermit::config::Config, name: &str, n: u8) -> Result<Spec> {
         .unwrap_or_default()
         .split('.')
         .collect();
-    let mounts = hermit::fabric::gvisor::spec_mounts(&s.mounts, cid);
+    let mounts = hermit::fabric::gvisor::spec_mounts(&s.mounts, cid, None);
     for d in std::iter::once(format!("ws/{cid}")).chain(mounts.iter().map(|m| m.folder.clone())) {
         sh(&format!("mkdir -p /var/lib/sbx/jfs/{d}"))?;
     }

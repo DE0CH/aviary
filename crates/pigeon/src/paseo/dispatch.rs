@@ -763,8 +763,12 @@ impl Handler {
             Err(e) => return failed(e, None),
         };
         let (model, thinking, harness) = self.draft_pick(agent.and_then(|a| a.get("config"))).await;
+        let project_id = str_field(&self.m, "aviaryProjectId")
+            .or_else(|| agent.and_then(|a| str_field(a, "aviaryProjectId")))
+            .and_then(|s| Uuid::parse_str(s).ok());
         let req = CreateRequest {
             model,
+            project_id,
             thinking,
             harness,
             idempotency_key: key.clone(),

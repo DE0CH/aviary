@@ -1,0 +1,23 @@
+{
+  "route": "sandbox_project_search",
+  "request": {
+    "q": "會展",
+    "limit": 10
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "hits": [],
+        "semantic": false
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

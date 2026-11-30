@@ -29,6 +29,7 @@ use magpie_api::files::*;
 use magpie_api::legacy::*;
 use magpie_api::live::*;
 use magpie_api::ops::*;
+use magpie_api::projects::*;
 use magpie_api::rows::*;
 use magpie_api::sandbox::*;
 use magpie_api::schedules::*;
@@ -967,6 +968,295 @@ impl Server for FixtureServer {
         );
         self.answer_json("admin_schedules_pause")
     }
+
+    async fn list_projects(&self, ctx: Ctx) -> Result<ProjectList, ApiError> {
+        self.received("list_projects", &ctx, &json!({}), None, None);
+        self.answer_json("list_projects")
+    }
+
+    async fn create_project(&self, ctx: Ctx, body: CreateProjectRequest) -> Result<Project, ApiError> {
+        self.received(
+            "create_project",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("create_project")
+    }
+
+    async fn get_project(&self, ctx: Ctx, project_id: Uuid) -> Result<Project, ApiError> {
+        self.received(
+            "get_project",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_json("get_project")
+    }
+
+    async fn rename_project(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: PatchProjectRequest,
+    ) -> Result<Project, ApiError> {
+        self.received(
+            "rename_project",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("rename_project")
+    }
+
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+        self.received(
+            "delete_project",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_empty("delete_project")
+    }
+
+    async fn project_files(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: ProjectFilesQuery,
+    ) -> Result<ProjectFilesResponse, ApiError> {
+        self.received(
+            "project_files",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("project_files")
+    }
+
+    async fn project_file_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: ProjectRawFileQuery,
+    ) -> Result<Response, ApiError> {
+        self.received(
+            "project_file_get",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_raw("project_file_get")
+    }
+
+    async fn project_file_put(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: ProjectRawFileQuery,
+        body: Body,
+    ) -> Result<(), ApiError> {
+        self.check_bytes("project_file_put", body).await;
+        self.received(
+            "project_file_put",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_empty("project_file_put")
+    }
+
+    async fn project_file_delete(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: ProjectRawFileQuery,
+    ) -> Result<(), ApiError> {
+        self.received(
+            "project_file_delete",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_empty("project_file_delete")
+    }
+
+    async fn project_upload_create(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: magpie_api::projects::CreateProjectUploadRequest,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        self.received(
+            "project_upload_create",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("project_upload_create")
+    }
+
+    async fn project_upload_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        self.received(
+            "project_upload_get",
+            &ctx,
+            &json!({"projectId": project_id.to_string(), "uploadId": upload_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_json("project_upload_get")
+    }
+
+    async fn project_upload_patch(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+        query: magpie_api::projects::PatchProjectUploadQuery,
+        body: Body,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        self.check_bytes("project_upload_patch", body).await;
+        self.received(
+            "project_upload_patch",
+            &ctx,
+            &json!({"projectId": project_id.to_string(), "uploadId": upload_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("project_upload_patch")
+    }
+
+    async fn project_upload_delete(&self, ctx: Ctx, project_id: Uuid, upload_id: Uuid) -> Result<(), ApiError> {
+        self.received(
+            "project_upload_delete",
+            &ctx,
+            &json!({"projectId": project_id.to_string(), "uploadId": upload_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_empty("project_upload_delete")
+    }
+
+    async fn list_project_shares(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectSharesList, ApiError> {
+        self.received(
+            "list_project_shares",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_json("list_project_shares")
+    }
+
+    async fn create_project_share(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectShareRef, ApiError> {
+        self.received(
+            "create_project_share",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            Some(json!({})),
+        );
+        self.answer_json("create_project_share")
+    }
+
+    async fn get_project_share(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+    ) -> Result<magpie_api::projects::ProjectShareView, ApiError> {
+        self.received("get_project_share", &ctx, &json!({"shareId": share_id}), None, None);
+        self.answer_json("get_project_share")
+    }
+
+    async fn revoke_project_share(&self, ctx: Ctx, share_id: String) -> Result<(), ApiError> {
+        self.received("revoke_project_share", &ctx, &json!({"shareId": share_id}), None, None);
+        self.answer_empty("revoke_project_share")
+    }
+
+    async fn project_share_file_get(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+        query: ProjectRawFileQuery,
+    ) -> Result<Response, ApiError> {
+        self.received(
+            "project_share_file_get",
+            &ctx,
+            &json!({"shareId": share_id}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_raw("project_share_file_get")
+    }
+
+    async fn copy_project_share(&self, ctx: Ctx, share_id: String) -> Result<Project, ApiError> {
+        self.received(
+            "copy_project_share",
+            &ctx,
+            &json!({"shareId": share_id}),
+            None,
+            Some(json!({})),
+        );
+        self.answer_json("copy_project_share")
+    }
+
+    async fn sandbox_project_conversations(&self, ctx: Ctx) -> Result<SandboxProjectConversations, ApiError> {
+        self.received("sandbox_project_conversations", &ctx, &json!({}), None, None);
+        self.answer_json("sandbox_project_conversations")
+    }
+
+    async fn sandbox_project_search(
+        &self,
+        ctx: Ctx,
+        body: SandboxProjectSearchRequest,
+    ) -> Result<ConversationSearchResponse, ApiError> {
+        self.received(
+            "sandbox_project_search",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("sandbox_project_search")
+    }
+
+    async fn sandbox_project_messages(
+        &self,
+        ctx: Ctx,
+        other_id: Uuid,
+        query: SandboxProjectMessagesQuery,
+    ) -> Result<SandboxProjectMessages, ApiError> {
+        self.received(
+            "sandbox_project_messages",
+            &ctx,
+            &json!({"otherId": other_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("sandbox_project_messages")
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1437,6 +1727,134 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "admin_schedules_pause" => c
             .service(Some(ADMIN))
             .admin_schedules_pause(&request::<PauseAll>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "list_projects" => c
+            .person(PERSON)
+            .list_projects()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "create_project" => c
+            .person(PERSON)
+            .create_project(&request::<CreateProjectRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "get_project" => c
+            .person(PERSON)
+            .get_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "rename_project" => c
+            .person(PERSON)
+            .rename_project(param_uuid(&f, "projectId"), &request::<PatchProjectRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "delete_project" => c
+            .person(PERSON)
+            .delete_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|()| Value::Null),
+        "project_files" => c
+            .person(PERSON)
+            .project_files(param_uuid(&f, "projectId"), &query::<ProjectFilesQuery>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_file_get" => {
+            raw_value(
+                c.person(PERSON)
+                    .project_file_get(param_uuid(&f, "projectId"), &query::<ProjectRawFileQuery>(&f), None)
+                    .await,
+            )
+            .await
+        }
+        "project_file_put" => c
+            .person(PERSON)
+            .project_file_put(
+                param_uuid(&f, "projectId"),
+                &query::<ProjectRawFileQuery>(&f),
+                f["requestBytes"].as_str().unwrap().as_bytes().to_vec(),
+            )
+            .await
+            .map(|()| Value::Null),
+        "project_file_delete" => c
+            .person(PERSON)
+            .project_file_delete(param_uuid(&f, "projectId"), &query::<ProjectRawFileQuery>(&f))
+            .await
+            .map(|()| Value::Null),
+        "project_upload_create" => c
+            .person(PERSON)
+            .project_upload_create(
+                param_uuid(&f, "projectId"),
+                &request::<magpie_api::projects::CreateProjectUploadRequest>(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_get" => c
+            .person(PERSON)
+            .project_upload_get(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_patch" => c
+            .person(PERSON)
+            .project_upload_patch(
+                param_uuid(&f, "projectId"),
+                param_uuid(&f, "uploadId"),
+                &query::<magpie_api::projects::PatchProjectUploadQuery>(&f),
+                f["requestBytes"].as_str().unwrap().as_bytes().to_vec(),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "project_upload_delete" => c
+            .person(PERSON)
+            .project_upload_delete(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
+            .await
+            .map(|()| Value::Null),
+        "list_project_shares" => c
+            .person(PERSON)
+            .list_project_shares(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "create_project_share" => c
+            .person(PERSON)
+            .create_project_share(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "get_project_share" => c
+            .person(PERSON)
+            .get_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "revoke_project_share" => c
+            .person(PERSON)
+            .revoke_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|()| Value::Null),
+        "project_share_file_get" => {
+            raw_value(
+                c.person(PERSON)
+                    .project_share_file_get(&param_str(&f, "shareId"), &query::<ProjectRawFileQuery>(&f), None)
+                    .await,
+            )
+            .await
+        }
+        "copy_project_share" => c
+            .person(PERSON)
+            .copy_project_share(&param_str(&f, "shareId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_conversations" => c
+            .sandbox(None)
+            .sandbox_project_conversations()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_search" => c
+            .sandbox(None)
+            .sandbox_project_search(&request::<SandboxProjectSearchRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_project_messages" => c
+            .sandbox(None)
+            .sandbox_project_messages(param_uuid(&f, "otherId"), &query::<SandboxProjectMessagesQuery>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),

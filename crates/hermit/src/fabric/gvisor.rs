@@ -73,17 +73,27 @@ impl std::fmt::Debug for Deps {
     }
 }
 
-/// A spec's `mounts` from `sandbox.mounts`: the conversation's folder `<name>/<conversation>` at each path, in the
-/// deployment's order (the start made the folders with their quotas, as it made the workspace).
+/// A spec's `mounts` from `sandbox.mounts` plus an optional project folder (`projects/<project>` at `/project`).
 #[must_use]
-pub fn spec_mounts(mounts: &[crate::config::MountJson], workspace: Uuid) -> Vec<sandboxd_api::Mount> {
-    mounts
+pub fn spec_mounts(
+    mounts: &[crate::config::MountJson],
+    workspace: Uuid,
+    project: Option<Uuid>,
+) -> Vec<sandboxd_api::Mount> {
+    let mut out: Vec<sandboxd_api::Mount> = mounts
         .iter()
         .map(|m| sandboxd_api::Mount {
             folder: format!("{}/{workspace}", m.name),
             path: m.path.clone(),
         })
-        .collect()
+        .collect();
+    if let Some(pid) = project {
+        out.push(sandboxd_api::Mount {
+            folder: format!("projects/{pid}"),
+            path: "/project".to_owned(),
+        });
+    }
+    out
 }
 
 /// The YYC fabric.
@@ -177,7 +187,7 @@ impl Gvisor {
             // field (and refuses unknown ones) keeps taking default-sized sandboxes
             scratch_bytes: Some(core.cfg.tmp_bytes).filter(|b| *b != sandboxd_api::DEFAULT_SCRATCH_BYTES),
             // named only when the deployment has some (a host on an older sandboxd refuses the field)
-            mounts: spec_mounts(&core.cfg.file.sandbox.mounts, spec.workspace),
+            mounts: spec_mounts(&core.cfg.file.sandbox.mounts, spec.workspace, spec.project),
         }
     }
 
@@ -603,8 +613,9 @@ mod mount_tests {
     #[test]
     fn a_specs_mounts_are_the_conversations_folders_in_the_deployments_order() {
         let wid = Uuid::from_u128(0x00c0_ffee);
+        let pid = Uuid::from_u128(0x00be_ef01);
         assert!(
-            spec_mounts(&[], wid).is_empty(),
+            spec_mounts(&[], wid, None).is_empty(),
             "none named: the field stays out of the spec"
         );
         let cfg: Vec<crate::config::MountJson> = serde_json::from_value(serde_json::json!([
@@ -612,7 +623,7 @@ mod mount_tests {
             {"name": "cache", "path": "/var/cache/x", "quotaGiB": 5, "quotaInodes": 100_000},
         ]))
         .unwrap();
-        let got = spec_mounts(&cfg, wid);
+        let got = spec_mounts(&cfg, wid, Some(pid));
         assert_eq!(
             got,
             [
@@ -623,6 +634,10 @@ mod mount_tests {
                 sandboxd_api::Mount {
                     folder: format!("cache/{wid}"),
                     path: "/var/cache/x".into()
+                },
+                sandboxd_api::Mount {
+                    folder: format!("projects/{pid}"),
+                    path: "/project".into()
                 },
             ]
         );

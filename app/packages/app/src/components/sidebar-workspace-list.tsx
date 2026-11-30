@@ -1,5 +1,6 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useConversationDeleteAvailable, useSharingAvailable } from "@/yyc/me";
+import { SidebarProjectsSection } from "@/yyc/projects/sidebar-projects-section";
 import { conversationMenuHasItems } from "@/components/sidebar/conversation-menu";
 import {
   View,
@@ -2033,6 +2034,7 @@ function SidebarGroupedModeList({
     <SidebarStatusWorkspaceList
       groups={workspaceGroups}
       pinnedWorkspaces={pinnedWorkspaces}
+      workspaceEntriesByKey={workspaceEntriesByKey}
       projectIconByProjectViewKey={projectIconByProjectViewKey}
       shortcutIndexByWorkspaceKey={_projectShortcutIndex}
       showShortcutBadges={showShortcutBadges}
@@ -2425,6 +2427,12 @@ function ProjectModeList({
           )}
         </View>
       ) : null}
+      <SidebarProjectsSection
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        onWorkspacePress={onWorkspacePress}
+        supportsPinningByServerId={supportsPinningByServerId}
+        onToggleWorkspacePin={onToggleWorkspacePin}
+      />
       {/* The header carries the display menu, which is the only way back out of a filter, so it
         stays for as long as a filter is what emptied the list. It is absent only when the
         sidebar is genuinely empty, where a section heading would sit over nothing.

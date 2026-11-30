@@ -25,6 +25,14 @@ pub const WORKSPACE_ENTRIES: &str = "/v1/workspaces/{wid}/entries";
 pub const WORKSPACE_FILES: &str = "/v1/workspaces/{wid}/files";
 pub const WORKSPACE_CLONE: &str = "/v1/workspaces/{wid}/clone";
 
+/// Shared project folders (`projects/{pid}` on the volume, mounted at `/project` in each sandbox of the project).
+pub const PROJECT: &str = "/v1/projects/{pid}";
+pub const PROJECT_ENTRIES: &str = "/v1/projects/{pid}/entries";
+pub const PROJECT_FILES: &str = "/v1/projects/{pid}/files";
+pub const PROJECT_CLONE: &str = "/v1/projects/{pid}/clone";
+pub const PROJECT_UPLOADS: &str = "/v1/projects/{pid}/uploads";
+pub const PROJECT_UPLOAD: &str = "/v1/projects/{pid}/uploads/{uid}";
+
 /// Token keys and liveness (3.9).
 pub const SANDBOX_TOKEN_KEYS: &str = "/v1/sandbox-token-keys";
 pub const SANDBOX_TOKEN: &str = "/v1/sandbox-tokens/{sandboxId}";
@@ -91,6 +99,17 @@ pub const RULES: &[RouteRule] = &[
     rule("GET", WORKSPACE_ENTRIES, &[Magpie]),
     rule("GET", WORKSPACE_FILES, &[Magpie]),
     rule("POST", WORKSPACE_CLONE, &[Magpie]),
+    rule("PUT", PROJECT, &[Magpie]),
+    rule("DELETE", PROJECT, &[Magpie]),
+    rule("GET", PROJECT_ENTRIES, &[Magpie]),
+    rule("GET", PROJECT_FILES, &[Magpie]),
+    rule("PUT", PROJECT_FILES, &[Magpie]),
+    rule("DELETE", PROJECT_FILES, &[Magpie]),
+    rule("POST", PROJECT_CLONE, &[Magpie]),
+    rule("POST", PROJECT_UPLOADS, &[Magpie]),
+    rule("GET", PROJECT_UPLOAD, &[Magpie]),
+    rule("PATCH", PROJECT_UPLOAD, &[Magpie]),
+    rule("DELETE", PROJECT_UPLOAD, &[Magpie]),
     rule("GET", SANDBOX_TOKEN_KEYS, &[Gateway, Tools]),
     rule("GET", SANDBOX_TOKEN, &[Gateway, Tools]),
     rule("GET", SANDBOX_SELF, &[Gateway]),

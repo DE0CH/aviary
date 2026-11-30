@@ -29,7 +29,8 @@ use crate::server::{SandboxIdentity, SelfAnswer};
 use crate::time::Timestamp;
 use crate::token::{TokenKeys, TokenLiveness};
 use crate::workspaces::{
-    ByteRange, CloneRequest, Entries, EntriesQuery, FileMeta, FilesQuery, PutWorkspace, PutWorkspaceRequest, Workspace,
+    ByteRange, CloneRequest, CreateProjectUploadRequest, Entries, EntriesQuery, FileMeta, FilesQuery, ProjectUpload,
+    PutWorkspace, PutWorkspaceRequest, Workspace,
 };
 use crate::{CORE, SANDBOX, headers};
 
@@ -501,7 +502,11 @@ impl Client {
             fill(r::WORKSPACE_FILES, &[&wid.to_string()]),
             query(&[("path", Some(q.path.clone()))])
         );
-        let mut rb = self.build_untimed(Method::GET, &p, CORE);
+        self.download_file(&p, range).await
+    }
+
+    async fn download_file(&self, p: &str, range: Option<ByteRange>) -> R<FileDownload> {
+        let mut rb = self.build_untimed(Method::GET, p, CORE);
         if let Some(range) = range {
             rb = rb.header(reqwest::header::RANGE, range.header());
         }
@@ -552,6 +557,156 @@ impl Client {
         let p = fill(r::WORKSPACE_CLONE, &[&wid.to_string()]);
         let rb = Self::json(self.build(Method::POST, &p, CORE, CLONE_TIMEOUT), body);
         Ok(self.call(rb).await?.1)
+    }
+
+    // shared project folders
+
+    /// `PUT /v1/projects/{pid}`: 201 made, 200 existed.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 503 `workspace_unavailable`.
+    pub async fn put_project(&self, pid: Uuid) -> R<PutWorkspace> {
+        let p = fill(r::PROJECT, &[&pid.to_string()]);
+        let rb = Self::json(
+            self.build(Method::PUT, &p, CORE, DEFAULT_TIMEOUT),
+            &PutWorkspaceRequest {},
+        );
+        let (status, w): (_, Workspace) = self.call(rb).await?;
+        Ok(if status == StatusCode::CREATED {
+            PutWorkspace::Created(w)
+        } else {
+            PutWorkspace::Existed(w)
+        })
+    }
+
+    /// `DELETE /v1/projects/{pid}` (204, also when absent).
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 503 `workspace_unavailable`.
+    pub async fn delete_project(&self, pid: Uuid) -> R<()> {
+        let p = fill(r::PROJECT, &[&pid.to_string()]);
+        Self::send(self.build(Method::DELETE, &p, CORE, DELETE_WORKSPACE_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// `GET /v1/projects/{pid}/entries?path=&cursor=`.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 404 `no_workspace` / `no_path`, 400 `bad_path`, 409 `not_a_dir`.
+    pub async fn project_entries(&self, pid: Uuid, q: &EntriesQuery) -> R<Entries> {
+        let p = format!(
+            "{}{}",
+            fill(r::PROJECT_ENTRIES, &[&pid.to_string()]),
+            query(&[("path", q.path.clone()), ("cursor", q.cursor.clone())])
+        );
+        Ok(self.call(self.build(Method::GET, &p, CORE, DEFAULT_TIMEOUT)).await?.1)
+    }
+
+    /// `GET /v1/projects/{pid}/files?path=` with an optional single range.
+    ///
+    /// # Errors
+    /// As [`Client::workspace_file`].
+    pub async fn project_file(&self, pid: Uuid, q: &FilesQuery, range: Option<ByteRange>) -> R<FileDownload> {
+        let p = format!(
+            "{}{}",
+            fill(r::PROJECT_FILES, &[&pid.to_string()]),
+            query(&[("path", Some(q.path.clone()))])
+        );
+        self.download_file(&p, range).await
+    }
+
+    /// `PUT /v1/projects/{pid}/files?path=` (204): writes or overwrites a file in the project folder.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 400 `bad_path`, 404 `no_workspace`, 413 `too_large`.
+    pub async fn put_project_file(&self, pid: Uuid, path: &str, body: impl Into<reqwest::Body>) -> R<()> {
+        let p = format!(
+            "{}{}",
+            fill(r::PROJECT_FILES, &[&pid.to_string()]),
+            query(&[("path", Some(path.to_owned()))])
+        );
+        let rb = self
+            .build(Method::PUT, &p, CORE, Duration::from_secs(120))
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(body);
+        Self::send(rb).await?;
+        Ok(())
+    }
+
+    /// `DELETE /v1/projects/{pid}/files?path=` (204, also when absent).
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 400 `bad_path`, 404 `no_workspace`.
+    pub async fn delete_project_file(&self, pid: Uuid, path: &str) -> R<()> {
+        let p = format!(
+            "{}{}",
+            fill(r::PROJECT_FILES, &[&pid.to_string()]),
+            query(&[("path", Some(path.to_owned()))])
+        );
+        Self::send(self.build(Method::DELETE, &p, CORE, DEFAULT_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// `POST /v1/projects/{pid}/clone` (201): copy-on-write clone of `projects/{from}` into `projects/{pid}`.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 404 `no_workspace`, 409 `exists`.
+    pub async fn clone_project(&self, pid: Uuid, body: &CloneRequest) -> R<Workspace> {
+        let p = fill(r::PROJECT_CLONE, &[&pid.to_string()]);
+        let rb = Self::json(self.build(Method::POST, &p, CORE, CLONE_TIMEOUT), body);
+        Ok(self.call(rb).await?.1)
+    }
+
+    /// `POST /v1/projects/{pid}/uploads` (201): starts a resumable chunked project file upload.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 400 `bad_path`, 404 `no_workspace`, 413 `too_large`.
+    pub async fn create_project_upload(&self, pid: Uuid, body: &CreateProjectUploadRequest) -> R<ProjectUpload> {
+        let p = fill(r::PROJECT_UPLOADS, &[&pid.to_string()]);
+        let rb = Self::json(self.build(Method::POST, &p, CORE, DEFAULT_TIMEOUT), body);
+        Ok(self.call(rb).await?.1)
+    }
+
+    /// `GET /v1/projects/{pid}/uploads/{uid}` (200): returns the current byte offset of a resumable upload.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 404 `not_found`.
+    pub async fn get_project_upload(&self, pid: Uuid, uid: Uuid) -> R<ProjectUpload> {
+        let p = fill(r::PROJECT_UPLOAD, &[&pid.to_string(), &uid.to_string()]);
+        Ok(self.call(self.build(Method::GET, &p, CORE, DEFAULT_TIMEOUT)).await?.1)
+    }
+
+    /// `PATCH /v1/projects/{pid}/uploads/{uid}?offset=` (200): appends a chunk at `offset`.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`]; 404 `not_found`, 409 `offset_mismatch`, 413 `too_large`.
+    pub async fn patch_project_upload(
+        &self,
+        pid: Uuid,
+        uid: Uuid,
+        offset: u64,
+        body: impl Into<reqwest::Body>,
+    ) -> R<ProjectUpload> {
+        let p = format!(
+            "{}{}",
+            fill(r::PROJECT_UPLOAD, &[&pid.to_string(), &uid.to_string()]),
+            query(&[("offset", Some(offset.to_string()))])
+        );
+        let rb = self
+            .build(Method::PATCH, &p, CORE, Duration::from_secs(120))
+            .header(reqwest::header::CONTENT_TYPE, "application/offset+octet-stream")
+            .body(body);
+        Ok(self.call(rb).await?.1)
+    }
+
+    /// `DELETE /v1/projects/{pid}/uploads/{uid}` (204, also when absent).
+    ///
+    /// # Errors
+    /// As [`Client::deployment`].
+    pub async fn delete_project_upload(&self, pid: Uuid, uid: Uuid) -> R<()> {
+        let p = fill(r::PROJECT_UPLOAD, &[&pid.to_string(), &uid.to_string()]);
+        Self::send(self.build(Method::DELETE, &p, CORE, DEFAULT_TIMEOUT)).await?;
+        Ok(())
     }
 
     // token keys and liveness

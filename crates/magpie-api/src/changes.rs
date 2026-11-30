@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::Timestamp;
 use crate::conversations::{Ask, Conversation};
 use crate::errors::ErrorInfo;
+use crate::projects::Project;
 use crate::turns::{AgentPermissionResponse, TurnOrigin, TurnPhase};
 
 /// Change page: at most (magpie 17).
@@ -117,6 +118,17 @@ pub enum ChangeBody {
         /// Why.
         reason: RemovedReason,
     },
+    /// Project created, renamed, or updated.
+    ProjectUpserted {
+        /// Current project state.
+        project: Box<Project>,
+    },
+    /// Project deleted.
+    #[serde(rename_all = "camelCase")]
+    ProjectRemoved {
+        /// The deleted project's id.
+        project_id: Uuid,
+    },
     /// A turn started or ended.
     Turn(TurnChange),
     /// The sandbox chip.
@@ -148,6 +160,8 @@ pub enum ChangeBody {
 pub const CHANGE_TYPES: &[&str] = &[
     "conversation_upserted",
     "conversation_removed",
+    "project_upserted",
+    "project_removed",
     "turn",
     "sandbox",
     "ask",
@@ -162,6 +176,8 @@ impl ChangeBody {
         Some(match self {
             ChangeBody::ConversationUpserted { .. } => "conversation_upserted",
             ChangeBody::ConversationRemoved { .. } => "conversation_removed",
+            ChangeBody::ProjectUpserted { .. } => "project_upserted",
+            ChangeBody::ProjectRemoved { .. } => "project_removed",
             ChangeBody::Turn(_) => "turn",
             ChangeBody::Sandbox { .. } => "sandbox",
             ChangeBody::Ask { .. } => "ask",

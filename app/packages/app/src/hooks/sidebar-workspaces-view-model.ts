@@ -59,6 +59,8 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   backgroundTasks?: number;
   /** When the soonest armed schedule fires next: the status spot's clock. */
   nextScheduleAt?: Date | null;
+  /** Aviary personal project UUID that owns this conversation; null for standalone chats. */
+  aviaryProjectId?: string | null;
 }
 
 export interface SidebarProjectEntry {
@@ -186,6 +188,7 @@ export function createSidebarWorkspaceEntry(input: {
     hasRunningScripts: input.workspace.scripts.some((script) => script.lifecycle === "running"),
     backgroundTasks: input.workspace.backgroundTasks ?? 0,
     nextScheduleAt: input.workspace.nextScheduleAt ?? null,
+    aviaryProjectId: input.workspace.aviaryProjectId ?? null,
   };
 }
 

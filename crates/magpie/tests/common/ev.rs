@@ -188,6 +188,7 @@ pub async fn conversation(client: &magpie_api::client::Client, person: &str) -> 
                 images: Vec::new(),
                 files: Vec::new(),
             },
+            project_id: None,
         })
         .await
         .unwrap()

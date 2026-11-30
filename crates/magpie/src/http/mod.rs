@@ -21,6 +21,8 @@ pub mod legacy;
 #[allow(clippy::missing_errors_doc)]
 pub mod ops;
 #[allow(clippy::missing_errors_doc)]
+pub mod projects;
+#[allow(clippy::missing_errors_doc)]
 pub mod sandbox_cc;
 #[allow(clippy::missing_errors_doc)]
 pub mod sandbox_files;

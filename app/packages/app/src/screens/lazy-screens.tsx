@@ -60,3 +60,19 @@ export const PairScanScreen = lazyScreen<object>(
     (m) => m.PairScanScreen,
   ),
 );
+
+export const ProjectHomeScreen = lazyScreen<object>(
+  "project-home",
+  lazyWithRetry(
+    () => import("@/yyc/projects/project-home-screen"),
+    (m) => m.ProjectHomeScreen,
+  ),
+);
+
+export const ProjectShareScreen = lazyScreen<object>(
+  "project-share",
+  lazyWithRetry(
+    () => import("@/yyc/projects/project-share-screen"),
+    (m) => m.ProjectShareScreen,
+  ),
+);

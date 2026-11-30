@@ -323,6 +323,7 @@ const StoredWorkspaceSchema = z.strictObject({
   // Optional because entries written before the chat's marks existed have none (as labels above).
   backgroundTasks: z.number().int().nonnegative().optional(),
   nextScheduleAt: IsoDateSchema.nullable().optional(),
+  aviaryProjectId: z.string().nullable().optional(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -721,6 +722,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     backgroundTasks: workspace.backgroundTasks,
     nextScheduleAt: workspace.nextScheduleAt?.toISOString() ?? null,
+    aviaryProjectId: workspace.aviaryProjectId ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,

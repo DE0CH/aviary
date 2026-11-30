@@ -94,7 +94,7 @@ pub fn project_placement(c: &Conversation, v: &View<'_>) -> Value {
 pub fn workspace_descriptor(c: &Conversation, v: &View<'_>) -> Value {
     let last_user = c.last_user_message_at.unwrap_or(c.updated_at);
     let (status, entered) = workspace_status(c);
-    json!({
+    let mut obj = json!({
         "id": workspace_id(&c.id), "projectId": PROJECT_ID, "projectDisplayName": v.product,
         "projectCustomName": null, "projectCustomIconRevision": null, "projectRootPath": CWD,
         "workspaceDirectory": CWD, "setupStatus": null, "projectKind": "directory", "workspaceKind": "directory",
@@ -103,7 +103,13 @@ pub fn workspace_descriptor(c: &Conversation, v: &View<'_>) -> Value {
         "activityAt": c.updated_at, "createdAt": c.created_at, "lastUserMessageAt": last_user, "diffStat": null,
         "scripts": [], "project": project_placement(c, v),
         "backgroundTasks": background_tasks(c), "nextScheduleAt": c.next_schedule_at,
-    })
+    });
+    if let Some(pid) = c.project_id
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert("aviaryProjectId".into(), json!(pid));
+    }
+    obj
 }
 
 /// The list's status of a conversation and since when: `needs_input` (the yellow mark) while it waits on the person,

@@ -7,17 +7,20 @@ import { usePanelStore } from "@/stores/panel-store";
 import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ActivityPanel } from "@/yyc/activity";
 import { SchedulesPanel } from "@/yyc/schedules";
+import { ProjectSidePanelLazy } from "@/yyc/projects/project-side-panel-lazy";
 import { closeSidePanel, useSidePanel } from "@/yyc/side-panel";
 import { useSidePanelBack } from "@/yyc/side-panel-back";
 
 export function ConversationSidePanel({
   sessionId,
+  projectId = null,
   compact,
   persistenceKey,
   containerWidth,
   isWorkspaceActive,
 }: {
   sessionId: string | null;
+  projectId?: string | null;
   compact: boolean;
   persistenceKey: string | null;
   containerWidth: number;
@@ -62,6 +65,13 @@ export function ConversationSidePanel({
       ) : null}
       {kind === "schedules" ? (
         <SchedulesPanel sessionId={sessionId} compact={compact} />
+      ) : null}
+      {kind === "project" ? (
+        <ProjectSidePanelLazy
+          sessionId={sessionId}
+          projectId={projectId}
+          compact={compact}
+        />
       ) : null}
     </ExplorerFrame>
   );

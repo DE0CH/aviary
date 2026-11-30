@@ -659,6 +659,7 @@ async fn world_models(hermit: HermitConfig, models: gateway_api::models::Models)
             cid,
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
+                project_id: None,
             },
         )
         .await
@@ -769,6 +770,7 @@ impl World {
             gen_dir: self.dir.join("gens"),
             claude_dir: self.dir.join("dot-claude"),
             qwen_managed_dir: self.dir.join("managed-qwen"),
+            project_dir: self.dir.join("project"),
             uploads: Uploads {
                 workspace: self.ws.clone(),
                 uid,

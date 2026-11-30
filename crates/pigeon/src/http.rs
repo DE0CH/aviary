@@ -399,10 +399,21 @@ enum ApiRoute {
     Share(String),
     ShareFiles(String),
     ShareContinue(String),
+    Projects,
+    Project(String),
+    ProjectFiles(String),
+    ProjectFilesRaw(String),
+    ProjectUploads(String),
+    ProjectUpload(String, String),
+    ProjectShares(String),
+    ProjectShare(String),
+    ProjectShareFiles(String),
+    ProjectShareCopy(String),
     Unknown,
 }
 
 impl ApiRoute {
+    #[allow(clippy::too_many_lines)]
     fn of(method: &Method, path: &str) -> Self {
         let get = *method == Method::GET;
         let get_head = get || *method == Method::HEAD;
@@ -415,6 +426,7 @@ impl ApiRoute {
             p if p == compat::VIEW_AS => return Self::ViewAsStart,
             p if p == compat::WARM && post => return Self::Warm,
             p if p == compat::SEARCH && post => return Self::Search,
+            p if p == compat::PROJECTS && (get || post) => return Self::Projects,
             "/api/providers/claude/models" if get => return Self::Models,
             "/api/assets/files" if post => return Self::Upload,
             _ => {}
@@ -494,6 +506,70 @@ impl ApiRoute {
                 return Self::Share(rest.to_owned());
             }
         }
+        if let Some(rest) = path.strip_prefix(compat::PROJECTS_PREFIX) {
+            if let Some(id) = rest.strip_suffix("/files/raw")
+                && !id.is_empty()
+                && !id.contains('/')
+                && (get_head || *method == Method::PUT || *method == Method::DELETE)
+            {
+                return Self::ProjectFilesRaw(id.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/files")
+                && !id.is_empty()
+                && !id.contains('/')
+                && get
+            {
+                return Self::ProjectFiles(id.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/uploads")
+                && !id.is_empty()
+                && !id.contains('/')
+                && (post || *method == Method::OPTIONS)
+            {
+                return Self::ProjectUploads(id.to_owned());
+            }
+            if let Some((id, uid)) = rest.split_once("/uploads/")
+                && !id.is_empty()
+                && !id.contains('/')
+                && !uid.is_empty()
+                && !uid.contains('/')
+                && (*method == Method::HEAD || *method == Method::PATCH || *method == Method::DELETE)
+            {
+                return Self::ProjectUpload(id.to_owned(), uid.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/shares")
+                && !id.is_empty()
+                && !id.contains('/')
+                && (get || post)
+            {
+                return Self::ProjectShares(id.to_owned());
+            }
+            if !rest.is_empty()
+                && !rest.contains('/')
+                && (get || *method == Method::PATCH || *method == Method::DELETE)
+            {
+                return Self::Project(rest.to_owned());
+            }
+        }
+        if let Some(rest) = path.strip_prefix(compat::PROJECT_SHARES) {
+            if let Some(id) = rest.strip_suffix("/files/raw")
+                && !id.is_empty()
+                && !id.contains('/')
+                && get_head
+            {
+                return Self::ProjectShareFiles(id.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/copy")
+                && !id.is_empty()
+                && !id.contains('/')
+                && post
+            {
+                return Self::ProjectShareCopy(id.to_owned());
+            }
+            if !rest.is_empty() && !rest.contains('/') && (get || *method == Method::DELETE) {
+                return Self::ProjectShare(rest.to_owned());
+            }
+        }
         Self::Unknown
     }
 
@@ -518,6 +594,16 @@ impl ApiRoute {
             Self::Share(_) => "share",
             Self::ShareFiles(_) => "share_files",
             Self::ShareContinue(_) => "share_continue",
+            Self::Projects => "projects",
+            Self::Project(_) => "project",
+            Self::ProjectFiles(_) => "project_files",
+            Self::ProjectFilesRaw(_) => "project_files_raw",
+            Self::ProjectUploads(_) => "project_uploads",
+            Self::ProjectUpload(..) => "project_upload",
+            Self::ProjectShares(_) => "project_shares",
+            Self::ProjectShare(_) => "project_share",
+            Self::ProjectShareFiles(_) => "project_share_files",
+            Self::ProjectShareCopy(_) => "project_share_copy",
             Self::Unknown => "unknown",
         }
     }
@@ -620,6 +706,7 @@ async fn route(app: &App, req: Request) -> (&'static str, Response) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static str, Response) {
     let method = req.method().clone();
     let get_head = method == Method::GET || method == Method::HEAD;
@@ -646,6 +733,9 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         return ("socket", r);
     }
     if method == Method::OPTIONS {
+        if class(path) == Class::Api && matches!(ApiRoute::of(&method, path), ApiRoute::ProjectUploads(_)) {
+            return ("project_uploads", crate::projects::tus_options());
+        }
         return (
             "options",
             api_error(
@@ -680,7 +770,9 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
     if matches!(id, Identity::ViewAs(_)) && !route.allowed_in_view_as(&method) {
         return (name, view_as_read_only());
     }
-    if (method == Method::POST || method == Method::DELETE) && !same_origin(&parts.headers, true) {
+    if (method == Method::POST || method == Method::PATCH || method == Method::PUT || method == Method::DELETE)
+        && !same_origin(&parts.headers, true)
+    {
         return (
             name,
             api_error(
@@ -708,6 +800,22 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::Share(sid) => shares::share(app, &parts, &id, &sid).await,
         ApiRoute::ShareFiles(sid) => shares::share_files(app, &parts, &id, &sid, query.as_deref()).await,
         ApiRoute::ShareContinue(sid) => shares::continue_share(app, &parts, &id, &sid).await,
+        ApiRoute::Projects => crate::projects::collection(app, &parts.method, body, &id).await,
+        ApiRoute::Project(pid) => crate::projects::item(app, &parts.method, body, &id, &pid).await,
+        ApiRoute::ProjectFiles(pid) => crate::projects::files_list(app, &id, &pid, query.as_deref()).await,
+        ApiRoute::ProjectFilesRaw(pid) => {
+            crate::projects::files_raw(app, &parts, body, &id, &pid, query.as_deref()).await
+        }
+        ApiRoute::ProjectUploads(pid) => crate::projects::tus_create(app, &parts, &id, &pid).await,
+        ApiRoute::ProjectUpload(pid, uid) => {
+            crate::projects::tus_item(app, &parts, body, &id, &pid, &uid).await
+        }
+        ApiRoute::ProjectShares(pid) => crate::projects::project_shares(app, &parts.method, &id, &pid).await,
+        ApiRoute::ProjectShare(sid) => crate::projects::project_share_item(app, &parts.method, &id, &sid).await,
+        ApiRoute::ProjectShareFiles(sid) => {
+            crate::projects::project_share_files_raw(app, &parts, &id, &sid, query.as_deref()).await
+        }
+        ApiRoute::ProjectShareCopy(sid) => crate::projects::project_share_copy(app, &id, &sid).await,
         ApiRoute::Unknown | ApiRoute::ViewAsStart | ApiRoute::AppSignIn => api_error(
             StatusCode::NOT_FOUND,
             "NOT_AVAILABLE",

@@ -6,6 +6,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
 import { copyText } from "@/plugins/react-native/clipboard";
+import { useSessionStore } from "@/stores/session-store";
 import { absoluteUrl, api, ApiError } from "@/yyc/api";
 
 interface ShareLink {
@@ -25,6 +26,13 @@ export function ShareSheet({ visible, sessionId, onClose }: { visible: boolean; 
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canNativeShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const inProject = useSessionStore((state) => {
+    for (const session of Object.values(state.sessions)) {
+      const ws = session.workspaces.get(`wks_${sessionId}`) ?? session.workspaces.get(sessionId);
+      if (ws?.aviaryProjectId) return true;
+    }
+    return false;
+  });
 
   const load = useCallback(async () => {
     try {
@@ -102,6 +110,11 @@ export function ShareSheet({ visible, sessionId, onClose }: { visible: boolean; 
     <AdaptiveModalSheet visible={visible} onClose={onClose} header={header} testID="conversation-share-sheet">
       <View style={styles.body}>
         <Text style={styles.description}>{t("conversation.share.description")}</Text>
+        {inProject ? (
+          <Text style={styles.projectNote} testID="conversation-share-project-note">
+            注意：只分享此對話紀錄，不會分享專案記憶、專案指示、共用檔案或其他對話。
+          </Text>
+        ) : null}
         <View style={styles.actions}>
           <Button
             variant="default"
@@ -157,6 +170,16 @@ const styles = StyleSheet.create((theme) => ({
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  projectNote: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    backgroundColor: theme.colors.surface1,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
+    padding: theme.spacing[3],
+    lineHeight: 19,
   },
   actions: {
     flexDirection: "row",

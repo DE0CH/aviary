@@ -32,6 +32,10 @@ export interface Me {
    * hermit's `features.personCards`; yyc/person-cards.tsx). False: those rows are left out.
    */
   personCards: boolean;
+  /**
+   * Personal project folders with shared context (pigeon's `projects`; hermit's `features.projects`).
+   */
+  projects: boolean;
 }
 
 const DEFAULT_ME: Me = {
@@ -42,6 +46,7 @@ const DEFAULT_ME: Me = {
   midTurn: false,
   modelPick: false,
   personCards: false,
+  projects: false,
 };
 let loadedMe: Me | null = null;
 
@@ -56,6 +61,7 @@ interface MeBody {
   midTurn?: unknown;
   modelPick?: unknown;
   personCards?: unknown;
+  projects?: unknown;
 }
 
 /** What the server's answer says: what it offers stays on unless it says no, what is new stays off unless it says yes. */
@@ -68,6 +74,7 @@ export function meOf(body: MeBody | null | undefined): Me {
     midTurn: body?.midTurn === true,
     modelPick: body?.modelPick === true,
     personCards: body?.personCards === true,
+    projects: body?.projects === true,
   };
 }
 
@@ -127,6 +134,21 @@ export function usePersonCardsAvailable(): boolean {
     let live = true;
     void loadMe().then((me) => {
       if (live) setAvailable(me.personCards);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return available;
+}
+
+/** Whether personal project folders are enabled: false until the server says so (`projects`). */
+export function useProjectsAvailable(): boolean {
+  const [available, setAvailable] = useState(loadedMe?.projects ?? false);
+  useEffect(() => {
+    let live = true;
+    void loadMe().then((me) => {
+      if (live) setAvailable(me.projects);
     });
     return () => {
       live = false;

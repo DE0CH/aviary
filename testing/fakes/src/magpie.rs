@@ -1381,6 +1381,296 @@ impl Server for FakeMagpie {
         scripted!(self, "view_as", ctx, json!({}), None, ser(&body), unit)
     }
 
+    async fn list_projects(&self, ctx: Ctx) -> Result<magpie_api::projects::ProjectList, ApiError> {
+        scripted!(self, "list_projects", ctx, json!({}), None, None, typed)
+    }
+
+    async fn create_project(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::projects::CreateProjectRequest,
+    ) -> Result<magpie_api::projects::Project, ApiError> {
+        scripted!(self, "create_project", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn get_project(&self, ctx: Ctx, project_id: Uuid) -> Result<magpie_api::projects::Project, ApiError> {
+        scripted!(self, "get_project", ctx, json!({"projectId": project_id}), None, None, typed)
+    }
+
+    async fn rename_project(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: magpie_api::projects::PatchProjectRequest,
+    ) -> Result<magpie_api::projects::Project, ApiError> {
+        scripted!(
+            self,
+            "rename_project",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            ser(&body),
+            typed
+        )
+    }
+
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+        scripted!(self, "delete_project", ctx, json!({"projectId": project_id}), None, None, unit)
+    }
+
+    async fn project_files(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectFilesQuery,
+    ) -> Result<magpie_api::projects::ProjectFilesResponse, ApiError> {
+        scripted!(
+            self,
+            "project_files",
+            ctx,
+            json!({"projectId": project_id}),
+            ser(&query),
+            None,
+            typed
+        )
+    }
+
+    async fn project_file_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Result<Response, ApiError> {
+        scripted!(
+            self,
+            "project_file_get",
+            ctx,
+            json!({"projectId": project_id}),
+            ser(&query),
+            None,
+            raw
+        )
+    }
+
+    async fn project_file_put(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+        body: Body,
+    ) -> Result<(), ApiError> {
+        let bytes = bytes_of(body).await?;
+        let params = json!({"projectId": project_id});
+        match self.record("project_file_put", &ctx, params, ser(&query), None, Some(bytes)) {
+            Some(r) => r.unit(),
+            None => Err(not_supported("project_file_put")),
+        }
+    }
+
+    async fn project_file_delete(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Result<(), ApiError> {
+        scripted!(
+            self,
+            "project_file_delete",
+            ctx,
+            json!({"projectId": project_id}),
+            ser(&query),
+            None,
+            unit
+        )
+    }
+
+    async fn project_upload_create(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        body: magpie_api::projects::CreateProjectUploadRequest,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        scripted!(
+            self,
+            "project_upload_create",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            ser(&body),
+            typed
+        )
+    }
+
+    async fn project_upload_get(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        scripted!(
+            self,
+            "project_upload_get",
+            ctx,
+            json!({"projectId": project_id, "uploadId": upload_id}),
+            None,
+            None,
+            typed
+        )
+    }
+
+    async fn project_upload_patch(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+        upload_id: Uuid,
+        query: magpie_api::projects::PatchProjectUploadQuery,
+        body: Body,
+    ) -> Result<magpie_api::projects::ProjectUpload, ApiError> {
+        let bytes = bytes_of(body).await?;
+        let params = json!({"projectId": project_id, "uploadId": upload_id});
+        match self.record("project_upload_patch", &ctx, params, ser(&query), None, Some(bytes)) {
+            Some(r) => r.typed("project_upload_patch"),
+            None => Err(not_supported("project_upload_patch")),
+        }
+    }
+
+    async fn project_upload_delete(&self, ctx: Ctx, project_id: Uuid, upload_id: Uuid) -> Result<(), ApiError> {
+        scripted!(
+            self,
+            "project_upload_delete",
+            ctx,
+            json!({"projectId": project_id, "uploadId": upload_id}),
+            None,
+            None,
+            unit
+        )
+    }
+
+    async fn list_project_shares(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectSharesList, ApiError> {
+        scripted!(
+            self,
+            "list_project_shares",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            None,
+            typed
+        )
+    }
+
+    async fn create_project_share(
+        &self,
+        ctx: Ctx,
+        project_id: Uuid,
+    ) -> Result<magpie_api::projects::ProjectShareRef, ApiError> {
+        scripted!(
+            self,
+            "create_project_share",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            Some(json!({})),
+            typed
+        )
+    }
+
+    async fn get_project_share(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+    ) -> Result<magpie_api::projects::ProjectShareView, ApiError> {
+        scripted!(
+            self,
+            "get_project_share",
+            ctx,
+            json!({"shareId": share_id}),
+            None,
+            None,
+            typed
+        )
+    }
+
+    async fn revoke_project_share(&self, ctx: Ctx, share_id: String) -> Result<(), ApiError> {
+        scripted!(
+            self,
+            "revoke_project_share",
+            ctx,
+            json!({"shareId": share_id}),
+            None,
+            None,
+            unit
+        )
+    }
+
+    async fn project_share_file_get(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+        query: magpie_api::projects::ProjectRawFileQuery,
+    ) -> Result<Response, ApiError> {
+        scripted!(
+            self,
+            "project_share_file_get",
+            ctx,
+            json!({"shareId": share_id}),
+            ser(&query),
+            None,
+            raw
+        )
+    }
+
+    async fn copy_project_share(
+        &self,
+        ctx: Ctx,
+        share_id: String,
+    ) -> Result<magpie_api::projects::Project, ApiError> {
+        scripted!(
+            self,
+            "copy_project_share",
+            ctx,
+            json!({"shareId": share_id}),
+            None,
+            Some(json!({})),
+            typed
+        )
+    }
+
+    async fn sandbox_project_conversations(
+        &self,
+        ctx: Ctx,
+    ) -> Result<magpie_api::projects::SandboxProjectConversations, ApiError> {
+        scripted!(self, "sandbox_project_conversations", ctx, json!({}), None, None, typed)
+    }
+
+    async fn sandbox_project_search(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::projects::SandboxProjectSearchRequest,
+    ) -> Result<magpie_api::search::ConversationSearchResponse, ApiError> {
+        scripted!(self, "sandbox_project_search", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn sandbox_project_messages(
+        &self,
+        ctx: Ctx,
+        other_id: Uuid,
+        query: magpie_api::projects::SandboxProjectMessagesQuery,
+    ) -> Result<magpie_api::projects::SandboxProjectMessages, ApiError> {
+        scripted!(
+            self,
+            "sandbox_project_messages",
+            ctx,
+            json!({"otherId": other_id}),
+            ser(&query),
+            None,
+            typed
+        )
+    }
+
     async fn lease(&self, ctx: Ctx) -> Result<LeaseResponse, ApiError> {
         match self.record("lease", &ctx, json!({}), None, Some(json!({})), None) {
             Some(r) => r.typed("lease"),

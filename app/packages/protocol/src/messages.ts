@@ -2743,6 +2743,8 @@ export const WorkspaceCreateRequestSchema = z.object({
   internal: z.boolean().optional(),
   background: z.boolean().optional(),
   callerAgentId: z.string().optional(),
+  // Optional Aviary personal project UUID for this new conversation (pigeon; immutable once created).
+  aviaryProjectId: z.string().nullable().optional(),
   source: z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("directory"),
@@ -4188,6 +4190,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     // after the reply ended, and when the soonest armed schedule fires next. Other daemons omit both.
     backgroundTasks: z.number().int().nonnegative().optional(),
     nextScheduleAt: z.string().nullable().optional(),
+    // Optional Aviary personal project UUID that owns this conversation. Other daemons omit it.
+    aviaryProjectId: z.string().nullable().optional(),
     // Best-effort workspace status entry timestamp. Old daemons omit the
     // field; old clients treat missing and null equivalently. The transform
     // coerces a missing field to `null` so downstream code never has to
@@ -7007,8 +7011,26 @@ export const YycSandboxStatusMessageSchema = z.object({
   }),
 });
 
+export const YycProjectUpdateMessageSchema = z.object({
+  type: z.literal("yyc.project_update"),
+  payload: z.object({
+    project: z
+      .object({
+        id: z.string(),
+        name: z.string(),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+        conversationCount: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    projectId: z.string().optional(),
+    removed: z.boolean().optional(),
+  }),
+});
+
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   YycSandboxStatusMessageSchema,
+  YycProjectUpdateMessageSchema,
   HostsListResponseSchema,
   HostsChangedSchema,
   HostsAddResponseSchema,

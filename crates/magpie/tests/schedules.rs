@@ -70,6 +70,7 @@ impl World {
                 thinking: None,
                 idempotency_key: key.clone(),
                 message: msg(&format!("{key}:m"), ""),
+                project_id: None,
             })
             .await
             .unwrap()

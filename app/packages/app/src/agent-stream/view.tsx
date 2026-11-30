@@ -1,6 +1,8 @@
 import { isSentFilesCall, openConversationFile, readSentCaption, readSentFiles, SentFilesCards, useConversationFileUrl } from "@/yyc/sent-files";
 import { useSummarisingLabel } from "@/yyc/harness-switch-label";
 import { parseScheduledMessage, readScheduleCall, ScheduledMessage, ScheduleToolCard } from "@/yyc/schedules";
+import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
+import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
 import { EaseHeight } from "@/components/ui/ease-height";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
@@ -927,6 +929,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             const call = readScheduleCall(data.detail.command, data.detail.output);
             if (call) return <ScheduleToolCard sessionId={agentId} call={call} />;
           }
+
+          // an AI update to `/project/MEMORY.md` or `/project/AGENTS.md` (yyc/projects/project-memory-card.tsx)
+          const memoryCall = readProjectMemoryCall(data.detail);
+          if (memoryCall) return <ProjectMemoryToolCard sessionId={agentId} call={memoryCall} />;
 
           // a question to the person or a wait on the person (yyc/person-cards.tsx): where it was asked until the AI
           // has read the answer, then on the call that read it

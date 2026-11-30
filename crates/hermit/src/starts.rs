@@ -370,6 +370,13 @@ impl Start {
             match ws.ensure(row.conversation_id).await {
                 Ok((w, made)) => {
                     crate::db::workspace_created(&self.core.pool, row.conversation_id, w.created_at, made).await;
+                    if let Some(pid) = row.project_id
+                        && let Err(e) = ws.ensure_project(pid).await
+                    {
+                        unmounted &= matches!(e, crate::fabric::WorkspaceError::NotMounted(_));
+                        last = e.to_string();
+                        continue;
+                    }
                     return self.next(SandboxPhase::Placing, "", vec![]).await;
                 }
                 Err(e) => {
@@ -555,6 +562,7 @@ impl Start {
             pids: s.pids,
             open_files: s.open_files,
             workspace: row.conversation_id,
+            project: row.project_id,
         };
         // a frozen sandbox is thawed in place of a create (jarvis4 docs/PLAN-fabric.md); one still paused on its host
         // (frozen.host: the placement kept that host and its address) is resumed there, an evicted one restored from

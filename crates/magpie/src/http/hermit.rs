@@ -45,6 +45,7 @@ pub async fn create_conversation(
                 harness: magpie_api::Harness::default(),
                 idempotency_key: body.idempotency_key,
                 message: body.message,
+                project_id: None,
             };
             let r = create::create_with_model(&app.pool, &person, req, body.model, body.title)
                 .await

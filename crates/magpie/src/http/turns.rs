@@ -69,10 +69,20 @@ pub async fn answer_ask(app: &Magpie, ctx: Ctx, id: Uuid, ask_id: String, body: 
             } else {
                 // any other answer is a use of the conversation's sandbox: hermit is asked for it, so one that waits
                 // frozen (jarvis4 docs/PLAN-fabric.md, the time machine) comes back and its command reads the answer
+                let project_id: Option<Uuid> = match app.pool.get().await {
+                    Ok(c) => c
+                        .query_opt("select project_id from conversations where id = $1", &[&id])
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|r| r.get::<_, Option<Uuid>>(0)),
+                    Err(_) => None,
+                };
                 let (hermit, req) = (
                     app.hermit.clone(),
                     PutSandboxRequest {
                         person: person.email.clone(),
+                        project_id,
                     },
                 );
                 tokio::spawn(async move {

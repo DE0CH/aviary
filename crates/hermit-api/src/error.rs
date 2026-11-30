@@ -38,6 +38,8 @@ pub mod codes {
     pub const NOT_A_DIR: &str = "not_a_dir";
     pub const NOT_A_FILE: &str = "not_a_file";
     pub const EXISTS: &str = "exists";
+    /// 409 on resumable project uploads when `offset` does not match the server's stored byte offset.
+    pub const OFFSET_MISMATCH: &str = "offset_mismatch";
     /// 416 on `GET /v1/workspaces/{wid}/files` for `start >= size` (the spec names only the status).
     pub const BAD_RANGE: &str = "bad_range";
     // secrets (3.7.2)

@@ -1,0 +1,23 @@
+{
+  "route": "create_project_share",
+  "params": {
+    "projectId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e5f"
+  },
+  "request": {},
+  "responses": [
+    {
+      "status": 201,
+      "body": {
+        "id": "AbCdEfGhIjKlMnOpQrStUv",
+        "createdAt": "2026-11-30T06:00:00.000Z"
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}
