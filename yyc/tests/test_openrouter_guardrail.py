@@ -19,12 +19,14 @@ def load():
 class Guardrail(unittest.TestCase):
     def test_every_model_egress_sends(self):
         e = json.load(open(EGRESS))
-        sent = {m["id"] for m in e["models"]} | {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)}
+        vertex_ids = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
+        sent = ({m["id"] for m in e["models"]} | {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)}) - vertex_ids
         if e.get("embedding"):
             sent.add(e["embedding"]["id"])
         if e.get("transcription"):
             sent.add(e["transcription"]["id"])
         self.assertEqual(sorted(sent - set(load().MODELS)), [])
+        self.assertEqual(sorted(vertex_ids & set(load().MODELS)), [], "vertex-routed models must not be sent to OpenRouter")
 
     def test_the_embedding_model_is_listed(self):
         e = json.load(open(EGRESS))

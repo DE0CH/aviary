@@ -357,6 +357,8 @@ def check_egress(folder, secrets, objs):
     named = [(f"route {r['name']} injects ${{{var}}}", var) for r in e.get("routes", []) for v in r.get("inject", {}).values()
              for var in re.findall(r"\$\{([A-Z0-9_]+)\}", v)]
     named += [(f"exit.via proxyEnv {v.get('proxyEnv')}", v.get("proxyEnv")) for v in (e.get("exit") or {}).get("via", [])]
+    if (e.get("vertex") or {}).get("serviceAccountEnv"):
+        named.append((f"vertex.serviceAccountEnv {e['vertex']['serviceAccountEnv']}", e["vertex"]["serviceAccountEnv"]))
     for what, var in named:
         if var not in keys:
             fail(8, "egress.json", f"{what}, not a key of Secret yyc-ai/egress")

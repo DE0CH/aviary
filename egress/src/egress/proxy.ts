@@ -18,7 +18,7 @@ import { connect as netConnect, type Socket } from "node:net";
 import { createReadStream } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import type { Duplex } from "node:stream";
-import { expandEnv, type ModelPlan } from "../common/config.ts";
+import { expandEnv, type ModelPlan, type ModelPricing } from "../common/config.ts";
 import { logError } from "../common/log.ts";
 import { BUDGET_ERROR_TYPE, budgetMessage, type BudgetGate } from "./budget.ts";
 import { allowedModels, isSandboxRoute, modelsAnswer, modelPlan, type EgressConfig, type EgressRoute } from "./config.ts";
@@ -31,6 +31,7 @@ import { exitConnect, ExitHttpsAgent, ExitRefusal, internalHost, viaConnect, via
 import { FORCED_PROVIDER, InvalidBody, ModelBodyRewriter } from "./modelbody.ts";
 import { isRequestId, personKey, uuidv7 } from "./ids.ts";
 import { PROXY_REALM, presentedToken, type Claims, type SandboxTokens } from "./tokens.ts";
+import { parseServiceAccount, VertexAuth, vertexEndpointUrl } from "./vertex.ts";
 
 /** What one in-flight piece of work is, for the drain bounds and egress_drain_cut_total{kind}. */
 export type DrainKind = "model" | "tunnel" | "fixed" | "tools";
@@ -192,6 +193,7 @@ export class Egress {
   /** egress.json `exit` (exit.ts): internet connections by name through it; the outside routes' agent */
   readonly #exit: ExitConfig | undefined;
   readonly #exitAgent: ExitHttpsAgent | undefined;
+  readonly #vertexAuth: VertexAuth | undefined;
   readonly #work = new Set<Work>();
   readonly counters = { requests: 0, denied: 0, tunnels: 0, bytesUp: 0, bytesDown: 0 };
   /** egress_fixed_requests_total{route,status}: "route status" → n */
@@ -207,6 +209,12 @@ export class Egress {
     this.#guard = o.guard ?? new AddressGuard(c.blockCidrs);
     this.#exit = c.exit;
     this.#exitAgent = c.exit ? new ExitHttpsAgent(c.exit, { keepAlive: true, maxSockets: 256, maxFreeSockets: 64, keepAliveMsecs: 30_000 }) : undefined;
+    if (c.vertex) {
+      const env = o.env ?? process.env;
+      const raw = env[c.vertex.serviceAccountEnv];
+      if (!raw) throw new Error(`environment variable ${c.vertex.serviceAccountEnv} is not set`);
+      this.#vertexAuth = new VertexAuth(parseServiceAccount(raw, `environment variable ${c.vertex.serviceAccountEnv}`), { agent: this.#exitAgent });
+    }
     const threat = o.resolver ? null : new ThreatResolver();
     this.#resolve = o.resolver ?? ((h) => threat!.resolve(h));
     this.#maxUp = c.maxUploadBytes;
@@ -602,13 +610,14 @@ export class Egress {
         resolve();
       };
       let out: ClientRequest | null = null;
+      let outIsVertex = false;
       let answered = false; // the upstream's answer has begun
       let dropped = false; // egress ended the upstream request itself (a refusal, or the client went away mid-body)
-      const mk = up.protocol === "https:" ? httpsRequest : httpRequest;
-      // an outside upstream (the model route's OpenRouter) through the exit, by name; the cluster's own directly
-      const viaExit = this.#exitAgent && up.protocol === "https:" && !internalHost(up.hostname) ? { agent: this.#exitAgent } : {};
-      const open = (): ClientRequest => {
-        const o = mk({ protocol: up.protocol, hostname: up.hostname, port: up.port || undefined, method: req.method, path: target, headers, ...viaExit }, (ures) => {
+      const open = (targetUp = up, targetPath = target, targetHeaders = headers): ClientRequest => {
+        const mk = targetUp.protocol === "https:" ? httpsRequest : httpRequest;
+        // an outside upstream (OpenRouter / Vertex AI) through the exit, by name; the cluster's own directly
+        const viaExit = this.#exitAgent && targetUp.protocol === "https:" && !internalHost(targetUp.hostname) ? { agent: this.#exitAgent } : {};
+        const o = mk({ protocol: targetUp.protocol, hostname: targetUp.hostname, port: targetUp.port || undefined, method: req.method, path: targetPath, headers: targetHeaders, ...viaExit }, (ures) => {
           answered = true;
           sniff.contentType = String(ures.headers["content-type"] || "");
           this.#head(res, ures.statusCode ?? 502, stripHop(ures.headers));
@@ -689,8 +698,37 @@ export class Egress {
         checkedModel = key;
         row.model = typeof model === "string" && model ? model.slice(0, 200) : null;
         const refusal = await this.#modelRefusal(model);
-        if (refusal) refuse(refusal.status, refusal.type, refusal.message, refusal.decision);
-        return refusal !== null;
+        if (refusal) {
+          refuse(refusal.status, refusal.type, refusal.message, refusal.decision);
+          return true;
+        }
+        const entry = this.#planEntry(model);
+        if (entry?.pricing) sniff.pricing = entry.pricing;
+        if (out && (entry?.upstream === "vertex") !== outIsVertex) {
+          refuse(400, "invalid_request_error", "egress: model must appear near the start of the request body", "deny:model");
+          return true;
+        }
+        return false;
+      };
+      const openForModel = async (): Promise<ClientRequest | null> => {
+        const entry = this.#planEntry(rewrite.model);
+        if (entry?.upstream === "vertex" && this.#o.config.vertex && this.#vertexAuth) {
+          let tok: string;
+          try {
+            tok = await this.#vertexAuth.token();
+          } catch (e) {
+            logError("egress vertex auth", e, { route: route.name, request: caller.request, conversation: caller.claims.conversationId });
+            refuse(502, "upstream_unreachable", "Vertex AI authentication failed", "deny:config");
+            return null;
+          }
+          const vUp = new URL(vertexEndpointUrl(this.#o.config.vertex, rest));
+          outIsVertex = true;
+          row.host = vUp.hostname;
+          row.path = vUp.pathname.slice(0, 300);
+          return open(vUp, `${vUp.pathname}${query}`, { ...headers, authorization: `Bearer ${tok}`, host: vUp.host });
+        }
+        outIsVertex = false;
+        return open();
       };
       const write = async (o: ClientRequest, parts: Buffer[]) => {
         for (const part of parts) {
@@ -725,7 +763,8 @@ export class Egress {
               for (const p of parts) waitingBytes += p.length;
               if (rewrite.modelSeen || waitingBytes > MODEL_PREOPEN_BYTES) {
                 if (rewrite.modelSeen && (await refusedModel())) return;
-                out = open();
+                out = await openForModel();
+                if (!out) return;
                 await write(out, waiting.splice(0));
               }
             }
@@ -739,7 +778,10 @@ export class Egress {
             return refuse(400, "invalid_request_error", "egress: a model request body must be a JSON object", "deny:body");
           }
           if (await refusedModel()) return;
-          out ??= open();
+          if (!out) {
+            out = await openForModel();
+            if (!out) return;
+          }
           await write(out, [...waiting.splice(0), tail]);
           out.end();
         } catch (e) {
@@ -804,6 +846,13 @@ export class Egress {
       });
       r.end(out);
     });
+  }
+
+  /** Looks up a model's plan entry by full id or bare name (without provider prefix). */
+  #planEntry(model: unknown): ModelPlan[string] | undefined {
+    if (typeof model !== "string" || !model) return undefined;
+    const bare = (m: string) => m.slice(m.lastIndexOf("/") + 1);
+    return this.#modelPlan[model] ?? Object.entries(this.#modelPlan).find(([id]) => bare(id) === model)?.[1];
   }
 
   /** A model call this deployment doesn't make: a model outside the configured ids, or the budget is used up. */
@@ -1327,12 +1376,16 @@ export function askedOf(body: Buffer, query: string): string | null {
 
 export class CostSniffer {
   contentType = "";
+  pricing: ModelPricing | undefined;
   #buf = "";
   /** inside an event-stream line longer than SNIFF_MAX: thrown away up to its end */
   #skipping = false;
   #json: Buffer[] = [];
   #jsonBytes = 0;
   #cost: number | null = null;
+  constructor(pricing?: ModelPricing) {
+    this.pricing = pricing;
+  }
   /** What is kept right now (tests): never more than SNIFF_MAX plus the piece just pushed. */
   get held(): number {
     return this.#buf.length + Math.max(0, this.#jsonBytes);
@@ -1366,7 +1419,23 @@ export class CostSniffer {
     try {
       const o = JSON.parse(s);
       const cost = o?.usage?.cost ?? o?.message?.usage?.cost;
-      if (typeof cost === "number") this.#cost = cost;
+      if (typeof cost === "number") {
+        this.#cost = cost;
+        return;
+      }
+      const p = this.pricing;
+      const u = o?.usage;
+      if (p && u && typeof u.prompt_tokens === "number" && typeof u.completion_tokens === "number") {
+        const prompt = Math.max(0, u.prompt_tokens);
+        const rawCached = u.prompt_tokens_details?.cached_tokens;
+        const cached = typeof rawCached === "number" && rawCached > 0 ? Math.min(prompt, rawCached) : 0;
+        const uncached = prompt - cached;
+        const comp = Math.max(0, u.completion_tokens);
+        // Vertex AI reports reasoning_tokens outside completion_tokens (total_tokens = prompt + completion + reasoning);
+        // OpenAI includes reasoning_tokens inside completion_tokens (total_tokens = prompt + completion).
+        const output = typeof u.total_tokens === "number" && u.total_tokens > prompt + comp ? u.total_tokens - prompt : comp;
+        this.#cost = (uncached * p.input + cached * p.cachedInput + output * p.output) / 1_000_000;
+      }
     } catch {
       /* not JSON */
     }
