@@ -747,13 +747,12 @@ fn detail_speak(input: Option<&Value>) -> Result<Option<Value>, ()> {
 pub fn derive_detail(name: &str, input: &Value, output: Option<&str>) -> Value {
     let inp = if input.is_null() { None } else { Some(input) };
     let derived = match name {
-        "Bash" | "bash" | "shell" | "exec_command" | "run_shell_command" => detail_shell(inp, output),
+        "Bash" | "bash" | "shell" | "exec_command" | "run_shell_command" | "run_command" => detail_shell(inp, output),
         "Read" | "read" | "read_file" | "view_file" => detail_read(inp, output),
         "Write" | "write" | "write_file" | "create_file" => detail_write(inp, output),
-        "Edit" | "MultiEdit" | "multi_edit" | "edit" | "apply_patch" | "apply_diff" | "str_replace_editor" => {
-            detail_edit(inp, output)
-        }
-        "WebSearch" | "web_search" => detail_search(inp, output.is_none(), "web_search"),
+        "Edit" | "MultiEdit" | "multi_edit" | "edit" | "edit_file" | "apply_patch" | "apply_diff"
+        | "str_replace_editor" => detail_edit(inp, output),
+        "WebSearch" | "web_search" | "search_web" => detail_search(inp, output.is_none(), "web_search"),
         "search" => detail_search(inp, true, "search"),
         "Grep" | "grep" | "grep_search" => detail_search(inp, output.is_none(), "grep"),
         "Glob" | "glob" => detail_search(inp, output.is_none(), "glob"),
@@ -783,13 +782,14 @@ enum ToolKind {
 
 fn tool_kind(name: &str) -> ToolKind {
     match name {
-        "Bash" | "bash" | "shell" | "exec_command" | "run_shell_command" => ToolKind::Shell,
+        "Bash" | "bash" | "shell" | "exec_command" | "run_shell_command" | "run_command" => ToolKind::Shell,
         "Read" | "read" | "read_file" | "view_file" => ToolKind::Read,
         "Write" | "write" | "write_file" | "create_file" => ToolKind::Write,
-        "Edit" | "MultiEdit" | "multi_edit" | "edit" | "apply_patch" | "apply_diff" | "str_replace_editor" => {
-            ToolKind::Edit
+        "Edit" | "MultiEdit" | "multi_edit" | "edit" | "edit_file" | "apply_patch" | "apply_diff"
+        | "str_replace_editor" => ToolKind::Edit,
+        "WebSearch" | "web_search" | "search_web" | "search" | "Grep" | "grep" | "grep_search" | "Glob" | "glob" => {
+            ToolKind::Search
         }
-        "WebSearch" | "web_search" | "search" | "Grep" | "grep" | "grep_search" | "Glob" | "glob" => ToolKind::Search,
         "WebFetch" | "web_fetch" | "WebFetchTool" | "web_fetch_tool" | "webfetch" => ToolKind::Fetch,
         n if is_speak(n) => ToolKind::Speak,
         _ => ToolKind::Unknown,

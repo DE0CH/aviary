@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use super::classify::{self, Class, Context};
 use super::extract::{self, Kind as BlobKindX, Sha, hex};
-use super::{File, Op, limbo, n64, nus, qwen};
+use super::{File, Op, antigravity, limbo, n64, nus, qwen};
 use crate::blobs::{self, staging};
 use crate::error::{Error, Result};
 use crate::events::{self, NewEvent};
@@ -356,6 +356,9 @@ fn line_data(op: &Op<'_>, stub: &[u8], spans: &[(usize, Sha)], meta: &HashMap<Sh
     let data = event_data(stub, spans, meta);
     if qwen::is_qwen(op.conv.main.as_deref()) {
         return data.as_ref().and_then(qwen::normalise);
+    }
+    if antigravity::is_antigravity(op.conv.main.as_deref()) {
+        return data.as_ref().and_then(antigravity::normalise);
     }
     data
 }

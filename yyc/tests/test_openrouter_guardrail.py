@@ -39,6 +39,12 @@ class Guardrail(unittest.TestCase):
         self.assertIn("transcription", e, "egress.json names the speech-to-text model")
         self.assertIn(e["transcription"]["id"], load().MODELS)
 
+    def test_yyc_models_stay_on_qwen_harness(self):
+        # YYC AI shares hermit-sandbox with Jarvis Chat (which uses Antigravity), but YYC AI stays on Qwen Code.
+        e = json.load(open(EGRESS))
+        for m in e["models"]:
+            self.assertEqual(m.get("harness"), "qwen", f"{m['id']} must stay on qwen harness")
+
 
 if __name__ == "__main__":
     unittest.main()

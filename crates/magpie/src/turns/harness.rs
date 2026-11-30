@@ -11,6 +11,7 @@ pub fn main_transcript(harness: &str, session: &str) -> String {
     match Harness::parse(harness).unwrap_or_default() {
         Harness::Claude => format!("projects/-workspace/{session}.jsonl"),
         Harness::Qwen => format!("qwen/projects/-workspace/chats/{session}.jsonl"),
+        Harness::Antigravity => format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl"),
     }
 }
 
@@ -37,6 +38,10 @@ mod tests {
         assert_eq!(
             main_transcript("qwen", "s-1"),
             "qwen/projects/-workspace/chats/s-1.jsonl"
+        );
+        assert_eq!(
+            main_transcript("antigravity", "s-1"),
+            "antigravity/brain/s-1/.system_generated/logs/transcript.jsonl"
         );
     }
 

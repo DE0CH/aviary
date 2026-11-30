@@ -142,6 +142,18 @@ pub fn content(text: String, images: &[ImageBlock]) -> Value {
     Value::Array(blocks)
 }
 
+/// The NDJSON line written to Antigravity CLI's stdin (`--input-format stream-json`, with its newline).
+#[must_use]
+pub fn antigravity_user_line(text: &str) -> Vec<u8> {
+    let mut v = serde_json::to_vec(&json!({
+        "event": "user",
+        "message": {"content": text},
+    }))
+    .unwrap_or_default();
+    v.push(b'\n');
+    v
+}
+
 /// The NDJSON line written to Claude Code's stdin (with its newline).
 #[must_use]
 pub fn user_line(content: &Value, sent_at: &str) -> Vec<u8> {

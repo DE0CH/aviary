@@ -320,6 +320,68 @@ impl PartialOut {
         }
         Some(f)
     }
+
+    /// Live frames for one Antigravity `step_update` (`agent_response`), auto-starting the message/block on first chunk.
+    fn agy_text(&mut self, step_index: u32, text: String, done: bool) -> Vec<magpie_api::live::LiveFrame> {
+        use magpie_api::live::BlockType;
+        let msg_id = format!("agy-step-{step_index}");
+        let mut out = Vec::new();
+        let needs_start = self
+            .threads
+            .get(&None)
+            .is_none_or(|m| m.id != msg_id || !m.lens.contains_key(&0));
+        if needs_start {
+            let _ = self.frame(Partial {
+                parent_tool_use_id: None,
+                step: Step::Message { id: msg_id },
+            });
+            if let Some(f) = self.frame(Partial {
+                parent_tool_use_id: None,
+                step: Step::Start {
+                    index: 0,
+                    block: BlockType::Text,
+                    name: None,
+                },
+            }) {
+                out.push(f);
+            }
+        }
+        if !text.is_empty()
+            && let Some(f) = self.frame(Partial {
+                parent_tool_use_id: None,
+                step: Step::Text { index: 0, text },
+            })
+        {
+            out.push(f);
+        }
+        if done
+            && let Some(f) = self.frame(Partial {
+                parent_tool_use_id: None,
+                step: Step::Stop { index: 0 },
+            })
+        {
+            out.push(f);
+        }
+        out
+    }
+
+    /// Live frame for an Antigravity tool step starting.
+    fn agy_tool_start(&mut self, step_index: u32, name: String) -> Option<magpie_api::live::LiveFrame> {
+        use magpie_api::live::BlockType;
+        let msg_id = format!("agy-step-{step_index}");
+        let _ = self.frame(Partial {
+            parent_tool_use_id: None,
+            step: Step::Message { id: msg_id },
+        });
+        self.frame(Partial {
+            parent_tool_use_id: None,
+            step: Step::Start {
+                index: 0,
+                block: BlockType::ToolUse,
+                name: Some(name),
+            },
+        })
+    }
 }
 
 /// A turn that ended and whose end report magpie has not answered yet: the heartbeat goes on naming it (magpie
@@ -407,6 +469,8 @@ struct St {
     /// The model the conversation's person picked, as the last `start_turn` said (`None`: the route's default): a
     /// generation is started on it, and one that runs another model is switched to it before the next turn.
     model: Option<String>,
+    /// The thinking level the conversation's person picked, as the last `start_turn` said (`None`: model default).
+    thinking: Option<String>,
     /// The release reason, once a forced release ends the turn.
     release: Option<String>,
     logged_types: HashSet<String>,
@@ -450,6 +514,7 @@ impl St {
             partial: PartialOut::default(),
             etag: String::new(),
             model: None,
+            thinking: None,
             release: None,
             logged_types: HashSet::new(),
             msg_seq: 0,
@@ -501,9 +566,25 @@ enum Fx {
     SetTurn(Option<Uuid>),
     /// SIGTERM the group, 3 s, SIGKILL.
     Terminate(i32),
+    /// SIGINT the group (Antigravity turn cancel: `agy` has no `control_request` stdin protocol).
+    SigInt(i32),
     Activity(ActivityEvent),
     IdlePoint,
     MainTranscript(String),
+}
+
+/// Sends a turn interrupt to the live generation: `SIGINT` for Antigravity, `control_request` stdin otherwise.
+fn push_interrupt(st: &St, fx: &mut Vec<Fx>) {
+    if let Some(pid) = st
+        .live
+        .as_ref()
+        .filter(|g| g.harness == Harness::Antigravity)
+        .map(|g| g.pid)
+    {
+        fx.push(Fx::SigInt(pid));
+    } else {
+        fx.push(Fx::Stdin(control::interrupt(&format!("intr-{}", Uuid::new_v4()))));
+    }
 }
 
 /// What the start sequence handed over at attach.
@@ -1014,6 +1095,14 @@ impl Driver {
                         });
                     }
                 }
+                Fx::SigInt(pid) => {
+                    if let Some(ctx) = self.ctx() {
+                        let k = ctx.keeper.clone();
+                        self.go(async move {
+                            let _ = tokio::task::spawn_blocking(move || k.signal(-pid, libc::SIGINT)).await;
+                        });
+                    }
+                }
                 Fx::Activity(e) => {
                     if let Some(a) = self.ctx().and_then(|c| c.activity.clone()) {
                         a.event(e);
@@ -1107,7 +1196,7 @@ impl Driver {
             // the person's turn written during an agent turn is now the turn; one stopped while it waited is
             // interrupted again now that Claude Code works on it (the 15 s grace runs from the first interrupt)
             if q.interrupt_sent.is_some() && q.handed {
-                fx.push(Fx::Stdin(control::interrupt(&format!("intr-{}", Uuid::new_v4()))));
+                push_interrupt(st, fx);
             }
             let stopping = q.interrupt_sent.is_some();
             st.turn = Some(q);
@@ -1233,11 +1322,17 @@ impl Driver {
         match line.out {
             Out::Init { session_id, model } => {
                 tracing::info!(gen = gen_n, model = ?model, "claude initialised");
-                if let (Some(sid), Some(g)) = (session_id, st.live.as_mut())
+                if let Some(g) = st.live.as_mut()
+                    && let Some(sid) = session_id
                     && sid != g.session_id
                 {
                     tracing::warn!(expected = %g.session_id, reported = %sid, "claude reports another session id");
-                    g.session_id = sid;
+                    g.session_id.clone_from(&sid);
+                    let h = g.harness;
+                    fx.push(Fx::MainTranscript(crate::harness::main_transcript(h, &sid)));
+                    if let Some(t) = st.turn.as_ref() {
+                        fx.push(Fx::Report(Item::state(t.id, running_report(h, &sid))));
+                    }
                 }
             }
             Out::Message {
@@ -1277,6 +1372,20 @@ impl Driver {
             Out::StreamEvent(p) => {
                 if let Some(turn) = st.turn.as_ref().map(|t| t.id)
                     && let Some(frame) = st.partial.frame(p)
+                {
+                    fx.push(Fx::Live(turn, frame));
+                }
+            }
+            Out::AgyText { step_index, text, done } => {
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                    for frame in st.partial.agy_text(step_index, text, done) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
+                }
+            }
+            Out::AgyToolStart { step_index, name } => {
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id)
+                    && let Some(frame) = st.partial.agy_tool_start(step_index, name)
                 {
                     fx.push(Fx::Live(turn, frame));
                 }
@@ -1694,6 +1803,10 @@ impl Driver {
             return Ok(());
         }
         tracing::info!(gen = n, thinking = ?level, "generation switched to the conversation's thinking level");
+        if gen_harness == Harness::Antigravity {
+            // Antigravity takes its effort level in `--model` at spawn time (prepare_turn restarts on change).
+            return Ok(());
+        }
         if gen_harness == Harness::Qwen {
             // Qwen Code has one control for it, its effort, and `none` is a level of it (thinking off); no level
             // leaves it where it is
@@ -1784,17 +1897,29 @@ impl Driver {
             .descriptor()
             .ok_or_else(|| GenError::Failed("no descriptor".into()))?;
         let mut models = models;
-        if session.harness == Harness::Qwen && models.harness_of(&models.default) != Harness::Qwen {
+        if session.harness != Harness::Claude && models.harness_of(&models.default) != session.harness {
             // no model picked yet (a generation started ahead of the first turn): a model of this harness
-            if let Some(m) = models.models.iter().find(|m| m.harness == Harness::Qwen) {
+            if let Some(m) = models.models.iter().find(|m| m.harness == session.harness) {
                 models.default.clone_from(&m.id);
             }
         }
+        let effort = if session.harness == Harness::Antigravity {
+            lock(&self.st).thinking.clone().or_else(|| {
+                models
+                    .models
+                    .iter()
+                    .find(|m| m.id == models.default)
+                    .and_then(|m| m.reasoning.clone())
+            })
+        } else {
+            None
+        };
         let env = launch::env(session.harness, &ctx.boot, &descriptor.env, &models);
         let start = Start {
             project_settings: descriptor.claude.project_settings,
             instructions: descriptor.claude.managed_claude_md.clone(),
             model: models.default.clone(),
+            effort: effort.clone(),
         };
         if session.harness == Harness::Qwen {
             // its settings name the model it runs, so they are written at each start
@@ -1807,6 +1932,19 @@ impl Driver {
                 .await
                 .map_err(|e| GenError::Failed(format!("Qwen Code's managed files: {e}")))?
                 .map_err(|e| GenError::Failed(format!("Qwen Code's managed files: {e}")))?;
+        } else if session.harness == Harness::Antigravity {
+            let home = self
+                .cfg
+                .claude_dir
+                .parent()
+                .map_or_else(|| PathBuf::from(crate::boot::AGENT_HOME), std::path::Path::to_path_buf);
+            let workspace = PathBuf::from(&self.cfg.launch.cwd);
+            let claude = descriptor.claude.clone();
+            let extra = format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND);
+            tokio::task::spawn_blocking(move || managed::write_antigravity(&home, &workspace, &claude, &extra))
+                .await
+                .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
+                .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?;
         }
         let n = {
             let mut st = lock(&self.st);
@@ -1847,7 +1985,7 @@ impl Driver {
                 offset: 0,
                 harness: session.harness,
                 session_id: session.id().to_owned(),
-                initialized: false,
+                initialized: session.harness == Harness::Antigravity,
                 started_at: wall(&self.cfg.clock),
                 why: None,
                 writer: tx.clone(),
@@ -1855,13 +1993,24 @@ impl Driver {
                 etag: st.etag.clone(),
                 model: models.default.clone(),
                 picked,
-                thinking: Thinking::Unknown,
+                thinking: if session.harness == Harness::Antigravity {
+                    Thinking::Level(effort)
+                } else {
+                    Thinking::Unknown
+                },
                 commands: None,
             });
-            st.control_waiters.insert(init_id.clone(), init_tx);
+            if session.harness != Harness::Antigravity {
+                st.control_waiters.insert(init_id.clone(), init_tx);
+            }
         });
         ctx.persisted.flush().await;
         self.start_gen_tasks(n, spawned.pid, spawned.since, stdout, stderr, 0, rx);
+        // Antigravity has no stdin `control_request` handshake and may emit its `init` event only once the first
+        // `{"event":"user",...}` prompt arrives: it is ready to take stdin as soon as it has spawned.
+        if session.harness == Harness::Antigravity {
+            return Ok(n);
+        }
         let _ = tx.send(Write {
             msg_id: keeper::new_msg_id(),
             bytes: control::initialize(&init_id),
@@ -2504,8 +2653,9 @@ impl Driver {
             // conversation on a new one; so does one on another model that it cannot be switched to in place
             // ([`Driver::apply_model`] switches the others once the generation is there). While a turn or
             // background tasks run, the generation stays: the change waits for the next turn that finds it free.
-            let (free, stale, other) = self.with(Change::State, |st, _| {
+            let (free, stale, other, agy_live) = self.with(Change::State, |st, _| {
                 st.model.clone_from(&s.model);
+                st.thinking.clone_from(&s.thinking);
                 let free = st.turn.is_none() && st.tracker.is_empty();
                 let stale = st.live.as_ref().is_some_and(|g| g.etag != st.etag);
                 let other = st
@@ -2513,7 +2663,12 @@ impl Driver {
                     .as_ref()
                     .filter(|g| !g.runs(st.model.as_deref()))
                     .map(|g| (g.harness, g.model.clone()));
-                (free, stale, other)
+                let agy_live = st
+                    .live
+                    .as_ref()
+                    .filter(|g| g.harness == Harness::Antigravity)
+                    .map(|g| (g.model.clone(), g.thinking.clone()));
+                (free, stale, other, agy_live)
             });
             let mut end = free && stale;
             if free
@@ -2522,6 +2677,12 @@ impl Driver {
             {
                 let models = self.models().await?;
                 end = !in_place(&models, harness, &current, s.model.as_deref());
+            }
+            if free
+                && !end
+                && let Some((model, applied)) = agy_live
+            {
+                end = self.agy_effort_changed(&model, &applied, s.thinking.as_deref()).await?;
             }
             if end {
                 tracing::info!("configuration or model changed: generation ended before the turn");
@@ -2541,6 +2702,9 @@ impl Driver {
                     Uuid::new_v4()
                 ))),
                 magpie_api::Harness::Claude => Err("Claude Code cannot go on from a turn that was cut off".to_owned()),
+                magpie_api::Harness::Antigravity => {
+                    Err("Antigravity cannot go on from a turn that was cut off".to_owned())
+                }
             };
         }
         // 3: uploads
@@ -2567,7 +2731,30 @@ impl Driver {
             }
             None => text,
         };
-        Ok(prompt::user_line(&prompt::content(text, &images), &s.sent_at.to_wire()))
+        if s.harness == Harness::Antigravity {
+            Ok(prompt::antigravity_user_line(&text))
+        } else {
+            Ok(prompt::user_line(&prompt::content(text, &images), &s.sent_at.to_wire()))
+        }
+    }
+
+    async fn agy_effort_changed(
+        &self,
+        model: &str,
+        applied: &Thinking,
+        thinking: Option<&str>,
+    ) -> Result<bool, String> {
+        let wanted = match thinking {
+            Some(l) => Some(l.to_owned()),
+            None => self
+                .models()
+                .await?
+                .models
+                .iter()
+                .find(|m| m.id == model)
+                .and_then(|m| m.reasoning.clone()),
+        };
+        Ok(*applied != Thinking::Level(wanted))
     }
 
     /// A message's attachments: its files and its images' originals written into `/workspace/uploads`, and what the
@@ -2624,7 +2811,7 @@ impl Driver {
             .collect();
         let text = prompt::text(text, &listed, &shown);
         let text = match harness {
-            Harness::Claude => text,
+            Harness::Claude | Harness::Antigravity => text,
             Harness::Qwen => prompt::with_at_paths(text, &shown),
         };
         Ok((text, blocks))
@@ -2930,11 +3117,20 @@ impl Driver {
             .ok()?;
             if t.interrupt_sent.is_some() && !was_handed {
                 tracing::info!(turn = %turn_id, "interrupt sent");
-                let _ = w.send(Write {
-                    msg_id: keeper::new_msg_id(),
-                    bytes: control::interrupt(&format!("intr-{}", Uuid::new_v4())),
-                    done: None,
-                });
+                if let Some(pid) = st
+                    .live
+                    .as_ref()
+                    .filter(|g| g.harness == Harness::Antigravity)
+                    .map(|g| g.pid)
+                {
+                    fx.push(Fx::SigInt(pid));
+                } else {
+                    let _ = w.send(Write {
+                        msg_id: keeper::new_msg_id(),
+                        bytes: control::interrupt(&format!("intr-{}", Uuid::new_v4())),
+                        done: None,
+                    });
+                }
             }
             Some(rx)
         });
@@ -3026,7 +3222,7 @@ impl Driver {
             }
             if send {
                 tracing::info!(turn = %id, queued, "interrupt sent");
-                fx.push(Fx::Stdin(control::interrupt(&format!("intr-{}", Uuid::new_v4()))));
+                push_interrupt(st, fx);
             }
             st.set_run(RunKind::Stopping);
             Some(id)
@@ -3687,7 +3883,7 @@ impl Agent for Driver {
                     }
                 }
                 if send {
-                    fx.push(Fx::Stdin(control::interrupt(&format!("intr-{}", Uuid::new_v4()))));
+                    push_interrupt(st, fx);
                 }
                 let open = st.turn.is_some() || st.starting.is_some();
                 if st.turn.is_some() {

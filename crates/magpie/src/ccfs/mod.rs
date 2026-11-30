@@ -16,6 +16,7 @@
 //! lines already written at that path), [`limbo::flush_scope`] (an accepted end report flushes the turn's limbo) and
 //! [`set_resync`] (`cc.write_stuck`).
 
+pub mod antigravity;
 pub mod classify;
 pub mod extract;
 pub mod homes;

@@ -248,7 +248,8 @@ fn settings_of(b: &BootReply) -> crate::settings::Settings {
         .settings
         .clone()
         .unwrap_or_else(|| unreachable!("boot() returns only a reply with settings"))
-        .with_reasoning(&b.reasoning);
+        .with_reasoning(&b.reasoning)
+        .with_harnesses(&b.harnesses);
     s.embedding.clone_from(&b.embedding);
     s
 }
@@ -1145,6 +1146,7 @@ mod tests {
                 control_token: "hct_test".to_owned(),
                 settings: Some(settings()),
                 reasoning: settings().reasoning(),
+                harnesses: settings().harnesses(),
                 embedding: settings().embedding,
                 account: account.map(str::to_owned),
             })

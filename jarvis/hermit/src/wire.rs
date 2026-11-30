@@ -88,6 +88,9 @@ pub struct BootReply {
     /// session on an older image refuses a model member it does not know, and ignores this one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reasoning: BTreeMap<String, String>,
+    /// Each model's non-default harness (model id → harness wire name), beside the settings for the same reason.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harnesses: BTreeMap<String, String>,
     /// The conversation search's embedding model (the settings' `embedding`), beside the settings for the same
     /// reason as `reasoning`: the machine's models route names it to the supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]

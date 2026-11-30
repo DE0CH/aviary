@@ -104,12 +104,34 @@ pub const QWEN: Table = Table {
     ],
 };
 
+/// Antigravity CLI's `~/.harness/antigravity`: `brain/<id>/.system_generated/logs/transcript.jsonl` is the
+/// append-only transcript synced to magpie; `conversations/` (SQLite WAL) stays on the local filesystem.
+pub const ANTIGRAVITY: Table = Table {
+    magpie: &["brain"],
+    local: &[
+        "conversations",
+        "cache",
+        "log",
+        "crashes",
+        "updater",
+        "builtin",
+        "annotations",
+        "bin",
+        "implicit",
+        "presence",
+        "settings.json",
+        "antigravity-oauth-token",
+    ],
+    refused: &[],
+};
+
 /// The table of a harness.
 #[must_use]
 pub const fn table(h: Harness) -> &'static Table {
     match h {
         Harness::Claude => &CLAUDE,
         Harness::Qwen => &QWEN,
+        Harness::Antigravity => &ANTIGRAVITY,
     }
 }
 
@@ -266,6 +288,7 @@ mod tests {
             "qwen/projects/-workspace/chats/abc.ledger.jsonl",
             "qwen/projects/-workspace/memory/MEMORY.md",
             "qwen/memories/MEMORY.md",
+            "antigravity/brain/abc/.system_generated/logs/transcript.jsonl",
         ] {
             assert_eq!(scope_of(p), Scope::Magpie, "{p}");
         }

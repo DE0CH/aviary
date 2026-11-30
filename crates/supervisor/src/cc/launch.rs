@@ -27,6 +27,8 @@ pub const DISALLOWED_TOOLS: &str =
 
 /// Qwen Code, root-owned as Claude Code is, executed by absolute path.
 pub const QWEN_BIN: &str = "/opt/qwen-code/bin/qwen";
+/// Google Antigravity CLI (`agy`), root-owned as Claude Code is, executed by absolute path.
+pub const AGY_BIN: &str = "/opt/antigravity/bin/agy";
 /// Qwen Code's tools that are never offered to the model, for the reasons of [`DISALLOWED_TOOLS`]: its question tool
 /// (the `ask` command is it), its own timers (they live in the process and vanish with an idle sandbox) and its git
 /// worktree and pull-request helpers (the workspace is no repository).
@@ -77,7 +79,7 @@ impl Session {
             harness,
             resume: false,
             id: match harness {
-                Harness::Claude => id,
+                Harness::Claude | Harness::Antigravity => id,
                 Harness::Qwen => qwen_session_id(&id),
             },
         }
@@ -99,8 +101,19 @@ pub struct Start {
     /// The managed instructions. Claude Code reads them from its managed `CLAUDE.md`; Qwen Code has no managed
     /// instructions file, so they are its `--append-system-prompt`.
     pub instructions: String,
-    /// The model the generation runs. Claude Code takes it from `ANTHROPIC_MODEL`; Qwen Code from `--model`.
+    /// The model the generation runs. Claude Code takes it from `ANTHROPIC_MODEL`; Qwen Code and Antigravity from `--model`.
     pub model: String,
+    /// Antigravity's thinking/effort level (`low`, `medium`, `high`, `xhigh`); appended to the model slug when set.
+    pub effort: Option<String>,
+}
+
+/// The `--model` slug passed to `agy`: `<model>-<effort>` when an effort is given and not already suffixed.
+#[must_use]
+pub fn antigravity_model(model: &str, effort: Option<&str>) -> String {
+    match effort.filter(|e| !e.is_empty() && *e != "none") {
+        Some(e) if !model.ends_with(&format!("-{e}")) => format!("{model}-{e}"),
+        _ => model.to_owned(),
+    }
 }
 
 /// The session id Qwen Code is given for a conversation: `id` itself when Qwen Code takes it (an RFC 4122 UUID of
@@ -183,6 +196,26 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
             a.extend(["--append-system-prompt".to_owned(), instructions]);
             a
         }
+        Harness::Antigravity => {
+            let mut a = own(&[
+                bin,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+            ]);
+            if !start.model.is_empty() {
+                a.extend([
+                    "--model".to_owned(),
+                    antigravity_model(&start.model, start.effort.as_deref()),
+                ]);
+            }
+            if session.resume && !session.id.is_empty() {
+                a.extend(["--conversation".to_owned(), session.id.clone()]);
+            }
+            return a;
+        }
     };
     a.extend([
         if session.resume { "--resume" } else { "--session-id" }.to_owned(),
@@ -202,6 +235,16 @@ pub fn fixed_env(harness: Harness, models: &Models) -> Vec<(&'static str, String
             ("no_proxy", "localhost,127.0.0.1,::1".to_owned()),
             (QWEN_KEY_ENV, "sandbox".to_owned()),
             ("QWEN_CODE_SUPPRESS_YOLO_WARNING", "1".to_owned()),
+            (crate::video_check::MODEL_ENV, models.default.clone()),
+        ];
+    }
+    if harness == Harness::Antigravity {
+        // `agy` authenticates with `~/.gemini/antigravity-cli/antigravity-oauth-token` and reaches Google
+        // through the descriptor's HTTP(S)_PROXY (aviary-gateway's CONNECT egress).
+        return vec![
+            ("HOME", AGENT_HOME.to_owned()),
+            ("NO_PROXY", "localhost,127.0.0.1,::1".to_owned()),
+            ("no_proxy", "localhost,127.0.0.1,::1".to_owned()),
             (crate::video_check::MODEL_ENV, models.default.clone()),
         ];
     }
@@ -264,6 +307,8 @@ pub struct Launch {
     pub bin: String,
     /// Qwen Code.
     pub qwen_bin: String,
+    /// Google Antigravity CLI (`agy`).
+    pub agy_bin: String,
     pub cwd: String,
     pub uid: u32,
     pub gid: u32,
@@ -276,6 +321,7 @@ impl Launch {
         Self {
             bin: CLAUDE_BIN.to_owned(),
             qwen_bin: QWEN_BIN.to_owned(),
+            agy_bin: AGY_BIN.to_owned(),
             cwd: WORKSPACE.to_owned(),
             uid: AGENT_UID,
             gid: AGENT_GID,
@@ -299,6 +345,7 @@ impl Launch {
                 match session.harness {
                     Harness::Claude => &self.bin,
                     Harness::Qwen => &self.qwen_bin,
+                    Harness::Antigravity => &self.agy_bin,
                 },
                 session,
                 start,
@@ -394,6 +441,7 @@ mod tests {
             project_settings: false,
             instructions: "You help the staff.".into(),
             model: "xiaomi/mimo-v2.6-pro".into(),
+            effort: None,
         };
         let conversation = "279aabf0-1111-4222-8333-444455556666";
         let a = argv(QWEN_BIN, &Session::new(Harness::Qwen, conversation), &start);
@@ -536,5 +584,36 @@ mod tests {
             "the boot proxy is the supervisor's, not the agent's"
         );
         assert!(!e.iter().any(|kv| kv.contains("secret")));
+    }
+
+    #[test]
+    fn antigravity_argv_and_model_effort() {
+        assert_eq!(antigravity_model("gemini-4-neon", Some("high")), "gemini-4-neon-high");
+        assert_eq!(
+            antigravity_model("gemini-4-neon-high", Some("high")),
+            "gemini-4-neon-high"
+        );
+        assert_eq!(antigravity_model("gemini-4-neon", None), "gemini-4-neon");
+        let start = Start {
+            model: "gemini-4-neon".into(),
+            effort: Some("xhigh".into()),
+            ..Start::default()
+        };
+        let fresh = argv(AGY_BIN, &Session::new(Harness::Antigravity, "c1"), &start);
+        assert_eq!(
+            fresh,
+            vec![
+                AGY_BIN,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--model",
+                "gemini-4-neon-xhigh",
+            ]
+        );
+        let resumed = argv(AGY_BIN, &Session::resume(Harness::Antigravity, "c1"), &start);
+        assert!(resumed.ends_with(&["--conversation".into(), "c1".into()]));
     }
 }
