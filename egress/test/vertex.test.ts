@@ -237,3 +237,151 @@ test("CostSniffer: computes exact Vertex AI USD cost (including separate reasoni
   s3.push(Buffer.from(JSON.stringify({ usage: { cost: 0.0123, prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 } })));
   assert.equal(s3.cost(), 0.0123);
 });
+
+test("ModelBodyRewriter: Vertex multimodal parts (video_url, file, input_audio) rewrite cleanly across chunk sizes; OpenRouter untouched", () => {
+  const cfg = parseEgressConfig(baseConfig());
+  const plan = modelPlan(cfg);
+  const runChunks = (rawStr: string, chunkSize: number) => {
+    const rw = new ModelBodyRewriter(plan, "chat");
+    const raw = Buffer.from(rawStr);
+    const chunks: Buffer[] = [];
+    const parts: Buffer[] = [];
+    for (let i = 0; i < raw.length; i += chunkSize) {
+      const c = raw.subarray(i, i + chunkSize);
+      chunks.push(c);
+      parts.push(...rw.push(c));
+    }
+    const replayed = rw.needsVertexReplay;
+    const out = replayed ? [...rw.replayAsVertex(chunks), rw.end()] : [...parts, rw.end()];
+    return { body: JSON.parse(Buffer.concat(out).toString("utf8")) as Record<string, unknown>, replayed };
+  };
+
+  const messages = [
+    { role: "system", content: 'literal "video_url" text' },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: '{"type":"video_url","video_url":{"url":"stay"}}' },
+        { type: "image_url", image_url: { url: "data:image/png;base64,IMG" } },
+        { type: "video_url", video_url: { url: "data:video/mp4;base64,VID1" } },
+        { video_url: { url: "data:video/webm;base64,VID2" }, type: "video_url" },
+        { type: "input_audio", input_audio: { data: "AUD_MP3", format: "mp3" } },
+        { type: "input_audio", input_audio: { data: "AUD_WAV", format: "wav" } },
+        { type: "input_audio", input_audio: { data: "AUD_M4A", format: "m4a" } },
+        { type: "input_audio", input_audio: { format: "ogg", data: "AUD_OGG" } },
+        { type: "input_audio", input_audio: { data: "AUD_FLAC", format: "flac" } },
+        { type: "input_audio", input_audio: { data: "AUD_AAC", format: "aac" } },
+        { type: "input_audio", input_audio: { data: "AUD_WEBM", format: "webm" } },
+        { type: "input_audio", input_audio: { data: "AUD_MIME", format: "audio/mp4" } },
+        { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,PDF1" } },
+      ],
+    },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"type":"video_url","format":"m4a"}' } }],
+    },
+  ];
+
+  // Model first: single pass (no replay), tested with 1-byte, 7-byte, and full chunks
+  for (const step of [1, 7, 100_000]) {
+    const { body, replayed } = runChunks(
+      JSON.stringify({ model: "google/gemini-4-hydrogen", messages, tools: [{ type: "function", function: { name: "read" } }] }),
+      step,
+    );
+    assert.equal(replayed, false, `step=${step} model-first must not replay`);
+    const msgs = body.messages as Array<Record<string, unknown>>;
+    assert.equal(msgs[0]!.content, 'literal "video_url" text');
+    const parts = msgs[1]!.content as Array<Record<string, unknown>>;
+    assert.deepEqual(parts[0], { type: "text", text: '{"type":"video_url","video_url":{"url":"stay"}}' });
+    assert.deepEqual(parts[1], { type: "image_url", image_url: { url: "data:image/png;base64,IMG" } });
+    assert.deepEqual(parts[2], { type: "image_url", image_url: { url: "data:video/mp4;base64,VID1" } });
+    assert.deepEqual(parts[3], { image_url: { url: "data:video/webm;base64,VID2" }, type: "image_url" });
+    assert.deepEqual(parts[4], { type: "input_audio", input_audio: { data: "AUD_MP3", format: "mp3" } });
+    assert.deepEqual(parts[5], { type: "input_audio", input_audio: { data: "AUD_WAV", format: "wav" } });
+    assert.deepEqual(parts[6], { type: "input_audio", input_audio: { data: "AUD_M4A", format: "audio/mp4" } });
+    assert.deepEqual(parts[7], { type: "input_audio", input_audio: { format: "audio/ogg", data: "AUD_OGG" } });
+    assert.deepEqual(parts[8], { type: "input_audio", input_audio: { data: "AUD_FLAC", format: "audio/flac" } });
+    assert.deepEqual(parts[9], { type: "input_audio", input_audio: { data: "AUD_AAC", format: "audio/aac" } });
+    assert.deepEqual(parts[10], { type: "input_audio", input_audio: { data: "AUD_WEBM", format: "audio/webm" } });
+    assert.deepEqual(parts[11], { type: "input_audio", input_audio: { data: "AUD_MIME", format: "audio/mp4" } });
+    assert.deepEqual(parts[12], { type: "image_url", image_url: { filename: "report.pdf", url: "data:application/pdf;base64,PDF1" } });
+    const tc = (msgs[2]!.tool_calls as Array<Record<string, Record<string, string>>>)[0]!;
+    assert.equal(tc.function!.arguments, '{"type":"video_url","format":"m4a"}');
+  }
+
+  // Escaped keys/values in JSON are still recognized
+  const escRaw = '{"model":"google/gemini-4-hydrogen","messages":[{"role":"user","content":[{"type":"video\\u005furl","video\\u005furl":{"url":"data:video/mp4;base64,E"}},{"type":"input_audio","input_audio":{"data":"A","format":"m4\\u0061"}}]}]}';
+  const esc = runChunks(escRaw, 5);
+  assert.deepEqual((esc.body.messages as Array<{ content: unknown[] }>)[0]!.content, [
+    { type: "image_url", image_url: { url: "data:video/mp4;base64,E" } },
+    { type: "input_audio", input_audio: { data: "A", format: "audio/mp4" } },
+  ]);
+
+  // video-check key order (serde_json BTreeMap alphabetical: max_tokens, messages, model)
+  const vcRaw = JSON.stringify({
+    max_tokens: 16,
+    messages: [
+      {
+        content: [
+          { text: "Name the colour and the sound.", type: "text" },
+          { type: "video_url", video_url: { url: "data:video/mp4;base64,PROBE" } },
+          { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+        ],
+        role: "user",
+      },
+    ],
+    model: "google/gemini-4-hydrogen",
+  });
+  const vc = runChunks(vcRaw, 11);
+  assert.equal(vc.replayed, true, "messages before Vertex model triggers replay");
+  assert.deepEqual((vc.body.messages as Array<{ content: unknown[] }>)[0]!.content, [
+    { text: "Name the colour and the sound.", type: "text" },
+    { type: "image_url", image_url: { url: "data:video/mp4;base64,PROBE" } },
+    { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+  ]);
+
+  // OpenRouter model: video_url, file, and input_audio formats pass through unchanged (both key orders)
+  for (const raw of [
+    JSON.stringify({ model: "deepseek/deepseek-v4.1-flash-1017", messages }),
+    JSON.stringify({ max_tokens: 16, messages, model: "deepseek/deepseek-v4.1-flash-1017" }),
+  ]) {
+    const orRes = runChunks(raw, 13);
+    assert.equal(orRes.replayed, false);
+    assert.deepEqual(orRes.body.messages, messages);
+  }
+
+  // Edge cases: empty containers, long (>64 B) nested keys/values, and multi-MB base64 payload streaming
+  const longKey = "k".repeat(120);
+  const longType = "t".repeat(120);
+  const bigVideo = "A".repeat(2 * 1024 * 1024);
+  const edgeRes = runChunks(
+    JSON.stringify({
+      model: "google/gemini-4-hydrogen",
+      messages: [
+        { role: "user", content: [] },
+        {
+          role: "user",
+          [longKey]: [{ type: "video_url", video_url: { url: "not-content" } }],
+          content: [
+            {},
+            { [longKey]: 1, type: longType },
+            { type: "video_url", video_url: { url: `data:video/mp4;base64,${bigVideo}` } },
+            { type: "input_audio", input_audio: { [longKey]: "x", format: "m4a", data: "D" } },
+          ],
+        },
+      ],
+    }),
+    65_536,
+  );
+  assert.equal(edgeRes.replayed, false);
+  const em = edgeRes.body.messages as Array<Record<string, unknown>>;
+  assert.deepEqual(em[0]!.content, []);
+  assert.deepEqual(em[1]![longKey], [{ type: "video_url", video_url: { url: "not-content" } }]);
+  const ep = em[1]!.content as Array<Record<string, unknown>>;
+  assert.deepEqual(ep[0], {});
+  assert.deepEqual(ep[1], { [longKey]: 1, type: longType });
+  assert.equal(ep[2]!.type, "image_url");
+  assert.equal((ep[2]!.image_url as { url: string }).url.length, `data:video/mp4;base64,${bigVideo}`.length);
+  assert.deepEqual(ep[3], { type: "input_audio", input_audio: { [longKey]: "x", format: "audio/mp4", data: "D" } });
+});

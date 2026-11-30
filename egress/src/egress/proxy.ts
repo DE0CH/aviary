@@ -743,6 +743,7 @@ export class Egress {
         // what waits for the upstream to be opened: nothing leaves before the model is known and allowed, unless the
         // body puts more than MODEL_PREOPEN_BYTES before its `model` (then the check comes at the end)
         const waiting: Buffer[] = [];
+        const rawWaiting: Buffer[] = [];
         let waitingBytes = 0;
         let read = 0;
         try {
@@ -759,10 +760,15 @@ export class Egress {
             }
             if (out) await write(out, parts);
             else {
+              rawWaiting.push(chunk);
               waiting.push(...parts);
               for (const p of parts) waitingBytes += p.length;
               if (rewrite.modelSeen || waitingBytes > MODEL_PREOPEN_BYTES) {
                 if (rewrite.modelSeen && (await refusedModel())) return;
+                if (rewrite.needsVertexReplay) {
+                  waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+                }
+                rawWaiting.length = 0;
                 out = await openForModel();
                 if (!out) return;
                 await write(out, waiting.splice(0));
@@ -779,6 +785,11 @@ export class Egress {
           }
           if (await refusedModel()) return;
           if (!out) {
+            if (rewrite.needsVertexReplay) {
+              waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+              tail = rewrite.end();
+            }
+            rawWaiting.length = 0;
             out = await openForModel();
             if (!out) return;
           }

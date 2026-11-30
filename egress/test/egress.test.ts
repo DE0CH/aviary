@@ -2077,6 +2077,61 @@ test("model route: a Vertex AI model routes to Vertex with OAuth Bearer, strips 
     assert.equal(got.model, "google/gemini-4-hydrogen");
     // 400*1.5 + 600*0.075 + 500*7.5 per 1M = 0.004395
     assert.ok(Math.abs(Number(got.cost_usd) - 0.004395) < 1e-9, `cost ${got.cost_usd}`);
+
+    // Multimodal rewrite through the proxy: model-first (Qwen Code) AND messages-before-model (video-check)
+    const rMedia = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "google/gemini-4-hydrogen",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "watch" },
+              { type: "video_url", video_url: { url: "data:video/mp4;base64,AAA" } },
+              { type: "input_audio", input_audio: { data: "BBB", format: "m4a" } },
+              { type: "file", file: { filename: "x.pdf", file_data: "data:application/pdf;base64,CCC" } },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.equal(rMedia.status, 200);
+    assert.deepEqual((seenBody.messages as Array<{ content: unknown[] }>)[0]!.content, [
+      { type: "text", text: "watch" },
+      { type: "image_url", image_url: { url: "data:video/mp4;base64,AAA" } },
+      { type: "input_audio", input_audio: { data: "BBB", format: "audio/mp4" } },
+      { type: "image_url", image_url: { filename: "x.pdf", url: "data:application/pdf;base64,CCC" } },
+    ]);
+
+    // video-check sends keys alphabetically (messages before model)
+    const rProbe = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        max_tokens: 16,
+        messages: [
+          {
+            content: [
+              { text: "probe", type: "text" },
+              { type: "video_url", video_url: { url: "data:video/mp4;base64,PROBE" } },
+              { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+            ],
+            role: "user",
+          },
+        ],
+        model: "google/gemini-4-hydrogen",
+      }),
+    });
+    assert.equal(rProbe.status, 200);
+    assert.deepEqual((seenBody.messages as Array<{ content: unknown[] }>)[0]!.content, [
+      { text: "probe", type: "text" },
+      { type: "image_url", image_url: { url: "data:video/mp4;base64,PROBE" } },
+      { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+    ]);
   } finally {
     await e.drain();
     fakeVertex.close();
