@@ -486,6 +486,9 @@ impl FakeMagpie {
         c.main_transcript = Some(match harness {
             magpie_api::Harness::Claude => format!("claude/projects/-workspace/{session}.jsonl"),
             magpie_api::Harness::Qwen => format!("qwen/projects/-workspace/chats/{session}.jsonl"),
+            magpie_api::Harness::Antigravity => {
+                format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl")
+            }
         });
     }
 

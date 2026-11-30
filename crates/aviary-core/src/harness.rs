@@ -13,18 +13,21 @@ pub enum Harness {
     Claude,
     /// Qwen Code.
     Qwen,
+    /// Google Antigravity CLI (`agy`).
+    Antigravity,
 }
 
 impl Harness {
     /// Every harness, in declaration order.
-    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Qwen];
+    pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Qwen, Harness::Antigravity];
 
-    /// The wire name (`claude`, `qwen`): also the directory a harness's files live under in a conversation.
+    /// The wire name (`claude`, `qwen`, `antigravity`): also the directory a harness's files live under in a conversation.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Qwen => "qwen",
+            Harness::Antigravity => "antigravity",
         }
     }
 
@@ -74,5 +77,6 @@ mod tests {
         assert_eq!(Harness::default(), Harness::Claude);
         assert!(Harness::Claude.is_default());
         assert!(!Harness::Qwen.is_default());
+        assert!(!Harness::Antigravity.is_default());
     }
 }

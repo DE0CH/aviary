@@ -95,6 +95,15 @@ check "Claude Code $claude_version runs as uid 1000" \
   img_run -u 1000 "$img" -c "/opt/claude-code/bin/claude --version | grep -qF '$claude_version'"
 check "a login shell's claude is the same binary" \
   img_run -u 1000 "$img" -lc 'test "$(readlink -f "$(command -v claude)")" = "$(readlink -f /opt/claude-code/bin/claude)"'
+check "/opt/antigravity/bin/agy is a root-owned binary uid 1000 cannot change" img_run "$img" -c '
+  set -e
+  real=$(readlink -f /opt/antigravity/bin/agy)
+  case $real in /opt/antigravity/*) ;; *) exit 1 ;; esac
+  test -x "$real"
+  test -z "$(find /opt/antigravity \( ! -user root -o \( ! -type l -perm /022 \) \) -print -quit)"
+  test "$(readlink -f "$(command -v agy)")" = "$real"'
+check "agy --help runs as uid 1000" \
+  img_run -u 1000 "$img" -c '/opt/antigravity/bin/agy --help >/dev/null'
 # The fork's fixes YYC AI's video editing needs (DE0CH/qwen-code de0ch/README.md): a request carries the newest video
 # and the two newest sounds only (the model endpoint refuses more, and upstream then strips every picture and sound),
 # and a question to the person does not give up after 60 s.
