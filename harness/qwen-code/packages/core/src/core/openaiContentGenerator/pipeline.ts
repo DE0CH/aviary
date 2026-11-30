@@ -1680,10 +1680,11 @@ export class ContentGenerationPipeline {
     }
     // de0ch: guarantee `model` stays the first serialized key even if a
     // provider hook reconstructed the request object with another key order.
+    const { model: finalModel, ...restRequest } = providerRequest;
     return {
-      model: providerRequest.model,
-      ...providerRequest,
-    };
+      model: finalModel,
+      ...restRequest,
+    } as OpenAI.Chat.ChatCompletionCreateParams;
   }
 
   private buildResponseFormat(
