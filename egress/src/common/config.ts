@@ -5,10 +5,31 @@
 /** OpenRouter's reasoning levels; "none" turns thinking off. */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
 
+/** Which upstream serves a model: OpenRouter (default) or Google Cloud Vertex AI. */
+export type ModelUpstream = "openrouter" | "vertex";
+
+/** USD per 1M tokens for models whose upstream reports token usage without a USD cost field (e.g. Vertex AI). */
+export interface ModelPricing {
+  input: number;
+  cachedInput: number;
+  output: number;
+}
+
 /** What egress sets per model: thinking (`withTools` for chat turns, `withoutTools` for tool-less calls; with `levels`,
- * a chat turn takes the level its caller asks for among them, `withTools` when it names none) and the
- * OpenRouter providers its requests may use, in order (`providers`: endpoint slugs such as "deepinfra/fp8"). */
-export type ModelPlan = Record<string, { withTools?: ReasoningEffort; withoutTools?: ReasoningEffort; providers?: string[]; levels?: ReasoningEffort[] }>;
+ * a chat turn takes the level its caller asks for among them, `withTools` when it names none), the OpenRouter
+ * providers its requests may use (`providers`: endpoint slugs such as "deepinfra/fp8"), and optionally a non-OpenRouter
+ * upstream (`vertex`) with token pricing. */
+export type ModelPlan = Record<
+  string,
+  {
+    withTools?: ReasoningEffort;
+    withoutTools?: ReasoningEffort;
+    providers?: string[];
+    levels?: ReasoningEffort[];
+    upstream?: ModelUpstream;
+    pricing?: ModelPricing;
+  }
+>;
 
 /** Expand ${VAR} from `vars` (default process.env); an unset variable is an error, never an empty string. */
 export function expandEnv(s: string, vars: Record<string, string | undefined> = process.env): string {

@@ -42,8 +42,30 @@
       "providers": [
         "deepinfra/bf16"
       ]
+    },
+    {
+      "id": "google/gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "harness": "qwen",
+      "upstream": "vertex",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "high",
+        "max"
+      ],
+      "pricing": {
+        "input": 1.5,
+        "cachedInput": 0.075,
+        "output": 7.5
+      }
     }
   ],
+  "vertex": {
+    "project": "yyc-ai-vertex",
+    "location": "global",
+    "serviceAccountEnv": "VERTEX_SERVICE_ACCOUNT_JSON"
+  },
   "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
   "smallModel": "deepseek/deepseek-v4.1-flash-1017",
   "titleModel": "deepseek/deepseek-v4.1-flash-1017",
