@@ -724,7 +724,13 @@ async fn openrouter_as_is(
 pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Option<Vec<u8>> {
     let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
     let o = v.as_object_mut()?;
-    let listed = settings.model(o.get("model").and_then(|m| m.as_str()).unwrap_or_default());
+    let model = o
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let listed = settings.model(&model);
+    let is_small = listed.is_none() && model == settings.small_model;
     if let Some(hosts) = listed
         .and_then(|m| m.openrouter.as_ref())
         .map(|r| &r.providers)
@@ -732,12 +738,17 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
     {
         o.insert("provider".to_owned(), json!({"order": hosts}));
     }
+    // Small-model side calls (such as conversation titles) on a reasoning model (e.g. DeepSeek V4.1 Flash)
+    // would otherwise burn all max_tokens in thinking and emit no text.
+    if is_small && !o.contains_key("thinking") && !o.contains_key("reasoning") {
+        o.insert("thinking".to_owned(), json!({"type": "disabled"}));
+    }
     let disabled = o
         .get("thinking")
         .and_then(|t| t.get("type"))
         .and_then(|t| t.as_str())
         == Some("disabled");
-    if disabled && listed.is_none_or(|m| !m.thinking.iter().any(|l| l == "none")) {
+    if disabled && !is_small && listed.is_none_or(|m| !m.thinking.iter().any(|l| l == "none")) {
         o.remove("thinking");
     }
     let effort = o
@@ -1075,6 +1086,20 @@ mod tests {
         assert_eq!(odd.get("reasoning"), None);
         assert_eq!(for_openrouter(b"not json", &settings()), None);
         assert_eq!(for_openrouter(b"[1]", &settings()), None);
+        // The deployment's smallModel on OpenRouter (e.g. DeepSeek V4.1 Flash for titles) disables thinking so
+        // reasoning does not consume max_tokens before emitting text.
+        let deploy =
+            crate::settings::Settings::parse(include_str!("../../deploy/settings.json")).unwrap();
+        let title_req = json!({
+            "model": deploy.small_model,
+            "max_tokens": 100,
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let title_out: serde_json::Value = serde_json::from_slice(
+            &for_openrouter(&serde_json::to_vec(&title_req).unwrap(), &deploy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(title_out["thinking"], json!({"type": "disabled"}));
     }
 
     /// What a stand-in upstream saw: (authorization, anthropic-beta, body).

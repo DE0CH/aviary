@@ -322,7 +322,9 @@ function resolveModelField(input: {
   if (preferredModel) {
     return !availableModels
       ? preferredModel
-      : resolveCanonicalModelId(availableModels, preferredModel) || preferredModel;
+      : resolveCanonicalModelId(availableModels, preferredModel) ||
+          resolveDefaultModelId(availableModels) ||
+          preferredModel;
   }
   // No saved choice: the provider's default model (CloudCLI's server offers exactly one).
   return resolveDefaultModelId(availableModels);

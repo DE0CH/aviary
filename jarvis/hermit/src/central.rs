@@ -164,6 +164,9 @@ async fn do_boot(app: &App, machine: &str, req: &BootRequest) -> anyhow::Result<
         Some(s) => s,
         None => {
             // the session's conversation, made once (magpie's create is idempotent by the session id too)
+            let model = session_model(&menu, &req.env, account.as_deref());
+            let route = menu.models_route();
+            let harness = route.harness_of(model.as_deref().unwrap_or(&route.default));
             let created = app
                 .magpie
                 .service(None)
@@ -178,7 +181,8 @@ async fn do_boot(app: &App, machine: &str, req: &BootRequest) -> anyhow::Result<
                     },
                     // the model the session was made on in the Jarvis 4 app: the conversation starts on it, and
                     // from then on the chat's menu is the one place it is changed (Deyao, 2026-11-16)
-                    model: session_model(&menu, &req.env, account.as_deref()),
+                    model,
+                    harness,
                     // the name the session was given on the New session page: the conversation's title, kept as a
                     // rename so the title model leaves it alone (Deyao, 2026-11-17)
                     title: req.env.get("SESSION_LABEL").cloned(),
@@ -717,4 +721,36 @@ pub fn http() -> anyhow::Result<reqwest::Client> {
         .pool_idle_timeout(Duration::from_secs(90))
         .user_agent(concat!("hermit-jarvis/", env!("CARGO_PKG_VERSION")))
         .build()?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deploy_session_model_resolves_antigravity_harness() {
+        let deploy =
+            crate::settings::Settings::parse(include_str!("../../deploy/settings.json")).unwrap();
+        let env: std::collections::BTreeMap<String, String> = [(
+            "SESSION_MODEL".to_owned(),
+            "aviary/gemini-4-neon".to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        let model = session_model(&deploy, &env, None);
+        assert_eq!(model.as_deref(), Some("gemini-4-neon"));
+        let route = deploy.models_route();
+        assert_eq!(
+            route.harness_of(model.as_deref().unwrap_or(&route.default)),
+            magpie_api::Harness::Antigravity
+        );
+        // Even with no SESSION_MODEL, the default model's harness is Antigravity.
+        let none = session_model(&deploy, &std::collections::BTreeMap::new(), None);
+        assert_eq!(none, None);
+        assert_eq!(
+            route.harness_of(none.as_deref().unwrap_or(&route.default)),
+            magpie_api::Harness::Antigravity
+        );
+    }
 }

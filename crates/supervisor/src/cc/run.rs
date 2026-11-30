@@ -3333,17 +3333,19 @@ impl Driver {
     /// Writes a message into the running turn `turn_id` and acks `seq` (`delivered: false` when that turn no longer
     /// runs).
     fn inject(&self, seq: u64, turn_id: Option<Uuid>, content: &Value) {
-        let message = prompt::user_line(content, &rfc3339(wall(&self.cfg.clock)));
+        let sent_at = rfc3339(wall(&self.cfg.clock));
         let lane = self.with(Change::State, |st, fx| {
             let t = st.turn.as_ref()?;
-            let running = turn_id == Some(t.id)
-                && t.handed
-                && t.interrupt_sent.is_none()
-                && st.live.is_some()
-                && st.release.is_none();
+            let live = st.live.as_ref()?;
+            let running = turn_id == Some(t.id) && t.handed && t.interrupt_sent.is_none() && st.release.is_none();
             if !running {
                 return None;
             }
+            let message = if live.harness == Harness::Antigravity {
+                prompt::antigravity_user_line(&prompt::plain_text(content))
+            } else {
+                prompt::user_line(content, &sent_at)
+            };
             st.delivered.insert(
                 seq,
                 Delivered {

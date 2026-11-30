@@ -142,6 +142,25 @@ pub fn content(text: String, images: &[ImageBlock]) -> Value {
     Value::Array(blocks)
 }
 
+/// Plain text from a Claude-shaped `message.content` (a string, or its `text` blocks joined by newlines),
+/// for harnesses whose stream-json stdin takes plain text (`Antigravity`).
+#[must_use]
+pub fn plain_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| {
+                (b.get("type").and_then(Value::as_str) == Some("text"))
+                    .then(|| b.get("text").and_then(Value::as_str))
+                    .flatten()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+
 /// The NDJSON line written to Antigravity CLI's stdin (`--input-format stream-json`, with its newline).
 #[must_use]
 pub fn antigravity_user_line(text: &str) -> Vec<u8> {
@@ -297,6 +316,16 @@ mod tests {
         assert_eq!(v["parent_tool_use_id"], Value::Null);
         assert_eq!(*line.last().unwrap(), b'\n');
         assert_eq!(line.iter().position(|b| *b == b'\n'), Some(line.len() - 1));
+        assert_eq!(plain_text(&json!("hello")), "hello");
+        assert_eq!(
+            plain_text(
+                &json!([{"type": "text", "text": "one"}, {"type": "image", "source": {}}, {"type": "text", "text": "two"}])
+            ),
+            "one\ntwo"
+        );
+        let agy = antigravity_user_line("hello");
+        let av: Value = serde_json::from_slice(&agy).unwrap();
+        assert_eq!(av, json!({"event": "user", "message": {"content": "hello"}}));
     }
 
     #[test]

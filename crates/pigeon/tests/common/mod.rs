@@ -258,6 +258,8 @@ pub struct Opts {
     pub magpie: Option<String>,
     /// Who serves each conversation (WP-50's seam); `None`: pigeon's own (everything from magpie).
     pub owners: Option<Arc<dyn pigeon::feeds::Owners>>,
+    /// Custom `/v1/aviary/models` response JSON (`None`: `MODELS_JSON`).
+    pub models_json: Option<String>,
 }
 
 impl Default for Opts {
@@ -269,6 +271,7 @@ impl Default for Opts {
             wait_ready: true,
             magpie: None,
             owners: None,
+            models_json: None,
         }
     }
 }
@@ -302,6 +305,7 @@ fn model_stub(
     up: Arc<std::sync::atomic::AtomicBool>,
     hang: Arc<std::sync::atomic::AtomicBool>,
     token: String,
+    models_json: String,
 ) -> Router {
     let embed_token = token.clone();
     Router::new()
@@ -338,6 +342,7 @@ fn model_stub(
                 let up = up.clone();
                 let hang = hang.clone();
                 let token = token.clone();
+                let models_json = models_json.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
                     if hang.load(Ordering::SeqCst) {
@@ -345,7 +350,7 @@ fn model_stub(
                     }
                     let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
                     let ok = up.load(Ordering::SeqCst) && auth == format!("Bearer {token}");
-                    let (status, body) = if ok { (200, MODELS_JSON) } else { (503, "{}") };
+                    let (status, body) = if ok { (200, models_json) } else { (503, "{}".into()) };
                     Response::builder()
                         .status(status)
                         .header("content-type", "application/json")
@@ -396,6 +401,7 @@ impl Harness {
             wait_ready,
             magpie: magpie_url,
             owners,
+            models_json,
         } = opts;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tmp("keys");
@@ -433,6 +439,7 @@ impl Harness {
             models_up.clone(),
             models_hang.clone(),
             model_token.clone(),
+            models_json.unwrap_or_else(|| MODELS_JSON.to_owned()),
         ))
         .await
         .unwrap();

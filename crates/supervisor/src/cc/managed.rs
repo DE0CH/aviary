@@ -155,7 +155,10 @@ pub fn write_antigravity(
     let gemini = home.join(".gemini");
     let cli = gemini.join("antigravity-cli");
     let cache = cli.join("cache");
-    for d in [&gemini, &cli, &cache] {
+    let config = gemini.join("config");
+    let agents = config.join(".agents");
+    let skills_dir = agents.join("skills");
+    for d in [&gemini, &cli, &cache, &config, &agents, &skills_dir] {
         std::fs::create_dir_all(d)?;
         chown_agent(d);
     }
@@ -173,15 +176,28 @@ pub fn write_antigravity(
         }
     }
     put(&gemini, "GEMINI.md", rules.as_bytes())?;
+    chown_agent(&gemini.join("GEMINI.md"));
 
     let onboarding = cache.join("onboarding.json");
-    if !onboarding.exists() {
-        put(&cache, "onboarding.json", b"{\"completed\":true}\n")?;
+    let onboarding_ok = std::fs::read_to_string(&onboarding)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v.get("onboardingComplete") == Some(&serde_json::Value::Bool(true)));
+    if !onboarding_ok {
+        put(
+            &cache,
+            "onboarding.json",
+            b"{\"consumerOnboardingComplete\":true,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":true}\n",
+        )?;
         chown_agent(&onboarding);
     }
     let nux = cache.join("nux_state.json");
-    if !nux.exists() {
-        put(&cache, "nux_state.json", b"{\"completed\":true}\n")?;
+    let nux_ok = std::fs::read_to_string(&nux)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v.get("dismissed").is_some_and(serde_json::Value::is_array));
+    if !nux_ok {
+        put(&cache, "nux_state.json", b"{\"dismissed\":[77]}\n")?;
         chown_agent(&nux);
     }
     let settings_path = cli.join("settings.json");
@@ -218,8 +234,10 @@ pub fn write_antigravity(
         std::os::unix::fs::symlink(target, &brain_link)?;
     }
 
-    let skills_dir = gemini.join("config/.agents/skills");
     write_skills(&skills_dir, &claude.managed_skills)?;
+    for d in [&config, &agents, &skills_dir] {
+        chown_agent(d);
+    }
     if claude.project_settings {
         let project_skills = workspace.join(".claude/skills");
         if project_skills.is_dir() {
@@ -471,6 +489,11 @@ mod tests {
         let ws = root.join("workspace");
         std::fs::create_dir_all(ws.join(".claude/skills/my-skill")).unwrap();
         std::fs::write(ws.join(".claude/skills/my-skill/SKILL.md"), "hi").unwrap();
+        // Pre-populate stale onboarding/nux files written by an earlier supervisor build: must be replaced.
+        let cache = home.join(".gemini/antigravity-cli/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("onboarding.json"), "{\"completed\":true}\n").unwrap();
+        std::fs::write(cache.join("nux_state.json"), "{\"completed\":true}\n").unwrap();
         let mut c = claude("Frame.\n", &[("managed-one/SKILL.md", "m")]);
         c.project_settings = true;
         write_antigravity(&home, &ws, &c, "Use ask.").unwrap();
@@ -480,10 +503,18 @@ mod tests {
             std::fs::read_link(home.join(".gemini/antigravity-cli/brain")).unwrap(),
             Path::new("../../.harness/antigravity/brain")
         );
+        let ob: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cache.join("onboarding.json")).unwrap()).unwrap();
+        assert_eq!(ob["onboardingComplete"], true);
+        assert_eq!(ob["consumerOnboardingComplete"], true);
+        let nux: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cache.join("nux_state.json")).unwrap()).unwrap();
+        assert_eq!(nux["dismissed"], serde_json::json!([77]));
         let st: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap())
                 .unwrap();
         assert_eq!(st["trustedWorkspaces"][0], ws.to_string_lossy().as_ref());
+        assert!(home.join(".gemini/config").is_dir());
         assert!(
             home.join(".gemini/config/.agents/skills/managed-one/SKILL.md")
                 .is_file()
