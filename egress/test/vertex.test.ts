@@ -5,12 +5,17 @@
 // - CostSniffer: computes USD cost from Vertex AI token usage (where reasoning_tokens is outside completion_tokens)
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createVerify } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { HostPolicy } from "../src/egress/allowlist.ts";
 import { checkInjectEnv, modelPlan, modelsAnswer, parseEgressConfig } from "../src/egress/config.ts";
+import type { EgressLog, EgressRow } from "../src/egress/egresslog.ts";
 import { FORCED_PROVIDER, ModelBodyRewriter } from "../src/egress/modelbody.ts";
-import { CostSniffer } from "../src/egress/proxy.ts";
+import { CostSniffer, Egress } from "../src/egress/proxy.ts";
 import { parseServiceAccount, VertexAuth, vertexEndpointUrl } from "../src/egress/vertex.ts";
 
 function fakeSa(tokenUri: string): { json: string; publicKey: string } {
@@ -384,4 +389,161 @@ test("ModelBodyRewriter: Vertex multimodal parts (video_url, file, input_audio) 
   assert.equal(ep[2]!.type, "image_url");
   assert.equal((ep[2]!.image_url as { url: string }).url.length, `data:video/mp4;base64,${bigVideo}`.length);
   assert.deepEqual(ep[3], { type: "input_audio", input_audio: { [longKey]: "x", format: "audio/mp4", data: "D" } });
+});
+
+test("Egress proxy: large (>256 KiB) messages-before-model requests (Qwen Code wire order) spool to disk, route to Vertex or OpenRouter, and clean up temp files", async () => {
+  let vertexHits = 0;
+  let orHits = 0;
+  let lastVertexBody: Record<string, unknown> = {};
+  let lastOrBody: Record<string, unknown> = {};
+
+  const fakeUp = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ access_token: "ya29.spool-tok", expires_in: 3600 }));
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      if ((req.url ?? "").includes("/endpoints/openapi/")) {
+        vertexHits++;
+        lastVertexBody = body;
+      } else {
+        orHits++;
+        lastOrBody = body;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "OK" } }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }));
+    });
+  });
+  await new Promise<void>((r) => fakeUp.listen(0, "127.0.0.1", r));
+  const upPort = (fakeUp.address() as AddressInfo).port;
+
+  const sa = fakeSa(`http://127.0.0.1:${upPort}/token`);
+  const cacheDir = mkdtempSync(join(tmpdir(), "egress-spool-test-"));
+  const logged: EgressRow[] = [];
+  const cfg = parseEgressConfig(
+    baseConfig({
+      vertex: { project: "yyc-ai-vertex", location: "global", serviceAccountEnv: "VERTEX_SERVICE_ACCOUNT_JSON", apiOrigin: `http://127.0.0.1:${upPort}` },
+      routes: [
+        { name: "model", upstream: `http://127.0.0.1:${upPort}`, model: true, inject: { Authorization: "Bearer ${OPENROUTER_API_KEY}" }, allowPaths: ["/v1/chat/completions"] },
+        { name: "tools", upstream: `http://127.0.0.1:${upPort}`, inject: { Authorization: "Bearer ${TOOLS_KEY}" }, allowPaths: ["/v1/"] },
+      ],
+    }),
+  );
+  const egress = new Egress({
+    config: cfg,
+    log: { add: (r: EgressRow) => logged.push(r) } as unknown as EgressLog,
+    tokens: {
+      verify: async () => ({
+        claims: { sandboxId: "sbx-1", conversationId: "conv-1", person: "chendeyao000@gmail.com", source: "hst1", expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      }),
+    },
+    policy: new HostPolicy({ allow: [] }),
+    pairTokens: { magpie: "m", hermit: "h" },
+    cacheDir,
+    cacheBytes: 64 * 1024 * 1024,
+    env: { OPENROUTER_API_KEY: "or-k", TOOLS_KEY: "t-k", VERTEX_SERVICE_ACCOUNT_JSON: sa.json },
+  });
+  const port = await egress.listen(0, "127.0.0.1");
+
+  const post = (bodyStr: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "http://model/v1/chat/completions",
+          headers: {
+            host: "model",
+            "proxy-authorization": `Basic ${Buffer.from("sbx:tok").toString("base64")}`,
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(bodyStr)),
+          },
+        },
+        (res) => {
+          const buf: Buffer[] = [];
+          res.on("data", (c: Buffer) => buf.push(c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(buf).toString("utf8") }));
+          res.on("error", reject);
+        },
+      );
+      req.on("error", reject);
+      req.end(bodyStr);
+    });
+
+  try {
+    // 1. >512 KiB Qwen Code-order payload (`messages` first, `model` at the end) for Vertex AI with video_url + m4a audio + file
+    const bigVideo = "V".repeat(400 * 1024);
+    const bigAudio = "A".repeat(200 * 1024);
+    const vBody = JSON.stringify({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "watch and listen" },
+            { type: "video_url", video_url: { url: `data:video/mp4;base64,${bigVideo}` } },
+            { type: "input_audio", input_audio: { data: bigAudio, format: "m4a" } },
+            { type: "file", file: { filename: "notes.pdf", file_data: "data:application/pdf;base64,PDFDATA" } },
+          ],
+        },
+      ],
+      tools: [{ type: "function", function: { name: "clip" } }],
+      model: "google/gemini-4-hydrogen",
+      stream: false,
+      reasoning: { effort: "xhigh" },
+    });
+    const r1 = await post(vBody);
+    assert.equal(r1.status, 200, `expected 200, got ${r1.status}: ${r1.body}`);
+    assert.equal(vertexHits, 1);
+    assert.equal(orHits, 0);
+    assert.equal(lastVertexBody.reasoning_effort, "max");
+    assert.equal(lastVertexBody.provider, undefined);
+    const vp = (lastVertexBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
+    assert.equal(vp[1]!.type, "image_url");
+    assert.equal((vp[1]!.image_url as { url: string }).url, `data:video/mp4;base64,${bigVideo}`);
+    assert.deepEqual(vp[2], { type: "input_audio", input_audio: { data: bigAudio, format: "audio/mp4" } });
+    assert.deepEqual(vp[3], { type: "image_url", image_url: { filename: "notes.pdf", url: "data:application/pdf;base64,PDFDATA" } });
+    assert.deepEqual(readdirSync(join(cacheDir, "tmp")), [], "spool file deleted after Vertex request");
+
+    // 2. >512 KiB Qwen Code-order payload for OpenRouter: video_url and m4a pass through unchanged, ZDR forced
+    const orBody = JSON.stringify({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "video_url", video_url: { url: `data:video/mp4;base64,${bigVideo}` } },
+            { type: "input_audio", input_audio: { data: bigAudio, format: "m4a" } },
+          ],
+        },
+      ],
+      model: "deepseek/deepseek-v4.1-flash-1017",
+      stream: false,
+    });
+    const r2 = await post(orBody);
+    assert.equal(r2.status, 200, `expected 200, got ${r2.status}: ${r2.body}`);
+    assert.equal(orHits, 1);
+    const op = (lastOrBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
+    assert.equal(op[0]!.type, "video_url");
+    assert.deepEqual(op[1], { type: "input_audio", input_audio: { data: bigAudio, format: "m4a" } });
+    assert.deepEqual((lastOrBody.provider as Record<string, unknown>).zdr, true);
+    assert.deepEqual(readdirSync(join(cacheDir, "tmp")), [], "spool file deleted after OpenRouter request");
+
+    // 3. >512 KiB Qwen Code-order payload for disallowed model: refused 400 without contacting upstream, spool file cleaned up
+    const badBody = JSON.stringify({
+      messages: [{ role: "user", content: bigVideo }],
+      model: "evil/not-allowed",
+    });
+    const r3 = await post(badBody);
+    assert.equal(r3.status, 400);
+    assert.equal(vertexHits, 1);
+    assert.equal(orHits, 1);
+    assert.deepEqual(readdirSync(join(cacheDir, "tmp")), [], "spool file deleted after refusal");
+  } finally {
+    await egress.drain();
+    fakeUp.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
 });

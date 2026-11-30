@@ -2132,6 +2132,36 @@ test("model route: a Vertex AI model routes to Vertex with OAuth Bearer, strips 
       { type: "image_url", image_url: { url: "data:video/mp4;base64,PROBE" } },
       { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
     ]);
+
+    // Real Qwen Code wire order (`messages` first, `model` at the end) above MODEL_PREOPEN_BYTES (256 KiB):
+    // must spool to disk, route to Vertex (not OpenRouter), and rewrite video_url / input_audio
+    const bigClip = "V".repeat(350 * 1024);
+    const rLarge = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "watch real clip" },
+              { type: "video_url", video_url: { url: `data:video/mp4;base64,${bigClip}` } },
+              { type: "input_audio", input_audio: { data: "AUD", format: "m4a" } },
+            ],
+          },
+        ],
+        tools: [{ type: "function", function: { name: "clip" } }],
+        model: "google/gemini-4-hydrogen",
+        stream: false,
+      }),
+    });
+    assert.equal(rLarge.status, 200, `large late-model Vertex request: ${rLarge.status} ${rLarge.body}`);
+    const lp = (seenBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
+    assert.equal(lp[1]!.type, "image_url");
+    assert.equal((lp[1]!.image_url as { url: string }).url, `data:video/mp4;base64,${bigClip}`);
+    assert.deepEqual(lp[2], { type: "input_audio", input_audio: { data: "AUD", format: "audio/mp4" } });
+    assert.deepEqual(readdirSync(join(tmp, "cache-vertex", "tmp")), [], "spool file cleaned up");
   } finally {
     await e.drain();
     fakeVertex.close();

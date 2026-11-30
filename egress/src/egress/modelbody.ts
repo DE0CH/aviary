@@ -124,8 +124,8 @@ export class ModelBodyRewriter {
     return this.#chat && this.#vertex && this.#messagesBeforeModel;
   }
 
-  /** Resets scanner state with Vertex multimodal rewriting forced on from byte 0, and replays the buffered raw prefix chunks. */
-  replayAsVertex(chunks: readonly Buffer[]): Buffer[] {
+  /** Resets scanner state so a buffered or spooled raw prefix can be replayed with `forceVertex` known from byte 0. */
+  reset(forceVertex: boolean): void {
     this.#st = START;
     this.#stack.length = 0;
     this.#strIsKey = false;
@@ -148,8 +148,8 @@ export class ModelBodyRewriter {
     this.#hasTools = false;
     this.#model = undefined;
     this.#modelSeen = false;
-    this.#forceVertex = true;
-    this.#vertex = true;
+    this.#forceVertex = forceVertex;
+    this.#vertex = forceVertex;
     this.#messagesBeforeModel = false;
     this.#messagesNext = false;
     this.#inMessages = false;
@@ -161,6 +161,11 @@ export class ModelBodyRewriter {
     this.#subMode = SUB_NONE;
     this.#subParts = [];
     this.#subLen = 0;
+  }
+
+  /** Resets scanner state with Vertex multimodal rewriting forced on from byte 0, and replays the buffered raw prefix chunks. */
+  replayAsVertex(chunks: readonly Buffer[]): Buffer[] {
+    this.reset(true);
     const out: Buffer[] = [];
     for (const c of chunks) out.push(...this.push(c));
     return out;
