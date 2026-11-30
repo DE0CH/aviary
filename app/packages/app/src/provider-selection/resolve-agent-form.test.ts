@@ -812,8 +812,8 @@ describe("resolveFormState", () => {
 
 it("keeps the explicit model when a refreshed catalogue no longer lists it", () => {
   const resolved = resolveFormState(
-    undefined,
-    { provider: "codex", providerPreferences: { codex: { model: "gpt-6-astra" } } },
+    { provider: "codex", model: "gpt-6-astra" },
+    null,
     CODEX_MODELS,
     INITIAL_USER_MODIFIED,
     makeState().form,
