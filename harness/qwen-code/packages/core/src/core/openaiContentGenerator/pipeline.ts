@@ -1255,13 +1255,16 @@ export class ContentGenerationPipeline {
         ? convertedMessages.map(ensureReasoningContentOnAssistantMessage)
         : convertedMessages;
 
-    // Apply provider-specific enhancements
+    // Apply provider-specific enhancements.
+    // de0ch: emit `model` first so streaming proxies (aviary egress) can route
+    // and validate the model on the first chunk without spooling `messages`.
     let baseRequest: OpenAI.Chat.ChatCompletionCreateParams = {
+      model: context.model,
       messages,
       ...this.buildGenerateContentConfig({ ...request, model: context.model }),
       ...this.buildResponseFormat(request),
-      model: context.model,
     };
+    baseRequest.model = context.model;
 
     if (isStreaming) {
       (
@@ -1675,7 +1678,12 @@ export class ContentGenerationPipeline {
       }
       delete typed['max_output_tokens'];
     }
-    return providerRequest;
+    // de0ch: guarantee `model` stays the first serialized key even if a
+    // provider hook reconstructed the request object with another key order.
+    return {
+      model: providerRequest.model,
+      ...providerRequest,
+    };
   }
 
   private buildResponseFormat(
