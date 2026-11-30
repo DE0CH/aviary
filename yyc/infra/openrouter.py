@@ -33,7 +33,8 @@ def _models():
         p = os.path.join(HERE, "..", d, "egress", "egress.json")
         if os.path.exists(p):
             e = json.load(open(p))
-            ids |= {m["id"] for m in e["models"]} | {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)}
+            vertex_ids = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
+            ids |= {m["id"] for m in e["models"] if m["id"] not in vertex_ids} | ({e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)} - vertex_ids)
             # the conversation search's embedding model: the sandboxes' and pigeon's /v1/embeddings on this key
             if e.get("embedding"):
                 ids.add(e["embedding"]["id"])

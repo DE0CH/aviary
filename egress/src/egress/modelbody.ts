@@ -20,7 +20,7 @@ export class InvalidBody extends Error {}
 
 /** The top-level members held back and written last (every occurrence is dropped where it stood; the last wins, as
  * JSON.parse resolves duplicates). */
-const HELD = new Set(["model", "provider", "thinking", "reasoning", "output_config"]);
+const HELD = new Set(["model", "provider", "thinking", "reasoning", "reasoning_effort", "output_config"]);
 /** Bytes of held members at most: they are a model id and small option objects. */
 export const HELD_MAX = 1024 * 1024;
 /** Keys longer than this (in bytes, escapes included) are never decoded: none of the keys looked at comes close. */
@@ -382,14 +382,30 @@ export class ModelBodyRewriter {
     const raw = (k: string) => this.#held.get(k);
     const value = (k: string): unknown => (raw(k) ? JSON.parse(raw(k)!.toString("utf8")) : undefined);
     const model = this.#model;
+    const entry = typeof model === "string" ? entryOf(this.#plan, model) : undefined;
+    if (entry?.upstream === "vertex") {
+      // Vertex AI OpenAI-compatible endpoint: rejects OpenRouter's `provider` and `reasoning` objects, and uses
+      // `reasoning_effort` directly (`low`, `medium`, `high`, `max`; `xhigh` from Qwen Code maps to `max`).
+      const wantRaw = askedChat(value("reasoning"), value("reasoning_effort"));
+      const want = wantRaw === "xhigh" && entry.levels?.includes("max") ? "max" : wantRaw;
+      const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, want) : undefined;
+      const parts: Buffer[] = [];
+      const mr = raw("model");
+      if (mr) parts.push(Buffer.from(`${this.#any ? "," : ""}"model":`), mr);
+      if (effort && effort !== "none") {
+        parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"reasoning_effort":${JSON.stringify(effort)}`));
+      }
+      parts.push(Buffer.from("}"));
+      return Buffer.concat(parts);
+    }
     const p = value("provider");
-    const pinned = typeof model === "string" ? entryOf(this.#plan, model)?.providers : undefined;
+    const pinned = entry?.providers;
     const provider = {
       ...(p && typeof p === "object" && !Array.isArray(p) ? p : {}),
       ...(pinned ? { order: pinned, only: pinned, allow_fallbacks: false } : {}),
       ...FORCED_PROVIDER,
     };
-    const keep = new Set(["model", "thinking", "reasoning", "output_config"]);
+    const keep = new Set(["model", "thinking", "reasoning", "reasoning_effort", "output_config"]);
     const add: Record<string, unknown> = { provider };
     const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, this.#chat ? asked(value("reasoning")) : askedOfMessages(value("thinking"), value("output_config"))) : undefined;
     if (effort && this.#chat) {
@@ -438,6 +454,11 @@ const isDisabled = (thinking: unknown): boolean => !!thinking && typeof thinking
 function asked(o: unknown): string | undefined {
   const effort = o && typeof o === "object" ? (o as { effort?: unknown }).effort : undefined;
   return typeof effort === "string" && ORDER.includes(effort) ? effort : undefined;
+}
+
+/** A chat completions caller's requested effort: either OpenRouter's `reasoning.effort` or OpenAI's `reasoning_effort`. */
+function askedChat(reasoning: unknown, reasoningEffort: unknown): string | undefined {
+  return asked(reasoning) ?? (typeof reasoningEffort === "string" && ORDER.includes(reasoningEffort) ? reasoningEffort : undefined);
 }
 
 /** The level a Messages request asks for: none when it has no `thinking` or a disabled one (Claude Code with thinking

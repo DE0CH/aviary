@@ -76,6 +76,8 @@ spec:
             - {name: CODE_GITHUB_BASIC, valueFrom: {secretKeyRef: {name: egress, key: CODE_GITHUB_BASIC}}}
             # exit.via: the sandboxes' YouTube and Hong Kong broadcaster traffic through YYC AI's ISP IP (CHAT.md "The exit")
             - {name: EXIT_VIA_YYC_AI_ISP, valueFrom: {secretKeyRef: {name: egress, key: EXIT_VIA_YYC_AI_ISP}}}
+            # vertex: Google Cloud service account key for Vertex AI Gemini models (project yyc-ai-vertex)
+            - {name: VERTEX_SERVICE_ACCOUNT_JSON, valueFrom: {secretKeyRef: {name: egress, key: VERTEX_SERVICE_ACCOUNT_JSON}}}
           readinessProbe:
             httpGet: {path: /readyz, port: ops}
             periodSeconds: 3
