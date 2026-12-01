@@ -1261,7 +1261,8 @@ async fn evict_spot_interrupted(core: &Arc<Core>) -> Result<(), FabricError> {
         let rows: Vec<(Uuid, String)> = t
             .query(
                 "select s.id, s.status from sandboxes s join hosts h on h.name = s.host
-                 where h.kind = 'aws' and h.status = 'retiring' and h.retire_by = 'spot'
+                 where h.kind = 'aws' and h.status = 'retiring'
+                   and coalesce((h.info->>'spotInterrupted')::boolean, false)
                    and s.status in ('ready', 'frozen') and s.task is null
                    and s.migrating_to is null and s.release_pending is null",
                 &[],

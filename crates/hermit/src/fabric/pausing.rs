@@ -154,7 +154,7 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
         .await
         .ok()
         .flatten()
-        .is_some_and(|h| h.status == HostStatus::Retiring && h.retire_by.as_deref() == Some("spot"));
+        .is_some_and(|h| h.status == HostStatus::Retiring && h.info.as_ref().is_some_and(|i| i.spot_interrupted));
     let client = client_of(core, &parts.clients, &host).await?;
     match client.pause(&row.name).await {
         Ok(_) => {}
