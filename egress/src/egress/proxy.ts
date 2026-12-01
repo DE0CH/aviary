@@ -432,6 +432,7 @@ export class Egress {
     out["aviary-sandbox-id"] = c.claims.sandboxId;
     out["aviary-sandbox-conversation"] = c.claims.conversationId;
     out["aviary-sandbox-person"] = c.claims.person.trim().toLowerCase();
+    if (c.claims.projectId) out["aviary-sandbox-project"] = c.claims.projectId;
     out["aviary-request"] = c.request;
     if (bearer) out.authorization = bearer;
     return out;
