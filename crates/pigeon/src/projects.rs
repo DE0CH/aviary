@@ -154,7 +154,7 @@ pub async fn item(app: &App, method: &Method, body: Body, id: &Identity, raw_id:
     }
 }
 
-/// `POST /api/jarvis/projects/{id}/delete`: soft-deletes a project into Recently deleted.
+/// `POST` on `/{id}/delete`: soft-deletes a project into Recently deleted.
 pub async fn delete(app: &App, id: &Identity, raw_id: &str) -> Response {
     let Ok(pid) = Uuid::parse_str(raw_id) else {
         return bad_id();
@@ -169,7 +169,7 @@ pub async fn delete(app: &App, id: &Identity, raw_id: &str) -> Response {
     }
 }
 
-/// `POST /api/jarvis/projects/{id}/restore`: restores a soft-deleted project from Recently deleted.
+/// `POST` on `/{id}/restore`: restores a soft-deleted project from Recently deleted.
 pub async fn restore(app: &App, id: &Identity, raw_id: &str) -> Response {
     let Ok(pid) = Uuid::parse_str(raw_id) else {
         return bad_id();
