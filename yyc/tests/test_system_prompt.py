@@ -119,6 +119,13 @@ class ProjectMemorySkill(unittest.TestCase):
         self.assertIn("/project", rules)
         self.assertIn("project-memory", rules)
 
+    def test_projects_feature_enabled_in_hermit_config(self):
+        import json
+
+        with open(os.path.join(HERMIT, "hermit.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertTrue(cfg.get("features", {}).get("projects"))
+
 
 if __name__ == "__main__":
     unittest.main()

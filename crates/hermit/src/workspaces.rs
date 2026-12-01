@@ -2256,6 +2256,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn project_clone_and_resumable_upload() {
         struct CopyCli;
         impl JfsCli for CopyCli {
