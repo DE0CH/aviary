@@ -131,13 +131,13 @@ fn check_route(id: &str, f: &serde_json::Value) {
         "create_project" => {
             check::<NoQuery, Json<magpie_api::projects::CreateProjectRequest>, Json<magpie_api::projects::Project>>(
                 id, f,
-            )
+            );
         }
         "get_project" => check::<NoQuery, NoBody, Json<magpie_api::projects::Project>>(id, f),
         "rename_project" => {
             check::<NoQuery, Json<magpie_api::projects::PatchProjectRequest>, Json<magpie_api::projects::Project>>(
                 id, f,
-            )
+            );
         }
         "delete_project" => check::<NoQuery, NoBody, NoContent>(id, f),
         "project_files" => check::<
@@ -167,12 +167,12 @@ fn check_route(id: &str, f: &serde_json::Value) {
         "project_share_file_get" => check::<Json<magpie_api::projects::ProjectRawFileQuery>, NoBody, RawBytes>(id, f),
         "copy_project_share" => check::<NoQuery, Json<Empty>, Json<magpie_api::projects::Project>>(id, f),
         "sandbox_project_conversations" => {
-            check::<NoQuery, NoBody, Json<magpie_api::projects::SandboxProjectConversations>>(id, f)
+            check::<NoQuery, NoBody, Json<magpie_api::projects::SandboxProjectConversations>>(id, f);
         }
         "sandbox_project_search" => {
             check::<NoQuery, Json<magpie_api::projects::SandboxProjectSearchRequest>, Json<ConversationSearchResponse>>(
                 id, f,
-            )
+            );
         }
         "sandbox_project_messages" => check::<
             Json<magpie_api::projects::SandboxProjectMessagesQuery>,

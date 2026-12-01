@@ -111,6 +111,7 @@ class ProjectMemorySkill(unittest.TestCase):
     def test_project_context_and_recall_endpoints(self):
         self.assertIn("/project/AGENTS.md", self.text)
         self.assertIn("/project/MEMORY.md", self.text)
+        self.assertIn("http://magpie/v1/sandbox/project/conversations", self.text)
         self.assertIn("http://magpie/v1/sandbox/project/search", self.text)
 
     def test_sandbox_rules_name_project_folder(self):
