@@ -178,6 +178,9 @@ pub struct Host {
     pub started_at: String,
     /// Whether the shared filesystem is mounted; null on a host that has none (the gateway).
     pub jfs_mounted: Option<bool>,
+    /// Whether AWS EC2 `IMDSv2` has issued a Spot interruption notice for this host (2-minute warning).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spot_interrupted: bool,
     /// The sandboxes here.
     pub sandboxes: Vec<Listed>,
     /// sandboxd's own facts.

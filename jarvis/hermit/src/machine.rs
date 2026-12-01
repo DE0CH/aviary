@@ -730,7 +730,11 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
         .unwrap_or_default()
         .to_owned();
     let listed = settings.model(&model);
-    let is_small = listed.is_none() && model == settings.small_model;
+    let is_small = model == settings.small_model
+        && !o.contains_key("tools")
+        && !o.contains_key("thinking")
+        && !o.contains_key("reasoning")
+        && !o.contains_key("output_config");
     if let Some(hosts) = listed
         .and_then(|m| m.openrouter.as_ref())
         .map(|r| &r.providers)
@@ -740,7 +744,7 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
     }
     // Small-model side calls (such as conversation titles) on a reasoning model (e.g. DeepSeek V4.1 Flash)
     // would otherwise burn all max_tokens in thinking and emit no text.
-    if is_small && !o.contains_key("thinking") && !o.contains_key("reasoning") {
+    if is_small && listed.is_none_or(|m| m.thinking.iter().any(|l| l == "none")) {
         o.insert("thinking".to_owned(), json!({"type": "disabled"}));
     }
     let disabled = o
@@ -1098,8 +1102,9 @@ mod tests {
         assert_eq!(odd.get("reasoning"), None);
         assert_eq!(for_openrouter(b"not json", &settings()), None);
         assert_eq!(for_openrouter(b"[1]", &settings()), None);
-        // The deployment's smallModel on OpenRouter (e.g. DeepSeek V4.1 Flash for titles) disables thinking so
-        // reasoning does not consume max_tokens before emitting text.
+        // The deployment's smallModel on OpenRouter (e.g. DeepSeek V4.1 Flash for titles) disables thinking on
+        // tool-less side calls even when the same model is also offered in `models`, while main turns keep their
+        // effort and provider pin.
         let deploy =
             crate::settings::Settings::parse(include_str!("../../deploy/settings.json")).unwrap();
         let title_req = json!({
@@ -1112,6 +1117,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(title_out["thinking"], json!({"type": "disabled"}));
+        assert_eq!(title_out["provider"], json!({"order": ["deepseek"]}));
+
+        let ds_turn = json!({
+            "model": "deepseek/deepseek-v4.1-flash-1017",
+            "max_tokens": 1024,
+            "tools": [{"name": "Bash"}],
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let ds_out: serde_json::Value = serde_json::from_slice(
+            &for_openrouter(&serde_json::to_vec(&ds_turn).unwrap(), &deploy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ds_out.get("thinking"), None);
+        assert_eq!(ds_out["reasoning"], json!({"effort": "high"}));
+        assert_eq!(ds_out["provider"], json!({"order": ["deepseek"]}));
+
+        let ds_off = json!({
+            "model": "deepseek/deepseek-v4.1-flash-1017",
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let ds_off_out: serde_json::Value = serde_json::from_slice(
+            &for_openrouter(&serde_json::to_vec(&ds_off).unwrap(), &deploy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ds_off_out["thinking"], json!({"type": "disabled"}));
+
+        let glm_turn = json!({
+            "model": "z-ai/glm-5.3",
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let glm_out: serde_json::Value = serde_json::from_slice(
+            &for_openrouter(&serde_json::to_vec(&glm_turn).unwrap(), &deploy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(glm_out["provider"], json!({"order": ["z-ai/fp8"]}));
+        assert_eq!(glm_out["reasoning"], json!({"effort": "high"}));
     }
 
     /// What a stand-in upstream saw: (authorization, anthropic-beta, body).

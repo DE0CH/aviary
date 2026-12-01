@@ -313,6 +313,10 @@ pub struct AwsJson {
     /// the bucket grew by an image of about 4 GB with every pin.
     #[serde(default)]
     pub prune_images: bool,
+    /// Launch AWS hosts as EC2 Spot instances, falling back automatically to On-Demand when Spot capacity is
+    /// unavailable. Absent or false: On-Demand only (YYC AI).
+    #[serde(default)]
+    pub spot: bool,
 }
 
 impl AwsJson {

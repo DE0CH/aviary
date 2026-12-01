@@ -372,8 +372,10 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
     }
 
     // 10. a host that holds only frozen sandboxes is empty in the repacking (they take no capacity): they are
-    // evicted, and the next pass finds the host empty and releases it
+    // evicted, and the next pass finds the host empty and releases it. A Spot-interrupted host evacuates every
+    // sandbox (frozen and running) straight to S3 so nothing is lost at the 2-minute termination.
     if g.freezes() {
+        evict_spot_interrupted(core).await?;
         evict_lone_frozen(core).await?;
     }
     // release one empty host
@@ -472,6 +474,19 @@ async fn heartbeat(
             Some(&h.name),
             None,
             serde_json::json!({"missing": missing}),
+        )
+        .await;
+        status = HostStatus::Retiring;
+        retire_by = Some("system".into());
+    }
+    if h.kind == HostKind::Aws && a.spot_interrupted && status != HostStatus::Retiring {
+        tracing::error!(host = %h.name, "EC2 Spot interruption notice: retiring host");
+        hosts::event(
+            &core.pool,
+            "spot-interrupted",
+            Some(&h.name),
+            None,
+            serde_json::json!({}),
         )
         .await;
         status = HostStatus::Retiring;
@@ -1120,13 +1135,26 @@ async fn run_instance(
     let ud = user_data(&core.cfg, &p.name, p.wg_ip, &p.keys.private_key, gw_key, secrets).to_string();
     let mut tags: Vec<(String, String)> = f.aws.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     tags.push(("Name".into(), format!("hermit-host-{}", p.name)));
+    let mut market = if f.aws.spot { "spot" } else { "on-demand" };
+    let mut spot_fallback: Option<String> = None;
     let r = if ud.len() > USER_DATA_MAX {
         Err(ec2::Ec2Error {
             code: "UserDataTooLarge".into(),
             message: format!("{} bytes of user data", ud.len()),
         })
+    } else if f.aws.spot {
+        match ec2.run_instance(&f.aws.launch_template, &ud, &tags, true).await {
+            Ok(inst) => Ok(inst),
+            Err(e) if ec2::is_spot_fallback_error(&e.code) => {
+                tracing::warn!(host = %p.name, code = %e.code, error = %e.message, "AWS Spot launch failed; falling back to on-demand");
+                market = "on-demand";
+                spot_fallback = Some(e.code);
+                ec2.run_instance(&f.aws.launch_template, &ud, &tags, false).await
+            }
+            Err(e) => Err(e),
+        }
     } else {
-        ec2.run_instance(&f.aws.launch_template, &ud, &tags).await
+        ec2.run_instance(&f.aws.launch_template, &ud, &tags, false).await
     };
     let c = core.pool.get().await?;
     match r {
@@ -1136,15 +1164,13 @@ async fn run_instance(
                 &[&p.name, &inst.id, &inst.private_ip],
             )
             .await?;
-            tracing::info!(host = %p.name, instance = %inst.id, reason, "AWS host launched");
-            hosts::event(
-                &core.pool,
-                "launch",
-                Some(&p.name),
-                None,
-                serde_json::json!({"instance": inst.id, "reason": reason, "transient": transient}),
-            )
-            .await;
+            tracing::info!(host = %p.name, instance = %inst.id, market, reason, "AWS host launched");
+            let mut ev =
+                serde_json::json!({"instance": inst.id, "reason": reason, "transient": transient, "market": market});
+            if let Some(code) = &spot_fallback {
+                ev["spotFallback"] = serde_json::json!(code);
+            }
+            hosts::event(&core.pool, "launch", Some(&p.name), None, ev).await;
         }
         Err(e) => {
             let why = crate::db::clip(&format!("launch failed: {e}"), 500);
@@ -1217,6 +1243,53 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
     tracing::info!(host = %h.name, reason = %reason, "AWS host released");
     terminate_instance(g, core, &h, &reason).await;
     Ok(Some(h.name))
+}
+
+/// Step 10 (Spot interruption): every sandbox (frozen or ready) on a host retiring due to a Spot interruption notice
+/// is immediately claimed for `Kind::Freeze` so its memory and scratch are evacuated to S3 before the 2-minute
+/// termination. Running sandboxes get `frozen_until = now()` so `wake_due` thaws them onto a replacement host once
+/// eviction clears their host.
+async fn evict_spot_interrupted(core: &Arc<Core>) -> Result<(), FabricError> {
+    let c = core.clone();
+    let c = &c;
+    let claimed = aviary_pg::tx!(&core.pool, |t| -> Result<Vec<(Uuid, bool)>, aviary_pg::Error> {
+        t.execute(
+            "select pg_advisory_xact_lock($1::int4, $2::int4)",
+            &[&LOCK_CLASS, &LOCK_PLACE],
+        )
+        .await?;
+        let rows: Vec<(Uuid, String)> = t
+            .query(
+                "select s.id, s.status from sandboxes s join hosts h on h.name = s.host
+                 where h.kind = 'aws' and h.status = 'retiring'
+                   and coalesce((h.info->>'spotInterrupted')::boolean, false)
+                   and s.status in ('ready', 'frozen') and s.task is null
+                   and s.migrating_to is null and s.release_pending is null",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        let mut out = Vec::new();
+        for (id, st) in rows {
+            if tasks::take_in(t, c, id, Kind::Freeze).await? {
+                let was_ready = st == "ready";
+                if was_ready {
+                    t.execute("update sandboxes set frozen_until = now() where id = $1", &[&id])
+                        .await?;
+                }
+                out.push((id, was_ready));
+            }
+        }
+        Ok(out)
+    })
+    .await?;
+    for (id, was_ready) in claimed {
+        tracing::warn!(sandbox = %id, was_ready, "evacuating sandbox from Spot-interrupted host to S3");
+        tasks::run(core, Claim::adopt(core, id, Kind::Freeze));
+    }
+    Ok(())
 }
 
 /// Step 10 on a fabric that freezes: every frozen sandbox paused on an AWS host (past `minHostLifetimeSeconds`)
