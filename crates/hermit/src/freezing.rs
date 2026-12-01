@@ -68,7 +68,8 @@ pub async fn wake_due(core: &Arc<Core>) -> Result<Vec<Uuid>, aviary_pg::Error> {
         .get()
         .await?
         .query(
-            "select id from sandboxes where status = 'frozen' and frozen_until < now() and task is null",
+            "select id from sandboxes where status = 'frozen' and frozen_until < now() and task is null
+               and (host is null or not exists (select 1 from hosts h where h.name = sandboxes.host and h.status = 'retiring'))",
             &[],
         )
         .await?

@@ -44,6 +44,7 @@ pub struct Facts {
     pub boot_id: Str<64>,
     pub started_at: Str<24>,
     pub budget: crate::budget::Budget,
+    pub imds_addr: std::net::SocketAddr,
 }
 
 pub struct App {
@@ -52,6 +53,7 @@ pub struct App {
     pub sbx: Sandboxes,
     pub facts: Facts,
     pub tls: Arc<ServerConfig>,
+    pub spot_interrupted: core::sync::atomic::AtomicBool,
 }
 
 /// One API worker's buffers (from the region).
@@ -581,6 +583,9 @@ fn host(app: &App, w: &mut W, sc: &mut Scratch) -> Res<()> {
         w.bool(storage::jfs_mount_listed());
     } else {
         w.null();
+    }
+    if app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed) {
+        w.key("spotInterrupted").bool(true);
     }
     w.key("sandboxes");
     app.sbx.write_list(w);

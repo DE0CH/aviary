@@ -29,15 +29,31 @@ pub struct Ec2Error {
     pub message: String,
 }
 
+/// Whether an EC2 error code from a Spot `RunInstances` call warrants an immediate fallback to On-Demand.
+#[must_use]
+pub fn is_spot_fallback_error(code: &str) -> bool {
+    matches!(
+        code,
+        "InsufficientInstanceCapacity"
+            | "InsufficientCapacity"
+            | "MaxSpotInstanceCountExceeded"
+            | "SpotMaxPriceTooLow"
+            | "Unsupported"
+            | "InstanceLimitExceeded"
+    ) || code.contains("Spot")
+}
+
 /// The three calls hermit makes.
 pub trait Ec2: Send + Sync + 'static {
     /// `RunInstances` with launch template `template` (`$Default`), `MinCount = MaxCount = 1`, the user data (plain
-    /// text; encoded here) and `tags` on the instance and its volume.
+    /// text; encoded here) and `tags` on the instance and its volume. When `spot` is true, requests a one-time EC2
+    /// Spot instance (`InstanceInterruptionBehavior = terminate`).
     fn run_instance<'a>(
         &'a self,
         template: &'a str,
         user_data: &'a str,
         tags: &'a [(String, String)],
+        spot: bool,
     ) -> Fut<'a, Result<Instance, Ec2Error>>;
     /// `TerminateInstances`.
     fn terminate<'a>(&'a self, ids: &'a [String]) -> Fut<'a, Result<(), Ec2Error>>;
@@ -235,8 +251,12 @@ impl Ec2 for Aws {
         template: &'a str,
         user_data: &'a str,
         tags: &'a [(String, String)],
+        spot: bool,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
-        use aws_sdk_ec2::types::{LaunchTemplateSpecification, ResourceType, Tag, TagSpecification};
+        use aws_sdk_ec2::types::{
+            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, LaunchTemplateSpecification, MarketType,
+            ResourceType, SpotInstanceType, SpotMarketOptions, Tag, TagSpecification,
+        };
         Box::pin(async move {
             let tagged = |rt: ResourceType| {
                 tags.iter()
@@ -245,7 +265,7 @@ impl Ec2 for Aws {
                     })
                     .build()
             };
-            let out = self
+            let mut req = self
                 .client
                 .run_instances()
                 .launch_template(
@@ -258,10 +278,21 @@ impl Ec2 for Aws {
                 .max_count(1)
                 .user_data(STANDARD.encode(user_data))
                 .tag_specifications(tagged(ResourceType::Instance))
-                .tag_specifications(tagged(ResourceType::Volume))
-                .send()
-                .await
-                .map_err(|e| sdk_error(&e))?;
+                .tag_specifications(tagged(ResourceType::Volume));
+            if spot {
+                req = req.instance_market_options(
+                    InstanceMarketOptionsRequest::builder()
+                        .market_type(MarketType::Spot)
+                        .spot_options(
+                            SpotMarketOptions::builder()
+                                .spot_instance_type(SpotInstanceType::OneTime)
+                                .instance_interruption_behavior(InstanceInterruptionBehavior::Terminate)
+                                .build(),
+                        )
+                        .build(),
+                );
+            }
+            let out = req.send().await.map_err(|e| sdk_error(&e))?;
             out.instances()
                 .first()
                 .map(instance)
@@ -538,5 +569,28 @@ mod tests {
         assert_eq!(hex, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
         assert!(host_name().unwrap().starts_with("aws-"));
         assert_eq!(host_name().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn spot_fallback_classifies_capacity_and_spot_errors_only() {
+        for code in [
+            "InsufficientInstanceCapacity",
+            "InsufficientCapacity",
+            "MaxSpotInstanceCountExceeded",
+            "SpotMaxPriceTooLow",
+            "Unsupported",
+            "InstanceLimitExceeded",
+            "SpotFleetRequestConfigError",
+        ] {
+            assert!(is_spot_fallback_error(code), "{code} should fall back to on-demand");
+        }
+        for code in [
+            "AuthFailure",
+            "UnauthorizedOperation",
+            "InvalidLaunchTemplateName.NotFoundException",
+            "",
+        ] {
+            assert!(!is_spot_fallback_error(code), "{code} should not fall back");
+        }
     }
 }

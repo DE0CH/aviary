@@ -752,5 +752,24 @@ mod tests {
             route.harness_of(none.as_deref().unwrap_or(&route.default)),
             magpie_api::Harness::Antigravity
         );
+        // OpenRouter models in deploy settings resolve to Claude Code.
+        for (session_m, expected_id) in [
+            (
+                "aviary/deepseek/deepseek-v4.1-flash-1017",
+                "deepseek/deepseek-v4.1-flash-1017",
+            ),
+            ("aviary/z-ai/glm-5.3", "z-ai/glm-5.3"),
+        ] {
+            let env: std::collections::BTreeMap<String, String> =
+                [("SESSION_MODEL".to_owned(), session_m.to_owned())]
+                    .into_iter()
+                    .collect();
+            let got = session_model(&deploy, &env, None);
+            assert_eq!(got.as_deref(), Some(expected_id));
+            assert_eq!(
+                route.harness_of(got.as_deref().unwrap()),
+                magpie_api::Harness::Claude
+            );
+        }
     }
 }

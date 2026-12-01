@@ -15,6 +15,22 @@
       "reasoning": "high",
       "thinking": ["low", "medium", "high", "xhigh"],
       "contextTokens": 1000000
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "label": "DeepSeek V4.1 Flash",
+      "reasoning": "high",
+      "thinking": ["none", "low", "high", "max"],
+      "contextTokens": 1000000,
+      "openrouter": { "providers": ["deepseek"] }
+    },
+    {
+      "id": "z-ai/glm-5.3",
+      "label": "GLM 5.3",
+      "reasoning": "high",
+      "thinking": ["low", "high", "max"],
+      "contextTokens": 1000000,
+      "openrouter": { "providers": ["z-ai/fp8"] }
     }
   ]
 }
