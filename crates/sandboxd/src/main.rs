@@ -68,6 +68,7 @@ mod seal;
 mod server;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
 mod sock;
+mod spot;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
 mod stack;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
@@ -145,6 +146,7 @@ fn setup_cgroups(b: &Budget, cfg: &HostConfig) -> std::io::Result<i32> {
 }
 
 fn facts(budget: Budget, gateway: bool) -> Facts {
+    let imds_addr = env::imds_addr().and_then(|s| s.parse().ok()).unwrap_or(spot::DEFAULT_IMDS_ADDR);
     let mut out = vec![0u8; 64 << 10];
     if gateway {
         // a gateway runs no sandboxes and has no runsc
@@ -155,6 +157,7 @@ fn facts(budget: Budget, gateway: bool) -> Facts {
             boot_id: read_small::<64>("/proc/sys/kernel/random/boot_id").unwrap_or_default(),
             started_at: iso(now_ms()),
             budget,
+            imds_addr,
         };
     }
     let mut a = [""; 40];
@@ -178,6 +181,7 @@ fn facts(budget: Budget, gateway: bool) -> Facts {
         boot_id: read_small::<64>("/proc/sys/kernel/random/boot_id").unwrap_or_default(),
         started_at: iso(now_ms()),
         budget,
+        imds_addr,
     }
 }
 
@@ -238,6 +242,7 @@ fn start() {
         sbx: Sandboxes::new(cfg, slots, migs),
         facts: facts(budget, cfg.gateway),
         tls,
+        spot_interrupted: core::sync::atomic::AtomicBool::new(false),
     }));
     if let Err(e) = app.net.init(cfg) {
         fatal("host network", e.msg.as_str());
@@ -326,6 +331,13 @@ fn start() {
         }
         if cfg.gateway {
             continue;
+        }
+        if !cfg.hub
+            && !app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed)
+            && spot::check_imds(app.facts.imds_addr)
+        {
+            app.spot_interrupted.store(true, core::sync::atomic::Ordering::Release);
+            Log::error("EC2 Spot interruption notice received; host draining").emit();
         }
         if let Ok(o) = proc::run(&["ip", "-o", "-4", "route", "show"], &mut *sc.small, 10_000)
             && o.code == 0

@@ -538,8 +538,8 @@ impl ControlUrl for Fleet {
     }
 }
 
-/// One `RunInstances`: the instance id, the user data, the tags.
-type Launched = (String, serde_json::Value, Vec<(String, String)>);
+/// One `RunInstances`: the instance id, the user data, the tags, and whether Spot was requested.
+type Launched = (String, serde_json::Value, Vec<(String, String)>, bool);
 
 /// EC2 in memory: a launched instance becomes a fake host named and addressed by its user data.
 struct FakeEc2 {
@@ -550,6 +550,8 @@ struct FakeEc2 {
     extra: Mutex<Vec<Instance>>,
     /// The next `RunInstances` fails with this code.
     fail: Mutex<Option<String>>,
+    /// The next Spot `RunInstances` fails with this code (On-Demand succeeds).
+    fail_spot: Mutex<Option<String>>,
     /// Hosts come up with their `JuiceFS` mount missing.
     unmounted: AtomicBool,
     n: AtomicU32,
@@ -571,6 +573,7 @@ impl FakeEc2 {
             terminated: Mutex::default(),
             extra: Mutex::default(),
             fail: Mutex::default(),
+            fail_spot: Mutex::default(),
             unmounted: AtomicBool::new(false),
             n: AtomicU32::new(0),
             objects: Mutex::default(),
@@ -599,8 +602,15 @@ impl Ec2 for FakeEc2 {
         _template: &'a str,
         user_data: &'a str,
         tags: &'a [(String, String)],
+        spot: bool,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
         Box::pin(async move {
+            if spot && let Some(code) = self.fail_spot.lock().unwrap().take() {
+                return Err(Ec2Error {
+                    code,
+                    message: "We currently do not have sufficient capacity for Spot in the Availability Zone".into(),
+                });
+            }
             if let Some(code) = self.fail.lock().unwrap().take() {
                 return Err(Ec2Error {
                     code,
@@ -616,7 +626,10 @@ impl Ec2 for FakeEc2 {
             if self.unmounted.load(Ordering::SeqCst) {
                 sim.set(|h| h.jfs_mounted = Some(false));
             }
-            self.launched.lock().unwrap().push((id.clone(), ud, tags.to_vec()));
+            self.launched
+                .lock()
+                .unwrap()
+                .push((id.clone(), ud, tags.to_vec(), spot));
             Ok(Instance {
                 id,
                 state: "pending".into(),
@@ -2819,4 +2832,95 @@ async fn images_no_one_uses_go_from_the_bucket() {
             assert!(deleted.is_empty(), "nothing goes without pruneImages: {deleted:?}");
         }
     }
+}
+
+/// `fabric.aws.spot`: launches Spot instances when available and falls back immediately to On-Demand on Spot
+/// capacity errors without failing the launch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spot_launches_and_falls_back_to_on_demand() {
+    let rig = Rig::new(
+        "fabric_spot",
+        |v| {
+            v["fabric"]["aws"]["spot"] = json!(true);
+        },
+        manual(),
+    )
+    .await;
+    let (r, g) = rig.replica("hermit-a").await;
+    pass(&g, &r).await;
+
+    // 1. Spot succeeds
+    let _s1 = starting(&rig).await;
+    pass(&g, &r).await;
+    {
+        let launched = rig.ec2.launched.lock().unwrap();
+        assert_eq!(launched.len(), 1);
+        assert!(launched[0].3, "first launch should request Spot");
+    }
+
+    // 2. Spot returns InsufficientInstanceCapacity -> immediate fallback to On-Demand
+    *rig.ec2.fail_spot.lock().unwrap() = Some("InsufficientInstanceCapacity".into());
+    for _ in 0..8 {
+        let _ = starting(&rig).await;
+    }
+    pass(&g, &r).await;
+    {
+        let launched = rig.ec2.launched.lock().unwrap();
+        assert!(launched.len() >= 2, "fallback launch should succeed");
+        assert!(!launched[1].3, "second launch should have fallen back to On-Demand");
+    }
+}
+
+/// When sandboxd reports a Spot interruption notice (`spotInterrupted: true`), hermit retires the host (`retire_by =
+/// 'spot'`), immediately evacuates both running and paused-frozen sandboxes on that host to S3, and thaws the running
+/// ones onto a healthy replacement host via `wake_due`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spot_interruption_retires_host_and_evacuates_sandboxes_to_s3() {
+    let rig = Rig::new(
+        "fabric_spot_drain",
+        |v| {
+            v["fabric"]["aws"]["spot"] = json!(true);
+            v["fabric"]["freeze"] = json!({"bucket": "frozen-images"});
+            v["fabric"]["migration"]["minAgeSeconds"] = json!(315_360_000);
+        },
+        manual(),
+    )
+    .await;
+    let (r, g) = rig.replica("hermit-a").await;
+    let a = one_host(&rig, &g, &r).await;
+    let (running_id, _) = rig.ready_on(&a, "198.18.0.30").await;
+    let (frozen_id, _) = rig.ready_on(&a, "198.18.0.31").await;
+
+    // Freeze one sandbox in place (still on host a) while the other stays running.
+    ::hermit::freezing::freeze(r.core(), row(&rig, frozen_id).await.conversation_id, &until_in(3600))
+        .await
+        .unwrap();
+    assert!(eventually(|| frozen_here(&rig, frozen_id)).await);
+
+    // EC2 Spot 2-minute interruption notice arrives on host a.
+    rig.fleet.sim(&a).set(|h| h.spot_interrupted = true);
+    let rep = pass(&g, &r).await;
+    assert!(
+        rep.retired.contains(&a),
+        "host should retire on spot interruption: {rep:?}"
+    );
+    let host_row = ::hermit::fabric::hosts::get(&rig.h.pool(), &a).await.unwrap().unwrap();
+    assert_eq!(host_row.status, HostStatus::Retiring);
+    assert_eq!(host_row.retire_by.as_deref(), Some("spot"));
+
+    // Both sandboxes are evacuated to S3 (host cleared).
+    assert!(
+        eventually(|| evicted(&rig, frozen_id)).await,
+        "paused-frozen sandbox should be evicted to S3"
+    );
+    assert!(
+        eventually(|| evicted(&rig, running_id)).await,
+        "running sandbox should be paused and evicted to S3"
+    );
+    // The previously running sandbox has frozen_until due immediately so wake_due thaws it, while the paused-frozen
+    // one keeps its future until.
+    let rr = row(&rig, running_id).await;
+    let fr = row(&rig, frozen_id).await;
+    assert!(rr.frozen_until.is_some_and(|u| u <= time::OffsetDateTime::now_utc()));
+    assert!(fr.frozen_until.is_some_and(|u| u > time::OffsetDateTime::now_utc()));
 }

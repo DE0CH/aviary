@@ -150,6 +150,11 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
     let Some(host) = row.host.clone() else {
         return Ok(Done::Kept("no host".into()));
     };
+    let evict_now = hosts::get(&core.pool, &host)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|h| h.status == HostStatus::Retiring && h.retire_by.as_deref() == Some("spot"));
     let client = client_of(core, &parts.clients, &host).await?;
     match client.pause(&row.name).await {
         Ok(_) => {}
@@ -162,22 +167,28 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
         key: String::new(),
         frozen_at: Some(now_rfc3339()),
     };
-    let ours = record(
-        core,
-        claim,
+    let sql = if evict_now {
+        "update sandboxes set status = 'frozen', phase = null, frozen = $3
+         where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
+    } else {
         "update sandboxes set status = 'frozen', phase = null, frozen = $3,
            task = null, task_owner = null, task_until = null
-         where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'",
-        &frozen,
-    )
-    .await?;
+         where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
+    };
+    let ours = record(core, claim, sql, &frozen).await?;
     if !ours {
         // another task took the row meanwhile: what it does next finds the sandbox paused, so resume it
         let _ = client.resume(&row.name).await;
         return Ok(Done::Moved);
     }
-    tracing::info!(sandbox = %row.id, host = %host, "sandbox frozen (paused where it runs)");
+    tracing::info!(sandbox = %row.id, host = %host, evict_now, "sandbox frozen (paused where it runs)");
     show(core, row.id).await;
+    if evict_now {
+        let mut paused = row.clone();
+        paused.status = SandboxState::Frozen;
+        paused.frozen = Some(frozen);
+        return evict(core, claim, parts, &paused, &host).await;
+    }
     Ok(Done::Moved)
 }
 
