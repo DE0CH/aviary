@@ -167,7 +167,7 @@ async fn every_route_needs_its_caller() {
 }
 
 /// Every `Aviary-*` header there is, with a value that passes as each.
-const EVERY_AVIARY: [(&str, &str); 12] = [
+const EVERY_AVIARY: [(&str, &str); 13] = [
     ("aviary-request", "req-1"),
     ("aviary-protocol", "magpie-person/1"),
     ("aviary-person", "mallory@example.com"),
@@ -176,6 +176,7 @@ const EVERY_AVIARY: [(&str, &str); 12] = [
     ("aviary-admin", "mallory@example.com"),
     ("aviary-sandbox-id", "sbx-1"),
     ("aviary-sandbox-conversation", "00000000-0000-0000-0000-000000000001"),
+    ("aviary-sandbox-project", "00000000-0000-0000-0000-000000000002"),
     ("aviary-sandbox-person", "mallory@example.com"),
     ("aviary-lease", "lease-1"),
     ("aviary-upload-name", "a.txt"),
