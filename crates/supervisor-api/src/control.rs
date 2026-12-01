@@ -8,6 +8,11 @@ use uuid::Uuid;
 
 use crate::{ActivityState, PendingRelease, ReleaseCallCode, ReleaseReason, Timestamp};
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if passes &T
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// `GET /v1/health`. `ok: true, ready: false` = alive and starting (never unhealthy); hermit marks a sandbox
 /// `ready` only on `ready: true`, and decides "unhealthy" only from two failed checks 5 s apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +28,9 @@ pub struct Health {
     /// The same value the activity reports carry.
     pub busy: bool,
     pub state: ActivityState,
+    /// Open background tasks tracked by the supervisor (omitted when zero so older callers see the same shape).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_tasks: u32,
 }
 
 /// Where a turn came from (platform R30).

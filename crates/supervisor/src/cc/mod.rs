@@ -5,6 +5,7 @@
 //! the [`Transcript`] seam: which turn a write belongs to, whether the main-transcript lines of a turn are stored
 //! (8.2), and the FUSE facts of the heartbeat.
 
+pub mod acp;
 pub mod control;
 pub mod launch;
 pub mod managed;

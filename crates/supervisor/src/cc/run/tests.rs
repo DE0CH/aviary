@@ -4070,7 +4070,7 @@ async fn a_session_with_no_transcript_starts_anew_instead_of_resuming() {
     w.idle(&sup).await;
 }
 
-/// The fake `agy` speaking Antigravity CLI's `--input-format stream-json --output-format stream-json` NDJSON protocol.
+/// The fake `agy` speaking Antigravity CLI's ACP (`agy acp --stdio --dangerously-skip-permissions`) JSON-RPC 2.0 protocol.
 #[test]
 #[ignore = "the fake agy: run by the driver tests through their wrapper script"]
 fn fake_agy() {
@@ -4082,23 +4082,29 @@ fn fake_agy() {
         .lines()
         .map(str::to_owned)
         .collect();
-    let resumed = argv.windows(2).find(|w| w[0] == "--conversation").map(|w| w[1].clone());
-    let model = argv
-        .windows(2)
-        .find(|w| w[0] == "--model")
-        .map(|w| w[1].clone())
-        .unwrap_or_default();
-    let conv_id = resumed.unwrap_or_else(|| "agy-conv-real-1".to_owned());
+    assert_eq!(
+        argv,
+        ["acp", "--stdio", "--dangerously-skip-permissions"],
+        "unexpected agy argv: {argv:?}"
+    );
     // SAFETY: fd 3 is the generation's stdout file, opened by the wrapper for this process alone.
     #[allow(unsafe_code)]
-    let mut out = unsafe { std::fs::File::from_raw_fd(3) };
+    let out = std::sync::Arc::new(std::sync::Mutex::new(unsafe { std::fs::File::from_raw_fd(3) }));
+    let emit = {
+        let out = out.clone();
+        move |v: &Value| {
+            let mut f = out.lock().unwrap();
+            out_line(&mut f, v);
+        }
+    };
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(".fake.log")
         .unwrap();
     log.write_all(format!("argv {}\n", argv.join(" ")).as_bytes()).unwrap();
-    let mut inited = false;
+    let active_prompt = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    let mut sid = "agy-conv-real-1".to_owned();
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(l) = line else { break };
@@ -4106,71 +4112,456 @@ fn fake_agy() {
             continue;
         }
         let v: Value = serde_json::from_str(&l).unwrap();
-        assert_eq!(
-            v["event"], "user",
-            "agy only takes {{\"event\":\"user\"}} lines on stdin, got: {l}"
-        );
-        let text = v["message"]["content"].as_str().unwrap_or("");
-        log.write_all(format!("prompt {text}\n").as_bytes()).unwrap();
-        if !inited {
-            inited = true;
-            out_line(
-                &mut out,
-                &json!({
-                    "event": "init",
-                    "conversation_id": conv_id,
-                    "init": {"cwd": "/workspace", "model": model}
-                }),
-            );
+        assert_eq!(v["jsonrpc"], "2.0", "agy acp only takes JSON-RPC 2.0, got: {l}");
+        let method = v["method"].as_str().unwrap_or("");
+        let id = v.get("id").and_then(Value::as_u64);
+        match method {
+            "initialize" => {
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap(),
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}}
+                    }
+                }));
+            }
+            "session/new" => {
+                sid = "agy-conv-real-1".to_owned();
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [
+                                {"name": "goal", "description": "Run until done"},
+                                {"name": "jarvis4", "description": "Jarvis 4 skill"}
+                            ]
+                        }
+                    }
+                }));
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {"sessionUpdate": "usage_update", "used": 0, "size": 1_048_576}
+                    }
+                }));
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap(),
+                    "result": {"sessionId": sid}
+                }));
+            }
+            "session/load" => {
+                sid = v["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("agy-conv-real-1")
+                    .to_owned();
+                // Replay historical updates before responding (driver must suppress these while loading).
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "replayed-history"}
+                        }
+                    }
+                }));
+                emit(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap(),
+                    "result": {}
+                }));
+            }
+            "session/set_model" => {
+                let model_id = v["params"]["modelId"].as_str().unwrap_or("");
+                log.write_all(format!("set_model {model_id}\n").as_bytes()).unwrap();
+                emit(&json!({"jsonrpc": "2.0", "id": id.unwrap(), "result": {}}));
+            }
+            "session/cancel" => {
+                log.write_all(b"cancel\n").unwrap();
+                if let Some(pid) = active_prompt.lock().unwrap().take() {
+                    emit(&json!({
+                        "jsonrpc": "2.0",
+                        "id": pid,
+                        "result": {"stopReason": "cancelled"}
+                    }));
+                }
+            }
+            "session/prompt" => {
+                let pid = id.unwrap();
+                let text = v["params"]["prompt"]
+                    .as_array()
+                    .and_then(|a| a.iter().find_map(|b| b.get("text").and_then(Value::as_str)))
+                    .unwrap_or("");
+                log.write_all(format!("prompt {text}\n").as_bytes()).unwrap();
+                let prev = active_prompt.lock().unwrap().replace(pid);
+                if let Some(old_id) = prev {
+                    // Real `agy acp` returns the superseded prompt immediately when a steering prompt arrives.
+                    emit(&json!({
+                        "jsonrpc": "2.0",
+                        "id": old_id,
+                        "result": {"stopReason": "end_turn", "usage": {"inputTokens": 5, "outputTokens": 1}}
+                    }));
+                }
+                match text {
+                    "wait-steer" | "wait-cancel" => {
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": format!("working:{text}")}
+                                }
+                            }
+                        }));
+                    }
+                    "bg-hold" => {
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "tool_call",
+                                    "toolCallId": "call_bg_1",
+                                    "name": "run_command",
+                                    "title": "sleep 60",
+                                    "status": "in_progress",
+                                    "args": {"CommandLine": "sleep 60", "WaitMsBeforeAsync": 500, "toolSummary": "Background build"}
+                                }
+                            }
+                        }));
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "tool_call_update",
+                                    "toolCallId": "call_bg_1",
+                                    "name": "run_command",
+                                    "title": "sleep 60",
+                                    "status": "completed",
+                                    "args": {"CommandLine": "sleep 60", "WaitMsBeforeAsync": 500, "toolSummary": "Background build"},
+                                    "rawOutput": "Tool is running as a background task with task id: agy-conv-real-1/task-7\nTask Description: sleep 60"
+                                }
+                            }
+                        }));
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "bg-started"}
+                                }
+                            }
+                        }));
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 1_048_576}
+                            }
+                        }));
+                        // Background task watcher: once the test touches `.agy-bg-done`, emit completion on the active prompt.
+                        let active = active_prompt.clone();
+                        let out_bg = out.clone();
+                        let sid_bg = sid.clone();
+                        std::thread::spawn(move || {
+                            let marker = std::path::Path::new(".agy-bg-done");
+                            while !marker.exists() {
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                            let _ = std::fs::remove_file(marker);
+                            let Some(cur_id) = active.lock().unwrap().take() else {
+                                return;
+                            };
+                            let mut f = out_bg.lock().unwrap();
+                            out_line(
+                                &mut f,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid_bg,
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": "bg-finished"}
+                                        }
+                                    }
+                                }),
+                            );
+                            out_line(
+                                &mut f,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid_bg,
+                                        "update": {"sessionUpdate": "usage_update", "used": 1500, "size": 1_048_576}
+                                    }
+                                }),
+                            );
+                            out_line(
+                                &mut f,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": cur_id,
+                                    "result": {"stopReason": "end_turn", "usage": {"inputTokens": 20, "outputTokens": 10}}
+                                }),
+                            );
+                        });
+                    }
+                    "steer-while-held" => {
+                        // Answer while keeping the background task active (prompt stays open until `.agy-bg-done`).
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "held-reply"}
+                                }
+                            }
+                        }));
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {"sessionUpdate": "usage_update", "used": 1350, "size": 1_048_576}
+                            }
+                        }));
+                    }
+                    _ => {
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": format!("reply:{text}")}
+                                }
+                            }
+                        }));
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {"sessionUpdate": "usage_update", "used": 100, "size": 1_048_576}
+                            }
+                        }));
+                        active_prompt.lock().unwrap().take();
+                        emit(&json!({
+                            "jsonrpc": "2.0",
+                            "id": pid,
+                            "result": {
+                                "stopReason": "end_turn",
+                                "usage": {"inputTokens": 12, "outputTokens": 5, "cachedReadTokens": 3}
+                            }
+                        }));
+                    }
+                }
+            }
+            other => panic!("unexpected ACP method: {other}"),
         }
-        out_line(
-            &mut out,
-            &json!({
-                "event": "step_update",
-                "step_update": {
-                    "conversation_id": conv_id,
-                    "step_index": 2,
-                    "state": "ACTIVE",
-                    "step_type": "agent_response",
-                    "text_delta": format!("reply:{text}")
-                }
-            }),
-        );
-        out_line(
-            &mut out,
-            &json!({
-                "event": "step_update",
-                "step_update": {
-                    "conversation_id": conv_id,
-                    "step_index": 2,
-                    "state": "DONE",
-                    "step_type": "agent_response",
-                    "text_delta": "\n"
-                }
-            }),
-        );
-        out_line(
-            &mut out,
-            &json!({
-                "event": "result",
-                "result": {
-                    "conversation_id": conv_id,
-                    "status": "SUCCESS",
-                    "response": format!("reply:{text}\n"),
-                    "duration_seconds": 0.25,
-                    "num_turns": 1,
-                    "usage": {"input_tokens": 12, "output_tokens": 5}
-                }
-            }),
-        );
     }
 }
 
-/// An Antigravity turn starts `agy` without a Claude control handshake, adopts the `conversation_id` from `agy`'s
-/// `init` event (updating `providerSessionId` and `transcriptPath`), streams live frames, and restarts with
-/// `--conversation <id> --model gemini-4-neon-<effort>` when the thinking level changes.
+/// An Antigravity ACP turn runs `agy acp --stdio --dangerously-skip-permissions`, adopts the `sessionId` from
+/// `session/new` (and slash commands from `available_commands_update`), switches effort in place via
+/// `session/set_model` without restarting, tracks background tasks into `Held` (with steering turns while held and
+/// agent-turn wakeups on completion), supports mid-turn `send_message` steering, and cancels turns via `session/cancel`
+/// without killing `agy`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_antigravity_turn_streams_resumes_and_restarts_on_effort_change() {
+async fn an_antigravity_acp_turn_handles_effort_steering_cancel_and_background_hold() {
+    use magpie_api::Harness;
+    use magpie_api::sandbox::SendMessage;
+    let w = world().await;
+    let sup = w.attach(None, crate::start::Reattach::Nothing).await;
+    until("pre-spawn", || !w.spawns().is_empty()).await;
+
+    let agy_turn = |text: &str, resume: Option<&str>, thinking: &str| {
+        CommandBody::StartTurn(StartTurn {
+            text: text.into(),
+            images: vec![],
+            files: vec![],
+            resume: Resume {
+                provider_session_id: resume.map(str::to_owned),
+            },
+            sent_at: magpie_api::Timestamp::now(),
+            answers: Vec::new(),
+            model: Some("gemini-4-neon".into()),
+            harness: Harness::Antigravity,
+            thinking: Some(thinking.into()),
+            carry_over: None,
+            continue_last: false,
+        })
+    };
+
+    // 1. Fresh turn: spawns `agy acp`, adopts sessionId from `session/new`, sends slash commands + contextWindow.
+    let t1 = Uuid::now_v7();
+    w.magpie
+        .push_command(w.cid, Some(t1), agy_turn("hello-agy", None, "high"));
+    let end1 = w.ended(t1).await;
+    assert_eq!(end1["state"], "completed", "{end1}");
+    assert_eq!(end1["usage"]["contextWindow"], 1_048_576, "{end1}");
+    assert_eq!(end1.get("lastUuid"), None, "{end1}");
+    let spawns = w.spawns();
+    assert_eq!(spawns.len(), 2, "{spawns:?}");
+    assert_eq!(spawns[1], "argv acp --stdio --dangerously-skip-permissions");
+    let states1 = w.states(t1);
+    assert!(
+        states1.iter().any(|s| {
+            s["state"] == "running"
+                && s["harness"] == "antigravity"
+                && s["providerSessionId"] == "agy-conv-real-1"
+                && s["transcriptPath"] == "antigravity/brain/agy-conv-real-1/.system_generated/logs/transcript.jsonl"
+                && s["commands"].as_array().is_some_and(|c| c.len() == 2)
+        }),
+        "{states1:#?}"
+    );
+    assert!(w.dir.join(".gemini/GEMINI.md").is_file());
+    assert!(w.dir.join(".gemini/antigravity-cli/settings.json").is_file());
+    assert_eq!(
+        std::fs::read_link(w.dir.join(".gemini/antigravity-cli/brain")).unwrap(),
+        Path::new("../../.harness/antigravity/brain")
+    );
+    w.idle(&sup).await;
+
+    // 2. Changing effort to `xhigh` uses `session/set_model` in place (no process restart!).
+    let t2 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t2),
+        agy_turn("second-agy", Some("agy-conv-real-1"), "xhigh"),
+    );
+    let end2 = w.ended(t2).await;
+    assert_eq!(end2["state"], "completed", "{end2}");
+    assert_eq!(w.spawns().len(), 2, "effort change must not restart agy");
+    let fake_log = w.fake_log().join("\n");
+    assert!(fake_log.contains("set_model gemini-4-neon-xhigh"), "{fake_log}");
+    w.idle(&sup).await;
+
+    // 3. Mid-turn queued send (`SendMessage`): steers via `session/prompt`, ignores superseded response.
+    let t3 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t3),
+        agy_turn("wait-steer", Some("agy-conv-real-1"), "xhigh"),
+    );
+    until("t3 running", || {
+        let s = sup.driver.status().borrow().clone();
+        s.turn_id == Some(t3) && s.state == ActivityState::Running
+    })
+    .await;
+    w.magpie.push_command(
+        w.cid,
+        Some(t3),
+        CommandBody::SendMessage(SendMessage {
+            text: "steer-now".into(),
+        }),
+    );
+    let end3 = w.ended(t3).await;
+    assert_eq!(end3["state"], "completed", "{end3}");
+    let fake_log = w.fake_log().join("\n");
+    assert!(fake_log.contains("prompt steer-now"), "{fake_log}");
+    w.idle(&sup).await;
+
+    // 4. Interrupt sends ACP `session/cancel` and cancels cleanly without killing `agy`.
+    let t4 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t4),
+        agy_turn("wait-cancel", Some("agy-conv-real-1"), "xhigh"),
+    );
+    until("t4 running", || {
+        let s = sup.driver.status().borrow().clone();
+        s.turn_id == Some(t4) && s.state == ActivityState::Running
+    })
+    .await;
+    w.magpie
+        .push_command(w.cid, Some(t4), CommandBody::Interrupt(magpie_api::Empty {}));
+    let end4 = w.ended(t4).await;
+    assert_eq!(end4["state"], "canceled", "{end4}");
+    assert_eq!(w.spawns().len(), 2, "session/cancel must keep agy alive");
+    w.idle(&sup).await;
+
+    // 5. Background task transitions to `Held` (tasks == 1), survives a steering turn while held, then wakes up
+    //    an agent turn on completion and settles back to `Idle` (tasks == 0).
+    let t5 = Uuid::now_v7();
+    w.magpie
+        .push_command(w.cid, Some(t5), agy_turn("bg-hold", Some("agy-conv-real-1"), "xhigh"));
+    until("t5 tracked background task", || {
+        let s = sup.driver.status().borrow().clone();
+        s.turn_id == Some(t5) && s.tasks == 1
+    })
+    .await;
+    // Wait briefly for `usage_update` to arm the settle timer, then advance the manual clock past ACP_HOLD_SETTLE.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    w.clock.advance(Duration::from_secs(3));
+    let end5 = w.ended(t5).await;
+    assert_eq!(end5["state"], "completed", "{end5}");
+    assert_eq!(end5["held"], true, "{end5}");
+    assert_eq!(end5["tasks"].as_array().map(Vec::len), Some(1), "{end5}");
+    until("held state", || {
+        let s = sup.driver.status().borrow().clone();
+        s.state == ActivityState::Held && s.tasks == 1
+    })
+    .await;
+
+    // A scheduled or user turn while held runs without killing the background task and returns to `Held`.
+    let t6 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t6),
+        agy_turn("steer-while-held", Some("agy-conv-real-1"), "xhigh"),
+    );
+    until("t6 prompt delivered", || {
+        w.fake_log().iter().any(|l| l == "prompt steer-while-held")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    w.clock.advance(Duration::from_secs(3));
+    let end6 = w.ended(t6).await;
+    assert_eq!(end6["state"], "completed", "{end6}");
+    assert_eq!(end6["held"], true, "{end6}");
+    assert_eq!(sup.driver.status().borrow().tasks, 1);
+
+    // Signal background task completion: opens an agent turn and transitions back to Idle with 0 tasks.
+    std::fs::write(w.ws.join(".agy-bg-done"), "").unwrap();
+    until("back to idle after bg task finishes", || {
+        let s = sup.driver.status().borrow().clone();
+        s.state == ActivityState::Idle && s.tasks == 0
+    })
+    .await;
+    assert_eq!(w.spawns().len(), 2, "entire lifecycle stayed on one agy acp process");
+    until("background task completion opened one agent turn", || {
+        w.magpie.script().calls_to("agent_turn").len() == 1
+    })
+    .await;
+    w.idle(&sup).await;
+}
+
+/// Resuming an Antigravity conversation via ACP `session/load` suppresses historical `session/update` lines replayed
+/// before the `session/load` response, so no spurious agent turn is opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_antigravity_acp_resume_ignores_replayed_history() {
     use magpie_api::Harness;
     let w = world().await;
     let sup = w.attach(None, crate::start::Reattach::Nothing).await;
@@ -4181,11 +4572,11 @@ async fn an_antigravity_turn_streams_resumes_and_restarts_on_effort_change() {
         w.cid,
         Some(t1),
         CommandBody::StartTurn(StartTurn {
-            text: "hello-agy".into(),
+            text: "after-resume".into(),
             images: vec![],
             files: vec![],
             resume: Resume {
-                provider_session_id: None,
+                provider_session_id: Some("agy-resumed-1".into()),
             },
             sent_at: magpie_api::Timestamp::now(),
             answers: Vec::new(),
@@ -4198,67 +4589,9 @@ async fn an_antigravity_turn_streams_resumes_and_restarts_on_effort_change() {
     );
     let end1 = w.ended(t1).await;
     assert_eq!(end1["state"], "completed", "{end1}");
-    assert_eq!(end1.get("lastUuid"), None, "{end1}");
-    let spawns = w.spawns();
-    assert_eq!(spawns.len(), 2, "{spawns:?}");
-    let first_agy = &spawns[1];
-    for part in [
-        "--input-format stream-json",
-        "--output-format stream-json",
-        "--dangerously-skip-permissions",
-        "--model gemini-4-neon-high",
-    ] {
-        assert!(first_agy.contains(part), "{part} in {first_agy}");
-    }
-    assert!(!first_agy.contains("--conversation"), "{first_agy}");
-    // The second running report adopts agy's real conversation_id from its `init` event.
-    let states1 = w.states(t1);
     assert!(
-        states1.iter().any(|s| {
-            s["state"] == "running"
-                && s["harness"] == "antigravity"
-                && s["providerSessionId"] == "agy-conv-real-1"
-                && s["transcriptPath"] == "antigravity/brain/agy-conv-real-1/.system_generated/logs/transcript.jsonl"
-        }),
-        "{states1:#?}"
-    );
-    assert!(w.dir.join(".gemini/GEMINI.md").is_file());
-    assert!(w.dir.join(".gemini/antigravity-cli/settings.json").is_file());
-    assert_eq!(
-        std::fs::read_link(w.dir.join(".gemini/antigravity-cli/brain")).unwrap(),
-        Path::new("../../.harness/antigravity/brain")
-    );
-    w.idle(&sup).await;
-
-    // Changing effort to `xhigh` restarts agy with `--conversation agy-conv-real-1 --model gemini-4-neon-xhigh`.
-    let t2 = Uuid::now_v7();
-    w.magpie.push_command(
-        w.cid,
-        Some(t2),
-        CommandBody::StartTurn(StartTurn {
-            text: "second-agy".into(),
-            images: vec![],
-            files: vec![],
-            resume: Resume {
-                provider_session_id: Some("agy-conv-real-1".into()),
-            },
-            sent_at: magpie_api::Timestamp::now(),
-            answers: Vec::new(),
-            model: Some("gemini-4-neon".into()),
-            harness: Harness::Antigravity,
-            thinking: Some("xhigh".into()),
-            carry_over: None,
-            continue_last: false,
-        }),
-    );
-    let end2 = w.ended(t2).await;
-    assert_eq!(end2["state"], "completed", "{end2}");
-    let spawns = w.spawns();
-    assert_eq!(spawns.len(), 3, "{spawns:?}");
-    let second_agy = &spawns[2];
-    assert!(
-        second_agy.contains("--conversation agy-conv-real-1") && second_agy.contains("--model gemini-4-neon-xhigh"),
-        "{second_agy}"
+        w.magpie.script().calls_to("agent_turn").is_empty(),
+        "replayed session/load chunks must not open an agent turn"
     );
     w.idle(&sup).await;
 }

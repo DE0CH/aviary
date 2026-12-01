@@ -184,12 +184,17 @@ impl Tracker {
         self.tasks.iter().any(|t| t.until.is_some_and(|u| u > now))
     }
 
-    /// A main-thread `tool_use`: remembered, and a pseudo-task for the static tools. `true` when one was added.
-    pub fn on_tool_use(&mut self, tu: &ToolUse, now: OffsetDateTime) -> bool {
-        self.main_ids.push_back(tu.id.clone());
+    /// Records a main-thread tool call id so tasks started by it are not marked nested.
+    pub fn record_main_id(&mut self, id: String) {
+        self.main_ids.push_back(id);
         while self.main_ids.len() > MAIN_IDS {
             self.main_ids.pop_front();
         }
+    }
+
+    /// A main-thread `tool_use`: remembered, and a pseudo-task for the static tools. `true` when one was added.
+    pub fn on_tool_use(&mut self, tu: &ToolUse, now: OffsetDateTime) -> bool {
+        self.record_main_id(tu.id.clone());
         if !STATIC_TOOLS.contains(&tu.name.as_str()) {
             return false;
         }
@@ -289,6 +294,18 @@ impl Tracker {
     /// Drops the pseudo-tasks.
     pub fn clear_static(&mut self) {
         self.tasks.retain(|t| t.source != Source::Static);
+    }
+
+    /// Removes every tracked task of `kind`, returning the removed tasks' `(task_id, tool_use_id)`.
+    pub fn remove_kind(&mut self, kind: &str) -> Vec<(String, Option<String>)> {
+        let removed: Vec<(String, Option<String>)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.kind == kind)
+            .map(|t| (t.task_id.clone(), t.tool_use_id.clone()))
+            .collect();
+        self.tasks.retain(|t| t.kind != kind);
+        removed
     }
 
     /// Drops everything (the generation ended: its tasks died with its process group).

@@ -197,24 +197,7 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
             a
         }
         Harness::Antigravity => {
-            let mut a = own(&[
-                bin,
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-            ]);
-            if !start.model.is_empty() {
-                a.extend([
-                    "--model".to_owned(),
-                    antigravity_model(&start.model, start.effort.as_deref()),
-                ]);
-            }
-            if session.resume && !session.id.is_empty() {
-                a.extend(["--conversation".to_owned(), session.id.clone()]);
-            }
-            return a;
+            return own(&[bin, "acp", "--stdio", "--dangerously-skip-permissions"]);
         }
     };
     a.extend([
@@ -600,20 +583,8 @@ mod tests {
             ..Start::default()
         };
         let fresh = argv(AGY_BIN, &Session::new(Harness::Antigravity, "c1"), &start);
-        assert_eq!(
-            fresh,
-            vec![
-                AGY_BIN,
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-                "--model",
-                "gemini-4-neon-xhigh",
-            ]
-        );
+        assert_eq!(fresh, vec![AGY_BIN, "acp", "--stdio", "--dangerously-skip-permissions"]);
         let resumed = argv(AGY_BIN, &Session::resume(Harness::Antigravity, "c1"), &start);
-        assert!(resumed.ends_with(&["--conversation".into(), "c1".into()]));
+        assert_eq!(resumed, fresh);
     }
 }

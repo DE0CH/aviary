@@ -868,6 +868,7 @@ async fn own(state: &State, req: Request<Incoming>) -> Response<Body> {
                     "busy": h.as_ref().is_some_and(|h| h.busy),
                     // what the session is doing, in the words Jarvis 4's registry takes (the harness's shim)
                     "status": h.as_ref().map(|h| jarvis_status(&h.state, h.busy)),
+                    "backgroundTasks": h.as_ref().map_or(0, |h| h.background_tasks),
                     "title": state.title.lock().ok().and_then(|t| t.clone()),
                 }),
             )
@@ -989,6 +990,17 @@ mod tests {
         assert_eq!(jarvis_status("", true), "busy");
         assert_eq!(jarvis_status("", false), "idle");
         assert_eq!(jarvis_status("migrating", true), "busy");
+        // HealthReport defaults backgroundTasks to 0 for older supervisors and preserves non-zero counts
+        let old: HealthReport = serde_json::from_value(json!({
+            "ok": true, "ready": true, "protocol": 1, "version": "v1", "bootId": "b", "busy": false, "state": "idle"
+        }))
+        .unwrap();
+        assert_eq!(old.background_tasks, 0);
+        let held: HealthReport = serde_json::from_value(json!({
+            "ok": true, "ready": true, "protocol": 1, "version": "v1", "bootId": "b", "busy": true, "state": "held", "backgroundTasks": 2
+        }))
+        .unwrap();
+        assert_eq!(held.background_tasks, 2);
     }
 
     fn system_of(body: &serde_json::Value) -> Option<serde_json::Value> {
