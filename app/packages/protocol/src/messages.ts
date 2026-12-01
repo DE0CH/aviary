@@ -7014,17 +7014,19 @@ export const YycSandboxStatusMessageSchema = z.object({
 export const YycProjectUpdateMessageSchema = z.object({
   type: z.literal("yyc.project_update"),
   payload: z.object({
+    kind: z.enum(["upsert", "remove"]).optional(),
     project: z
       .object({
         id: z.string(),
         name: z.string(),
         createdAt: z.string(),
         updatedAt: z.string(),
+        deletedAt: z.string().nullable().optional(),
+        purgeAt: z.string().nullable().optional(),
         conversationCount: z.number().int().nonnegative().optional(),
       })
       .optional(),
     projectId: z.string().optional(),
-    removed: z.boolean().optional(),
   }),
 });
 

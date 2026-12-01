@@ -120,10 +120,14 @@ pub const SHARE_FILES_RAW: &str = "/v1/shares/{shareId}/files/raw";
 pub const SHARE_CONTINUE: &str = "/v1/shares/{shareId}/continue";
 /// `POST` record view-as (M17).
 pub const VIEW_AS: &str = "/v1/view-as";
-/// `GET` list, `POST` create personal projects.
+/// `GET` list (`?state=active|deleted`), `POST` create personal projects.
 pub const PROJECTS: &str = "/v1/projects";
-/// `GET` details, `PATCH` rename, `DELETE` delete a project.
+/// `GET` details, `PATCH` rename, `DELETE` permanently purge a project in Recently deleted.
 pub const PROJECT: &str = "/v1/projects/{projectId}";
+/// `POST` soft-delete a project (and its active conversations) into Recently deleted.
+pub const PROJECT_DELETE: &str = "/v1/projects/{projectId}/delete";
+/// `POST` restore a soft-deleted project (and conversations deleted with it) from Recently deleted.
+pub const PROJECT_RESTORE: &str = "/v1/projects/{projectId}/restore";
 /// `GET` project files listing.
 pub const PROJECT_FILES: &str = "/v1/projects/{projectId}/files";
 /// `GET`, `PUT`, `DELETE` a file inside `/project`.
@@ -377,7 +381,9 @@ pub const ROUTES: &[Route] = &[
     pigeon_extra("create_project", Post, PROJECTS, &[201]),
     pigeon_extra("get_project", Get, PROJECT, &[200]),
     pigeon_extra("rename_project", Patch, PROJECT, &[200]),
-    pigeon_extra("delete_project", Delete, PROJECT, &[204]),
+    pigeon_extra("delete_project", Post, PROJECT_DELETE, &[200]),
+    pigeon_extra("restore_project", Post, PROJECT_RESTORE, &[200]),
+    pigeon_extra("purge_project", Delete, PROJECT, &[204]),
     pigeon_extra("project_files", Get, PROJECT_FILES, &[200]),
     pigeon_extra("project_file_get", Get, PROJECT_FILES_RAW, &[200, 206]),
     pigeon_extra("project_file_put", Put, PROJECT_FILES_RAW, &[204]),
@@ -674,7 +680,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 113);
+        assert_eq!(ROUTES.len(), 115);
     }
 
     #[test]

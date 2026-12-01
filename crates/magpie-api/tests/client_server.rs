@@ -969,8 +969,14 @@ impl Server for FixtureServer {
         self.answer_json("admin_schedules_pause")
     }
 
-    async fn list_projects(&self, ctx: Ctx) -> Result<ProjectList, ApiError> {
-        self.received("list_projects", &ctx, &json!({}), None, None);
+    async fn list_projects(&self, ctx: Ctx, query: ProjectListQuery) -> Result<ProjectList, ApiError> {
+        self.received(
+            "list_projects",
+            &ctx,
+            &json!({}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
         self.answer_json("list_projects")
     }
 
@@ -1007,15 +1013,37 @@ impl Server for FixtureServer {
         self.answer_json("rename_project")
     }
 
-    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<Project, ApiError> {
         self.received(
             "delete_project",
             &ctx,
             &json!({"projectId": project_id.to_string()}),
             None,
+            Some(json!({})),
+        );
+        self.answer_json("delete_project")
+    }
+
+    async fn restore_project(&self, ctx: Ctx, project_id: Uuid) -> Result<Project, ApiError> {
+        self.received(
+            "restore_project",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
+            Some(json!({})),
+        );
+        self.answer_json("restore_project")
+    }
+
+    async fn purge_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+        self.received(
+            "purge_project",
+            &ctx,
+            &json!({"projectId": project_id.to_string()}),
+            None,
             None,
         );
-        self.answer_empty("delete_project")
+        self.answer_empty("purge_project")
     }
 
     async fn project_files(
@@ -1726,7 +1754,7 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .map(|v| serde_json::to_value(v).unwrap()),
         "list_projects" => c
             .person(PERSON)
-            .list_projects()
+            .list_projects(&query::<ProjectListQuery>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         "create_project" => c
@@ -1747,6 +1775,16 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "delete_project" => c
             .person(PERSON)
             .delete_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "restore_project" => c
+            .person(PERSON)
+            .restore_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "purge_project" => c
+            .person(PERSON)
+            .purge_project(param_uuid(&f, "projectId"))
             .await
             .map(|()| Value::Null),
         "project_files" => c

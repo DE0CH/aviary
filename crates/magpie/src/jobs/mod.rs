@@ -91,7 +91,13 @@ impl Jobs {
             let p = p.clone();
             async move {
                 let n = delete::purge_due(&p, limits::PURGE_BATCH).await?;
-                Ok(if n == 0 { String::new() } else { format!("{n} purged") })
+                let np = crate::projects::purge_due(&p, limits::PURGE_BATCH).await?;
+                let total = n + np;
+                Ok(if total == 0 {
+                    String::new()
+                } else {
+                    format!("{n} conversations, {np} projects purged")
+                })
             }
         }));
         let p = pool.clone();

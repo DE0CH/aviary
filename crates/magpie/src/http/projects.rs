@@ -4,9 +4,9 @@ use axum::body::Body;
 use axum::response::Response;
 use magpie_api::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PatchProjectRequest, PatchProjectUploadQuery, Project,
-    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectRawFileQuery, ProjectShareRef, ProjectShareView,
-    ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages, SandboxProjectMessagesQuery,
-    SandboxProjectSearchRequest,
+    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectListQuery, ProjectRawFileQuery, ProjectShareRef,
+    ProjectShareView, ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages,
+    SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use magpie_api::search::ConversationSearchResponse;
 use magpie_api::server::Ctx;
@@ -17,8 +17,8 @@ use crate::app::Magpie;
 use crate::conversations::Person;
 use crate::projects;
 
-pub async fn list(app: &Magpie, ctx: Ctx) -> Answer<ProjectList> {
-    answer(async { projects::list(app, &Person::from_ctx(&ctx)?).await }.await)
+pub async fn list(app: &Magpie, ctx: Ctx, q: ProjectListQuery) -> Answer<ProjectList> {
+    answer(async { projects::list(app, &Person::from_ctx(&ctx)?, &q).await }.await)
 }
 
 pub async fn create(app: &Magpie, ctx: Ctx, body: CreateProjectRequest) -> Answer<Project> {
@@ -33,8 +33,16 @@ pub async fn rename(app: &Magpie, ctx: Ctx, id: Uuid, body: PatchProjectRequest)
     answer(async { projects::rename(app, &Person::from_ctx(&ctx)?, id, &body).await }.await)
 }
 
-pub async fn delete(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<()> {
+pub async fn delete(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<Project> {
     answer(async { projects::delete(app, &Person::from_ctx(&ctx)?, id).await }.await)
+}
+
+pub async fn restore(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<Project> {
+    answer(async { projects::restore(app, &Person::from_ctx(&ctx)?, id).await }.await)
+}
+
+pub async fn purge(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<()> {
+    answer(async { projects::purge(app, &Person::from_ctx(&ctx)?, id).await }.await)
 }
 
 pub async fn files_list(app: &Magpie, ctx: Ctx, id: Uuid, q: ProjectFilesQuery) -> Answer<ProjectFilesResponse> {

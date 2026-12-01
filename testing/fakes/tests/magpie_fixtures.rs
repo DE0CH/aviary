@@ -565,7 +565,7 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .map(|v| serde_json::to_value(v).unwrap()),
         "list_projects" => c
             .person(PERSON)
-            .list_projects()
+            .list_projects(&query::<ProjectListQuery>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         "create_project" => c
@@ -586,6 +586,16 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "delete_project" => c
             .person(PERSON)
             .delete_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "restore_project" => c
+            .person(PERSON)
+            .restore_project(param_uuid(&f, "projectId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "purge_project" => c
+            .person(PERSON)
+            .purge_project(param_uuid(&f, "projectId"))
             .await
             .map(|()| Value::Null),
         "project_files" => c

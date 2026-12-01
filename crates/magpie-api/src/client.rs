@@ -35,9 +35,9 @@ use crate::ops::{
 };
 use crate::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PatchProjectRequest, PatchProjectUploadQuery, Project,
-    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectRawFileQuery, ProjectShareRef, ProjectShareView,
-    ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages, SandboxProjectMessagesQuery,
-    SandboxProjectSearchRequest,
+    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectListQuery, ProjectRawFileQuery, ProjectShareRef,
+    ProjectShareView, ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages,
+    SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use crate::routes::{self, Route, Surface};
 use crate::rows::{
@@ -705,9 +705,9 @@ impl PersonCalls<'_> {
         self.get("conversation_schedules", &[&id.to_string()], NO_QUERY).await
     }
 
-    /// List the person's active projects.
-    pub async fn list_projects(&self) -> Result<ProjectList, ClientError> {
-        self.get("list_projects", &[], NO_QUERY).await
+    /// List the person's active or Recently deleted projects.
+    pub async fn list_projects(&self, q: &ProjectListQuery) -> Result<ProjectList, ClientError> {
+        self.get("list_projects", &[], Some(q)).await
     }
 
     /// Create a personal project.
@@ -725,9 +725,19 @@ impl PersonCalls<'_> {
         self.send_json("rename_project", &[&id.to_string()], req).await
     }
 
-    /// Delete a project (soft-deletes the project and its conversations).
-    pub async fn delete_project(&self, id: Uuid) -> Result<(), ClientError> {
-        self.empty("delete_project", &[&id.to_string()], Body::None).await
+    /// Soft-delete a project (and its active conversations) into Recently deleted (idempotent).
+    pub async fn delete_project(&self, id: Uuid) -> Result<Project, ClientError> {
+        self.send_json("delete_project", &[&id.to_string()], &Empty {}).await
+    }
+
+    /// Restore a project (and the conversations deleted with it) out of Recently deleted (idempotent).
+    pub async fn restore_project(&self, id: Uuid) -> Result<Project, ClientError> {
+        self.send_json("restore_project", &[&id.to_string()], &Empty {}).await
+    }
+
+    /// Permanently purge a project in Recently deleted (including its conversations, shares, and `/project` folder).
+    pub async fn purge_project(&self, id: Uuid) -> Result<(), ClientError> {
+        self.empty("purge_project", &[&id.to_string()], Body::None).await
     }
 
     /// List entries inside a project's `/project` folder.

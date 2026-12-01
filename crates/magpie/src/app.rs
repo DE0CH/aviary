@@ -689,8 +689,12 @@ impl Server for Magpie {
         http::legacy::upload_legacy_path(self, ctx, upload_id, body).await
     }
 
-    async fn list_projects(&self, ctx: Ctx) -> Answer<magpie_api::projects::ProjectList> {
-        http::projects::list(self, ctx).await
+    async fn list_projects(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::projects::ProjectListQuery,
+    ) -> Answer<magpie_api::projects::ProjectList> {
+        http::projects::list(self, ctx, query).await
     }
 
     async fn create_project(
@@ -714,8 +718,16 @@ impl Server for Magpie {
         http::projects::rename(self, ctx, project_id, body).await
     }
 
-    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<()> {
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::Project> {
         http::projects::delete(self, ctx, project_id).await
+    }
+
+    async fn restore_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::Project> {
+        http::projects::restore(self, ctx, project_id).await
+    }
+
+    async fn purge_project(&self, ctx: Ctx, project_id: Uuid) -> Answer<()> {
+        http::projects::purge(self, ctx, project_id).await
     }
 
     async fn project_files(

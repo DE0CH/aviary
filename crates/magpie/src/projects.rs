@@ -1,18 +1,21 @@
 //! Personal projects/folders with shared `/project` storage (`AGENTS.md`, `MEMORY.md`, uploaded/AI files) and
 //! project-scoped past-conversation search for sandboxes.
 
+use aviary_pg::{Pool, Tx};
 use axum::body::Body;
 use axum::response::Response;
+use hermit_api::sandbox::ConversationReleaseReason;
 use hermit_api::workspaces::{CloneRequest, EntriesQuery, EntryType, FilesQuery, PROJECT_FILE_MAX_BYTES};
 use magpie_api::Timestamp;
 use magpie_api::changes::ChangeBody;
+use magpie_api::conversations::ListState;
 use magpie_api::errors::ErrorCode;
 use magpie_api::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PROJECT_NAME_MAX_CHARS, PatchProjectRequest,
     PatchProjectUploadQuery, Project, ProjectFileEntry, ProjectFilesQuery, ProjectFilesResponse, ProjectList,
-    ProjectRawFileQuery, ProjectShareRef, ProjectShareView, ProjectSharesList, ProjectUpload, SANDBOX_MESSAGES_DEFAULT,
-    SANDBOX_MESSAGES_MAX, SandboxProjectConversation, SandboxProjectConversations, SandboxProjectMessage,
-    SandboxProjectMessages, SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
+    ProjectListQuery, ProjectRawFileQuery, ProjectShareRef, ProjectShareView, ProjectSharesList, ProjectUpload,
+    SANDBOX_MESSAGES_DEFAULT, SANDBOX_MESSAGES_MAX, SandboxProjectConversation, SandboxProjectConversations,
+    SandboxProjectMessage, SandboxProjectMessages, SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use magpie_api::search::{ConversationSearchRequest, ConversationSearchResponse};
 use magpie_api::server::Ctx;
@@ -21,9 +24,12 @@ use uuid::Uuid;
 
 use crate::app::Magpie;
 use crate::changes;
+use crate::conversations::delete::{ShareRevoke, purge_locked as purge_conversation_locked};
 use crate::conversations::{Person, ensure_person};
 use crate::error::{Error, Result};
 use crate::files::{not_satisfiable, range_of, read_body, relative_path, stream_hermit_download};
+use crate::jobs::outbox::{self, Item};
+use crate::limits;
 use crate::search;
 use crate::turns::caller::Sandbox;
 
@@ -39,36 +45,44 @@ fn clean_name(raw: &str) -> Result<String> {
 }
 
 fn project_from_row(r: &aviary_pg::Row) -> Project {
+    let deleted_at: Option<OffsetDateTime> = r.get("deleted_at");
     Project {
         id: r.get("id"),
         name: r.get("name"),
         created_at: Timestamp(r.get::<_, OffsetDateTime>("created_at")),
         updated_at: Timestamp(r.get::<_, OffsetDateTime>("updated_at")),
-        deleted_at: r.get::<_, Option<OffsetDateTime>>("deleted_at").map(Timestamp),
+        deleted_at: deleted_at.map(Timestamp),
+        purge_at: deleted_at.map(|d| Timestamp(d + limits::RECENTLY_DELETED)),
         conversation_count: u64::try_from(r.get::<_, i64>("conversation_count")).unwrap_or(0),
     }
 }
 
 const PROJECT_SELECT: &str = "select p.id, p.name, p.created_at, p.updated_at, p.deleted_at,
-    (select count(*) from conversations c where c.project_id = p.id and c.deleted_at is null) as conversation_count
+    case when p.deleted_at is null
+      then (select count(*) from conversations c where c.project_id = p.id and c.deleted_at is null)
+      else (select count(*) from conversations c where c.project_id = p.id and c.deleted_at = p.deleted_at)
+    end as conversation_count
   from projects p";
 
-/// `GET /v1/projects`: active projects of `person`, newest activity first.
+/// `GET /v1/projects`: active or Recently deleted projects of `person`.
 ///
 /// # Errors
 /// A statement error.
-pub async fn list(app: &Magpie, person: &Person) -> Result<ProjectList> {
+pub async fn list(app: &Magpie, person: &Person, q: &ProjectListQuery) -> Result<ProjectList> {
     let conn = app.pool.get().await?;
-    let rows = conn
-        .query(
-            &format!(
-                "{PROJECT_SELECT}
-                 where p.person = $1 and p.deleted_at is null
-                 order by p.updated_at desc, p.created_at desc"
-            ),
-            &[&person.email],
-        )
-        .await?;
+    let sql = match q.state.unwrap_or_default() {
+        ListState::Active => format!(
+            "{PROJECT_SELECT}
+             where p.person = $1 and p.deleted_at is null
+             order by p.updated_at desc, p.created_at desc"
+        ),
+        ListState::Deleted => format!(
+            "{PROJECT_SELECT}
+             where p.person = $1 and p.deleted_at is not null
+             order by p.deleted_at desc, p.id desc"
+        ),
+    };
+    let rows = conn.query(&sql, &[&person.email]).await?;
     Ok(ProjectList {
         projects: rows.iter().map(project_from_row).collect(),
     })
@@ -118,6 +132,7 @@ pub async fn create(app: &Magpie, person: &Person, req: &CreateProjectRequest) -
             created_at: Timestamp(now),
             updated_at: Timestamp(now),
             deleted_at: None,
+            purge_at: None,
             conversation_count: 0,
         };
         changes::emit(
@@ -174,39 +189,229 @@ pub async fn rename(app: &Magpie, person: &Person, id: Uuid, req: &PatchProjectR
     .await
 }
 
-/// `DELETE /v1/projects/{projectId}`: soft-deletes the project and its active conversations (releasing their
-/// sandboxes), then removes the project storage folder asynchronously.
+/// `POST /v1/projects/{projectId}/delete`: soft-deletes the project and its active conversations into Recently
+/// deleted in one atomic transaction (idempotent). The project's `/project` folder on hermit stays intact until
+/// purged so the whole project can be restored within 30 days.
 ///
 /// # Errors
 /// 403 `view_as_read_only`, 404; a statement error.
-pub async fn delete(app: &Magpie, person: &Person, id: Uuid) -> Result<()> {
+pub async fn delete(app: &Magpie, person: &Person, id: Uuid) -> Result<Project> {
     person.refuse_view_as()?;
-    let conv_ids: Vec<Uuid> = aviary_pg::tx!(&app.pool, |t| -> Result<Vec<Uuid>> {
-        let updated = t
+    let now = OffsetDateTime::now_utc();
+    aviary_pg::tx!(&app.pool, |t| -> Result<Project> {
+        let locked = t
             .query_opt(
-                "update projects set deleted_at = now(), updated_at = now()
-                 where id = $1 and person = $2 and deleted_at is null
-                 returning id",
+                "select deleted_at from projects where id = $1 and person = $2 for update",
                 &[&id, &person.email],
             )
+            .await?
+            .ok_or_else(Error::not_found)?;
+        let existing_deleted: Option<OffsetDateTime> = locked.get(0);
+        if existing_deleted.is_none() {
+            t.execute(
+                "update projects set deleted_at = $2, updated_at = $2 where id = $1",
+                &[&id, &now],
+            )
             .await?;
-        if updated.is_none() {
-            return Err(Error::not_found());
+            let conv_rows = t
+                .query(
+                    "update conversations set deleted_at = $3
+                     where project_id = $1 and person = $2 and deleted_at is null
+                     returning id",
+                    &[&id, &person.email, &now],
+                )
+                .await?;
+            for r in &conv_rows {
+                let cid: Uuid = r.get(0);
+                outbox::enqueue(
+                    t,
+                    &Item::ReleaseSandbox {
+                        conversation_id: cid,
+                        reason: ConversationReleaseReason::Deleted,
+                    },
+                )
+                .await?;
+                changes::upserted(t, &person.email, cid).await?;
+            }
+            changes::emit(t, &person.email, id, &ChangeBody::ProjectRemoved { project_id: id }).await?;
         }
-        let rows = t
-            .query(
-                "select id from conversations where project_id = $1 and person = $2 and deleted_at is null",
+        let row = t
+            .query_one(&format!("{PROJECT_SELECT} where p.id = $1"), &[&id])
+            .await?;
+        Ok(project_from_row(&row))
+    })
+    .await
+}
+
+/// `POST /v1/projects/{projectId}/restore`: restores a project (and all conversations deleted with it) out of
+/// Recently deleted in one atomic transaction (idempotent). Conversations deleted individually before the project
+/// was deleted remain in Recently deleted.
+///
+/// # Errors
+/// 403 `view_as_read_only`, 404; a statement error.
+pub async fn restore(app: &Magpie, person: &Person, id: Uuid) -> Result<Project> {
+    person.refuse_view_as()?;
+    let now = OffsetDateTime::now_utc();
+    aviary_pg::tx!(&app.pool, |t| -> Result<Project> {
+        let locked = t
+            .query_opt(
+                "select deleted_at from projects where id = $1 and person = $2 for update",
                 &[&id, &person.email],
             )
+            .await?
+            .ok_or_else(Error::not_found)?;
+        let existing_deleted: Option<OffsetDateTime> = locked.get(0);
+        if let Some(proj_deleted_at) = existing_deleted {
+            t.execute(
+                "update projects set deleted_at = null, updated_at = $2 where id = $1",
+                &[&id, &now],
+            )
             .await?;
-        changes::emit(t, &person.email, id, &ChangeBody::ProjectRemoved { project_id: id }).await?;
-        Ok(rows.into_iter().map(|r| r.get(0)).collect())
+            let conv_rows = t
+                .query(
+                    "update conversations set deleted_at = null
+                     where project_id = $1 and person = $2 and deleted_at = $3
+                     returning id",
+                    &[&id, &person.email, &proj_deleted_at],
+                )
+                .await?;
+            for r in &conv_rows {
+                let cid: Uuid = r.get(0);
+                outbox::cancel_deleted_release(t, cid).await?;
+                changes::upserted(t, &person.email, cid).await?;
+            }
+            let row = t
+                .query_one(&format!("{PROJECT_SELECT} where p.id = $1"), &[&id])
+                .await?;
+            let p = project_from_row(&row);
+            changes::emit(
+                t,
+                &person.email,
+                id,
+                &ChangeBody::ProjectUpserted {
+                    project: Box::new(p.clone()),
+                },
+            )
+            .await?;
+            return Ok(p);
+        }
+        let row = t
+            .query_one(&format!("{PROJECT_SELECT} where p.id = $1"), &[&id])
+            .await?;
+        Ok(project_from_row(&row))
     })
-    .await?;
-    for cid in conv_ids {
-        let _ = crate::conversations::delete::delete(&app.pool, person, cid).await;
+    .await
+}
+
+/// `DELETE /v1/projects/{projectId}`: permanently purges a project in Recently deleted, together with all of its
+/// conversations, shares, and `/project` storage on hermit.
+///
+/// # Errors
+/// 403 `view_as_read_only`, 404, 409 `not_deleted`; a statement error.
+pub async fn purge(app: &Magpie, person: &Person, id: Uuid) -> Result<()> {
+    person.refuse_view_as()?;
+    aviary_pg::tx!(&app.pool, |t| -> Result<()> {
+        let locked = t
+            .query_opt(
+                "select deleted_at from projects where id = $1 and person = $2 for update",
+                &[&id, &person.email],
+            )
+            .await?
+            .ok_or_else(Error::not_found)?;
+        let existing_deleted: Option<OffsetDateTime> = locked.get(0);
+        if existing_deleted.is_none() {
+            return Err(Error::code(
+                ErrorCode::NotDeleted,
+                "only a project in Recently deleted can be deleted for good",
+            ));
+        }
+        purge_locked(t, &person.email, id, ShareRevoke::Deleted).await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Permanently removes a locked `project_id` and everything it owns (all conversations, shares, frozen snapshots, and
+/// `/project` folder queued via outbox), in `tx`. Returns how many conversations were purged.
+///
+/// # Errors
+/// When a statement fails.
+pub async fn purge_locked(tx: &Tx<'_>, person: &str, project_id: Uuid, why: ShareRevoke) -> Result<u64> {
+    let convs = tx
+        .query(
+            "select id from conversations where project_id = $1 order by created_at for update",
+            &[&project_id],
+        )
+        .await?;
+    let mut purged_convs = 0u64;
+    for r in &convs {
+        let cid: Uuid = r.get(0);
+        purge_conversation_locked(tx, person, cid, why).await?;
+        purged_convs += 1;
     }
-    Ok(())
+    let shares = tx
+        .query(
+            "delete from project_shares where project_id = $1 returning snapshot_project_id",
+            &[&project_id],
+        )
+        .await?;
+    for s in &shares {
+        let snapshot_id: Uuid = s.get(0);
+        outbox::enqueue(
+            tx,
+            &Item::DeleteProject {
+                project_id: snapshot_id,
+            },
+        )
+        .await?;
+    }
+    tx.execute("delete from projects where id = $1", &[&project_id]).await?;
+    outbox::enqueue(tx, &Item::DeleteProject { project_id }).await?;
+    changes::emit(tx, person, project_id, &ChangeBody::ProjectRemoved { project_id }).await?;
+    tracing::info!(project = %project_id, conversations = purged_convs, "project purged");
+    Ok(purged_convs)
+}
+
+/// The 30-day purge for projects in Recently deleted, at most `batch` per pass, each in its own transaction.
+///
+/// # Errors
+/// When a statement fails.
+pub async fn purge_due(pool: &Pool, batch: i64) -> Result<usize> {
+    let rows = pool
+        .get()
+        .await?
+        .query(
+            "select id from projects
+             where deleted_at <= now() - interval '30 days'
+             order by deleted_at limit $1",
+            &[&batch],
+        )
+        .await?;
+    let mut n = 0;
+    for r in rows {
+        let id: Uuid = r.get(0);
+        let purged = aviary_pg::tx!(pool, |t| -> Result<bool> {
+            let Some(row) = t
+                .query_opt(
+                    "select person from projects
+                     where id = $1 and deleted_at <= now() - interval '30 days'
+                     for update",
+                    &[&id],
+                )
+                .await?
+            else {
+                return Ok(false);
+            };
+            let person: String = row.get(0);
+            purge_locked(t, &person, id, ShareRevoke::Deleted).await?;
+            Ok(true)
+        })
+        .await?;
+        if purged {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 async fn ensure_owned_project(app: &Magpie, person: &Person, id: Uuid) -> Result<()> {
@@ -454,9 +659,10 @@ pub async fn get_share(app: &Magpie, person: &Person, share_id: &str) -> Result<
     let conn = app.pool.get().await?;
     let row = conn
         .query_opt(
-            "select id, person, name, snapshot_project_id, created_at
-             from project_shares
-             where id = $1 and revoked_at is null",
+            "select ps.id, ps.person, ps.name, ps.snapshot_project_id, ps.created_at
+             from project_shares ps
+             join projects p on p.id = ps.project_id and p.deleted_at is null
+             where ps.id = $1 and ps.revoked_at is null",
             &[&share_id],
         )
         .await?
@@ -540,7 +746,10 @@ pub async fn share_file_get(app: &Magpie, ctx: &Ctx, share_id: &str, q: &Project
     let conn = app.pool.get().await?;
     let row = conn
         .query_opt(
-            "select snapshot_project_id from project_shares where id = $1 and revoked_at is null",
+            "select ps.snapshot_project_id
+             from project_shares ps
+             join projects p on p.id = ps.project_id and p.deleted_at is null
+             where ps.id = $1 and ps.revoked_at is null",
             &[&share_id],
         )
         .await?
@@ -577,7 +786,10 @@ pub async fn copy_share(app: &Magpie, person: &Person, share_id: &str) -> Result
     let conn = app.pool.get().await?;
     let row = conn
         .query_opt(
-            "select name, snapshot_project_id from project_shares where id = $1 and revoked_at is null",
+            "select ps.name, ps.snapshot_project_id
+             from project_shares ps
+             join projects p on p.id = ps.project_id and p.deleted_at is null
+             where ps.id = $1 and ps.revoked_at is null",
             &[&share_id],
         )
         .await?
@@ -611,6 +823,7 @@ pub async fn copy_share(app: &Magpie, person: &Person, share_id: &str) -> Result
             created_at: Timestamp(now),
             updated_at: Timestamp(now),
             deleted_at: None,
+            purge_at: None,
             conversation_count: 0,
         };
         changes::emit(

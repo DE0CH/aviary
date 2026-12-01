@@ -1384,8 +1384,12 @@ impl Server for FakeMagpie {
         scripted!(self, "view_as", ctx, json!({}), None, ser(&body), unit)
     }
 
-    async fn list_projects(&self, ctx: Ctx) -> Result<magpie_api::projects::ProjectList, ApiError> {
-        scripted!(self, "list_projects", ctx, json!({}), None, None, typed)
+    async fn list_projects(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::projects::ProjectListQuery,
+    ) -> Result<magpie_api::projects::ProjectList, ApiError> {
+        scripted!(self, "list_projects", ctx, json!({}), ser(&query), None, typed)
     }
 
     async fn create_project(
@@ -1425,10 +1429,34 @@ impl Server for FakeMagpie {
         )
     }
 
-    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+    async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<magpie_api::projects::Project, ApiError> {
         scripted!(
             self,
             "delete_project",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            Some(json!({})),
+            typed
+        )
+    }
+
+    async fn restore_project(&self, ctx: Ctx, project_id: Uuid) -> Result<magpie_api::projects::Project, ApiError> {
+        scripted!(
+            self,
+            "restore_project",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            Some(json!({})),
+            typed
+        )
+    }
+
+    async fn purge_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
+        scripted!(
+            self,
+            "purge_project",
             ctx,
             json!({"projectId": project_id}),
             None,

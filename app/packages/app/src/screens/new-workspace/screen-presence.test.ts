@@ -6,6 +6,33 @@ describe("isNewWorkspaceScreenActive", () => {
     expect(isNewWorkspaceScreenActive({ isMounted: true, pathname: "/new" })).toBe(true);
   });
 
+  it("is active while mounted on a project home route matching expectedPathname", () => {
+    expect(
+      isNewWorkspaceScreenActive({
+        isMounted: true,
+        pathname: "/projects/proj-1",
+        expectedPathname: "/projects/proj-1",
+      }),
+    ).toBe(true);
+  });
+
+  it("is inactive when leaving a project home route for another project or workspace", () => {
+    expect(
+      isNewWorkspaceScreenActive({
+        isMounted: true,
+        pathname: "/projects/proj-2",
+        expectedPathname: "/projects/proj-1",
+      }),
+    ).toBe(false);
+    expect(
+      isNewWorkspaceScreenActive({
+        isMounted: true,
+        pathname: "/host/workspace/wks_1",
+        expectedPathname: "/projects/proj-1",
+      }),
+    ).toBe(false);
+  });
+
   it("is inactive once the screen has been popped off the stack", () => {
     expect(isNewWorkspaceScreenActive({ isMounted: false, pathname: "/new" })).toBe(false);
   });

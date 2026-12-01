@@ -13,11 +13,11 @@ mod common;
 
 use aviary_fakes::hermit::{FakeHermit, HermitConfig, Running};
 use magpie_api::client::{Client, ClientError};
-use magpie_api::conversations::CreateRequest;
+use magpie_api::conversations::{CreateRequest, ListQuery, ListState};
 use magpie_api::errors::ErrorCode;
 use magpie_api::projects::{
-    CreateProjectRequest, PatchProjectRequest, ProjectFilesQuery, ProjectRawFileQuery, SandboxProjectMessagesQuery,
-    SandboxProjectSearchRequest,
+    CreateProjectRequest, PatchProjectRequest, ProjectFilesQuery, ProjectListQuery, ProjectRawFileQuery,
+    SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use magpie_api::turns::SendRequest;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -113,12 +113,18 @@ async fn project_crud_and_person_isolation() {
     assert_eq!(created.conversation_count, 0);
 
     // Alice sees it; Bob does not.
-    let alice_list = alice.list_projects().await.unwrap();
+    let alice_list = alice.list_projects(&ProjectListQuery::default()).await.unwrap();
     assert_eq!(alice_list.projects.len(), 1);
     assert_eq!(alice_list.projects[0].id, created.id);
-    assert!(bob.list_projects().await.unwrap().projects.is_empty());
+    assert!(
+        bob.list_projects(&ProjectListQuery::default())
+            .await
+            .unwrap()
+            .projects
+            .is_empty()
+    );
 
-    // Bob cannot get, rename, delete, or create a conversation in Alice's project.
+    // Bob cannot get, rename, delete, restore, purge, or create a conversation in Alice's project.
     assert_eq!(
         code(&bob.get_project(created.id).await.unwrap_err()),
         ErrorCode::NotFound
@@ -133,6 +139,14 @@ async fn project_crud_and_person_isolation() {
     );
     assert_eq!(
         code(&bob.delete_project(created.id).await.unwrap_err()),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(&bob.restore_project(created.id).await.unwrap_err()),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(&bob.purge_project(created.id).await.unwrap_err()),
         ErrorCode::NotFound
     );
     let bob_bad_conv = bob
@@ -165,9 +179,26 @@ async fn project_crud_and_person_isolation() {
         .unwrap();
     assert_eq!(renamed.name, "電影節 2026");
 
-    // Delete removes project for Alice.
-    alice.delete_project(created.id).await.unwrap();
-    assert!(alice.list_projects().await.unwrap().projects.is_empty());
+    // Soft-delete moves project to Recently deleted (not active, visible in deleted list).
+    let deleted = alice.delete_project(created.id).await.unwrap();
+    assert!(deleted.deleted_at.is_some());
+    assert!(deleted.purge_at.is_some());
+    assert!(
+        alice
+            .list_projects(&ProjectListQuery::default())
+            .await
+            .unwrap()
+            .projects
+            .is_empty()
+    );
+    let trashed = alice
+        .list_projects(&ProjectListQuery {
+            state: Some(ListState::Deleted),
+        })
+        .await
+        .unwrap();
+    assert_eq!(trashed.projects.len(), 1);
+    assert_eq!(trashed.projects[0].id, created.id);
 }
 
 #[tokio::test]
@@ -562,4 +593,158 @@ async fn project_resumable_upload_and_snapshot_share() {
         ErrorCode::NotFound
     );
     assert_eq!(bob.get_project(bob_copy.id).await.unwrap().name, "梁朝偉品牌發布會");
+}
+
+#[tokio::test]
+async fn project_trash_restore_and_purge_lifecycle() {
+    let w = World::new("proj_trash").await;
+    let pigeon = w.a.pigeon();
+    let alice = pigeon.person(ALICE);
+    let bob = pigeon.person(BOB);
+
+    let p = alice
+        .create_project(&CreateProjectRequest {
+            name: "可還原專案".into(),
+        })
+        .await
+        .unwrap();
+    alice
+        .project_file_put(
+            p.id,
+            &ProjectRawFileQuery {
+                path: "MEMORY.md".into(),
+                inline: false,
+            },
+            b"- Keep this memory intact\n".to_vec(),
+        )
+        .await
+        .unwrap();
+    let share = alice.create_project_share(p.id).await.unwrap();
+
+    // Two active conversations in the project, plus one deleted individually BEFORE deleting the project,
+    // plus one standalone conversation deleted individually.
+    let c_active_1 = w.create_conv(ALICE, Some(p.id), "first project chat").await;
+    let c_active_2 = w.create_conv(ALICE, Some(p.id), "second project chat").await;
+    let c_pre_deleted = w.create_conv(ALICE, Some(p.id), "deleted before project").await;
+    let c_standalone_deleted = w.create_conv(ALICE, None, "standalone deleted").await;
+    alice.delete_conversation(c_pre_deleted).await.unwrap();
+    alice.delete_conversation(c_standalone_deleted).await.unwrap();
+
+    // Cannot purge an active project directly.
+    assert_eq!(
+        code(&alice.purge_project(p.id).await.unwrap_err()),
+        ErrorCode::NotDeleted
+    );
+
+    // Soft-delete the project: moves project + its 2 active conversations into Trash atomically.
+    let deleted = alice.delete_project(p.id).await.unwrap();
+    assert!(deleted.deleted_at.is_some());
+    assert!(deleted.purge_at.is_some());
+    assert_eq!(deleted.conversation_count, 2);
+
+    // Active lists are empty for this project and its conversations.
+    assert!(
+        alice
+            .list_projects(&ProjectListQuery::default())
+            .await
+            .unwrap()
+            .projects
+            .is_empty()
+    );
+    let active_convs = alice.list_conversations(&ListQuery::default()).await.unwrap();
+    assert!(active_convs.conversations.is_empty());
+
+    // Trash shows the project as one unit (conversation_count = 2) and ONLY the standalone deleted conversation
+    // in the flat deleted conversations list (conversations belonging to a deleted project are not scattered as orphans).
+    let deleted_projects = alice
+        .list_projects(&ProjectListQuery {
+            state: Some(ListState::Deleted),
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted_projects.projects.len(), 1);
+    assert_eq!(deleted_projects.projects[0].id, p.id);
+    assert_eq!(deleted_projects.projects[0].conversation_count, 2);
+
+    let deleted_convs = alice
+        .list_conversations(&ListQuery {
+            state: Some(ListState::Deleted),
+            ..ListQuery::default()
+        })
+        .await
+        .unwrap();
+    let deleted_conv_ids: Vec<Uuid> = deleted_convs.conversations.iter().map(|c| c.id).collect();
+    assert_eq!(deleted_conv_ids, vec![c_standalone_deleted]);
+
+    // Attempting to restore a conversation individually while its parent project is in Trash is refused (409).
+    assert_eq!(
+        code(&alice.restore_conversation(c_active_1).await.unwrap_err()),
+        ErrorCode::ProjectDeleted
+    );
+
+    // Share link is unavailable while the project is in Trash.
+    assert_eq!(
+        code(&bob.get_project_share(&share.id).await.unwrap_err()),
+        ErrorCode::NotFound
+    );
+
+    // Restore the whole project: project, its MEMORY.md, its share, and the 2 conversations deleted with it all return!
+    // Meanwhile c_pre_deleted (which was deleted BEFORE the project) stays in Trash (and now reappears in deleted convs).
+    let restored = alice.restore_project(p.id).await.unwrap();
+    assert!(restored.deleted_at.is_none());
+    assert!(restored.purge_at.is_none());
+    assert_eq!(restored.conversation_count, 2);
+
+    let active_convs = alice.list_conversations(&ListQuery::default()).await.unwrap();
+    let active_ids: Vec<Uuid> = active_convs.conversations.iter().map(|c| c.id).collect();
+    assert_eq!(active_ids.len(), 2);
+    assert!(active_ids.contains(&c_active_1));
+    assert!(active_ids.contains(&c_active_2));
+
+    let mem = alice
+        .project_file_get(
+            p.id,
+            &ProjectRawFileQuery {
+                path: "MEMORY.md".into(),
+                inline: true,
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(mem, "- Keep this memory intact\n");
+    assert_eq!(bob.get_project_share(&share.id).await.unwrap().name, "可還原專案");
+
+    let deleted_convs_after = alice
+        .list_conversations(&ListQuery {
+            state: Some(ListState::Deleted),
+            ..ListQuery::default()
+        })
+        .await
+        .unwrap();
+    let deleted_ids_after: Vec<Uuid> = deleted_convs_after.conversations.iter().map(|c| c.id).collect();
+    assert!(deleted_ids_after.contains(&c_pre_deleted));
+    assert!(deleted_ids_after.contains(&c_standalone_deleted));
+
+    // Delete again and permanently purge: project, all its conversations, and its share are gone for good.
+    alice.delete_project(p.id).await.unwrap();
+    alice.purge_project(p.id).await.unwrap();
+    assert!(
+        alice
+            .list_projects(&ProjectListQuery {
+                state: Some(ListState::Deleted),
+            })
+            .await
+            .unwrap()
+            .projects
+            .is_empty()
+    );
+    assert_eq!(code(&alice.get_project(p.id).await.unwrap_err()), ErrorCode::NotFound);
+    assert_eq!(
+        code(&bob.get_project_share(&share.id).await.unwrap_err()),
+        ErrorCode::NotFound
+    );
 }

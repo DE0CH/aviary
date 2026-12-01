@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::Timestamp;
+use crate::conversations::ListState;
 use crate::search::QueryEmbedding;
 
 /// Project name limit, characters after trimming.
@@ -26,19 +27,31 @@ pub struct Project {
     pub created_at: Timestamp,
     /// Last rename or activity.
     pub updated_at: Timestamp,
-    /// Non-null while soft-deleted.
+    /// Non-null while soft-deleted (in Recently deleted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<Timestamp>,
-    /// Number of active (non-deleted) conversations in this project.
+    /// When a soft-deleted project will be permanently purged (30 days after `deleted_at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_at: Option<Timestamp>,
+    /// Number of active conversations (when active) or conversations deleted with this project (when in Trash).
     #[serde(default)]
     pub conversation_count: u64,
+}
+
+/// `GET /v1/projects` query.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListQuery {
+    /// `active` when absent; `deleted` for Recently deleted projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ListState>,
 }
 
 /// `GET /v1/projects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectList {
-    /// Active projects, newest activity first.
+    /// Active (by `updatedAt` desc) or Recently deleted (by `deletedAt` desc) projects.
     pub projects: Vec<Project>,
 }
 

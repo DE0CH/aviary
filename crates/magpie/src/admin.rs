@@ -45,6 +45,36 @@ pub async fn purge_person(app: &Magpie, person: &str) -> Result<PersonPurgeRespo
             return Err(Error::code(ErrorCode::Unavailable, "hermit cannot be reached"));
         }
     }
+    let project_ids: Vec<Uuid> = app
+        .pool
+        .get()
+        .await?
+        .query(
+            "select id from projects where person = $1 order by created_at",
+            &[&person],
+        )
+        .await?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    let mut n = 0u64;
+    for pid in project_ids {
+        let p = &person;
+        let purged = aviary_pg::tx!(&app.pool, |t| -> Result<u64> {
+            let Some(_) = t
+                .query_opt(
+                    "select 1 from projects where id = $1 and person = $2 for update",
+                    &[&pid, p],
+                )
+                .await?
+            else {
+                return Ok(0);
+            };
+            crate::projects::purge_locked(t, p, pid, ShareRevoke::Offboarded).await
+        })
+        .await?;
+        n += purged;
+    }
     let ids: Vec<Uuid> = app
         .pool
         .get()
@@ -57,7 +87,6 @@ pub async fn purge_person(app: &Magpie, person: &str) -> Result<PersonPurgeRespo
         .into_iter()
         .map(|r| r.get(0))
         .collect();
-    let mut n = 0u64;
     for id in ids {
         let p = &person;
         let purged = aviary_pg::tx!(&app.pool, |t| -> Result<bool> {

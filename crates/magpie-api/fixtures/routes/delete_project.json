@@ -3,9 +3,26 @@
   "params": {
     "projectId": "019a0000-0000-7000-8000-000000000001"
   },
+  "request": {},
   "responses": [
     {
-      "status": 204
+      "status": 200,
+      "body": {
+        "id": "019a0000-0000-7000-8000-000000000001",
+        "name": "梁朝偉品牌發布會",
+        "createdAt": "2026-11-30T05:00:00.000Z",
+        "updatedAt": "2026-11-30T06:00:00.000Z",
+        "deletedAt": "2026-11-30T06:00:00.000Z",
+        "purgeAt": "2026-12-30T06:00:00.000Z",
+        "conversationCount": 2
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "code": "view_as_read_only",
+        "message": "not allowed while viewing as the person"
+      }
     },
     {
       "status": 404,

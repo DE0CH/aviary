@@ -70,6 +70,10 @@ import { lazyWithRetry } from "@/utils/lazy-with-retry";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useProjectsAvailable, useSharingAvailable } from "@/yyc/me";
+import {
+  buildDeleteProjectConfirm,
+  shouldRedirectAfterProjectDelete,
+} from "./project-lifecycle";
 import type { YycProject } from "./projects-api";
 import { useProjectsStore } from "./projects-store";
 
@@ -214,27 +218,40 @@ export function SidebarProjectsSection({
     }
   }, [renameDraft, renameProject, renamingId]);
 
+  const activeWorkspaceProjectId = useMemo(() => {
+    if (!activeWorkspaceSelection) return null;
+    for (const entry of workspaceEntriesByKey.values()) {
+      if (
+        entry.serverId === activeWorkspaceSelection.serverId &&
+        entry.workspaceId === activeWorkspaceSelection.workspaceId
+      ) {
+        return entry.aviaryProjectId ?? null;
+      }
+    }
+    return null;
+  }, [activeWorkspaceSelection, workspaceEntriesByKey]);
+
   const handleDelete = useCallback(
     async (project: YycProject) => {
-      const ok = await confirmDialog({
-        title: `刪除專案「${project.name}」？`,
-        message: "專案內的共享記憶與檔案將會移除；原有對話會保留。",
-        confirmLabel: "刪除",
-        cancelLabel: "取消",
-        destructive: true,
-      });
+      const ok = await confirmDialog(buildDeleteProjectConfirm(project));
       if (!ok) return;
       setError(null);
       try {
         await removeProject(project.id);
-        if (activeProjectId === project.id) {
+        if (
+          shouldRedirectAfterProjectDelete({
+            deletedProjectId: project.id,
+            pathname,
+            activeWorkspaceProjectId,
+          })
+        ) {
           router.replace("/new" as Href);
         }
       } catch (e) {
         setError(e instanceof Error ? e.message : "無法刪除專案");
       }
     },
-    [activeProjectId, removeProject],
+    [activeWorkspaceProjectId, pathname, removeProject],
   );
 
   if (!available) return null;

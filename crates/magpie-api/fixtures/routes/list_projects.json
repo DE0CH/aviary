@@ -1,5 +1,8 @@
 {
   "route": "list_projects",
+  "query": {
+    "state": "active"
+  },
   "responses": [
     {
       "status": 200,

@@ -8,10 +8,11 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use base64::Engine as _;
 use magpie_api::client::ClientError;
+use magpie_api::conversations::ListState;
 use magpie_api::errors::ErrorCode;
 use magpie_api::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PatchProjectRequest, PatchProjectUploadQuery, ProjectFilesQuery,
-    ProjectRawFileQuery,
+    ProjectListQuery, ProjectRawFileQuery,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -33,6 +34,11 @@ fn map_err(e: ClientError) -> Response {
         ClientError::Api(r) => match r.code {
             ErrorCode::BadRequest | ErrorCode::BadPath => api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &r.message),
             ErrorCode::NotFound => api_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Project not found."),
+            ErrorCode::NotDeleted => api_error(
+                StatusCode::CONFLICT,
+                "NOT_DELETED",
+                "Only a project in Recently deleted can be deleted for good.",
+            ),
             ErrorCode::OffsetMismatch => api_error(StatusCode::CONFLICT, "OFFSET_MISMATCH", &r.message),
             ErrorCode::ViewAsReadOnly => view_as_read_only(),
             ErrorCode::TooLarge => api_error(StatusCode::PAYLOAD_TOO_LARGE, "TOO_LARGE", &r.message),
@@ -63,17 +69,27 @@ fn json_ok<T: serde::Serialize>(status: StatusCode, body: &T) -> Response {
     json(status, &v)
 }
 
-/// `GET` / `POST` on the projects collection.
-pub async fn collection(app: &App, method: &Method, body: Body, id: &Identity) -> Response {
+/// `GET` (`?state=active|deleted`) / `POST` on the projects collection.
+pub async fn collection(app: &App, method: &Method, query: Option<&str>, body: Body, id: &Identity) -> Response {
     let Some(calls) = person_calls(&app.0.magpie, id) else {
         return api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in.");
     };
     match *method {
-        Method::GET => match tokio::time::timeout(CALL_TIMEOUT, calls.list_projects()).await {
-            Ok(Ok(list)) => json_ok(StatusCode::OK, &list),
-            Ok(Err(e)) => map_err(e),
-            Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
-        },
+        Method::GET => {
+            let state = match query_param(query, "state").as_deref() {
+                None | Some("" | "active") => Some(ListState::Active),
+                Some("deleted") => Some(ListState::Deleted),
+                Some(_) => {
+                    return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid state filter.");
+                }
+            };
+            let q = ProjectListQuery { state };
+            match tokio::time::timeout(CALL_TIMEOUT, calls.list_projects(&q)).await {
+                Ok(Ok(list)) => json_ok(StatusCode::OK, &list),
+                Ok(Err(e)) => map_err(e),
+                Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
+            }
+        }
         Method::POST => {
             let Some(bytes) = small_body(body, SMALL_BODY).await else {
                 return bad_body();
@@ -95,7 +111,7 @@ pub async fn collection(app: &App, method: &Method, body: Body, id: &Identity) -
     }
 }
 
-/// `GET` / `PATCH` / `DELETE` on a single project.
+/// `GET` / `PATCH` / `DELETE` (purge) on a single project.
 pub async fn item(app: &App, method: &Method, body: Body, id: &Identity, raw_id: &str) -> Response {
     let Ok(pid) = Uuid::parse_str(raw_id) else {
         return bad_id();
@@ -122,7 +138,7 @@ pub async fn item(app: &App, method: &Method, body: Body, id: &Identity, raw_id:
                 Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
             }
         }
-        Method::DELETE => match tokio::time::timeout(CALL_TIMEOUT, calls.delete_project(pid)).await {
+        Method::DELETE => match tokio::time::timeout(CALL_TIMEOUT, calls.purge_project(pid)).await {
             Ok(Ok(())) => Response::builder()
                 .status(StatusCode::NO_CONTENT)
                 .body(Body::empty())
@@ -135,6 +151,36 @@ pub async fn item(app: &App, method: &Method, body: Body, id: &Identity, raw_id:
             "METHOD_NOT_ALLOWED",
             "Method not allowed.",
         ),
+    }
+}
+
+/// `POST /api/jarvis/projects/{id}/delete`: soft-deletes a project into Recently deleted.
+pub async fn delete(app: &App, id: &Identity, raw_id: &str) -> Response {
+    let Ok(pid) = Uuid::parse_str(raw_id) else {
+        return bad_id();
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in.");
+    };
+    match tokio::time::timeout(CALL_TIMEOUT, calls.delete_project(pid)).await {
+        Ok(Ok(p)) => json_ok(StatusCode::OK, &p),
+        Ok(Err(e)) => map_err(e),
+        Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
+    }
+}
+
+/// `POST /api/jarvis/projects/{id}/restore`: restores a soft-deleted project from Recently deleted.
+pub async fn restore(app: &App, id: &Identity, raw_id: &str) -> Response {
+    let Ok(pid) = Uuid::parse_str(raw_id) else {
+        return bad_id();
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in.");
+    };
+    match tokio::time::timeout(CALL_TIMEOUT, calls.restore_project(pid)).await {
+        Ok(Ok(p)) => json_ok(StatusCode::OK, &p),
+        Ok(Err(e)) => map_err(e),
+        Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
     }
 }
 

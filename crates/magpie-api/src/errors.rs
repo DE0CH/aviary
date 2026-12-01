@@ -64,6 +64,8 @@ open_enum! {
         ConversationMigrating = "conversation_migrating",
         /// 409 (M7).
         ConversationDeleted = "conversation_deleted",
+        /// 409: restoring a conversation whose parent project is in Recently deleted.
+        ProjectDeleted = "project_deleted",
         /// 409 (M7): the deployment closed the conversation to the person's messages; `message` is the deployment's
         /// sentence (`Conversation.closed`), which the app shows.
         ConversationClosed = "conversation_closed",
@@ -134,6 +136,7 @@ impl ErrorCode {
             C::QuotaExceeded => 507,
             C::ConversationMigrating
             | C::ConversationDeleted
+            | C::ProjectDeleted
             | C::ConversationClosed
             | C::NotDeleted
             | C::TurnRunning

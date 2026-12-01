@@ -7,9 +7,9 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { YycProject } from "./projects-api";
 
 export interface ProjectUpdatePayload {
+  kind?: "upsert" | "remove";
   project?: YycProject;
   projectId?: string;
-  removed?: boolean;
 }
 
 interface ProjectsState {
@@ -29,6 +29,7 @@ interface ProjectsState {
   create: (name: string) => Promise<YycProject>;
   rename: (projectId: string, name: string) => Promise<YycProject>;
   remove: (projectId: string) => Promise<void>;
+  restore: (projectId: string) => Promise<YycProject>;
 }
 
 function sortProjects(items: YycProject[]): YycProject[] {
@@ -100,16 +101,27 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     await deleteProject(projectId);
     get().removeLocal(projectId);
   },
+  restore: async (projectId) => {
+    const { restoreProject } = await import("./projects-api");
+    const project = await restoreProject(projectId);
+    get().upsert(project);
+    get().setExpanded(project.id, true);
+    return project;
+  },
 }));
 
 export function applyProjectUpdate(payload: ProjectUpdatePayload): void {
   const store = useProjectsStore.getState();
-  if (payload.removed && payload.projectId) {
+  if (payload.kind === "remove" && payload.projectId) {
     store.removeLocal(payload.projectId);
     return;
   }
   if (payload.project) {
-    store.upsert(payload.project);
+    if (payload.project.deletedAt) {
+      store.removeLocal(payload.project.id);
+    } else {
+      store.upsert(payload.project);
+    }
   }
 }
 

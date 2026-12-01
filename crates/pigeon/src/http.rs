@@ -401,6 +401,8 @@ enum ApiRoute {
     ShareContinue(String),
     Projects,
     Project(String),
+    ProjectDelete(String),
+    ProjectRestore(String),
     ProjectFiles(String),
     ProjectFilesRaw(String),
     ProjectUploads(String),
@@ -537,6 +539,20 @@ impl ApiRoute {
             {
                 return Self::ProjectUpload(id.to_owned(), uid.to_owned());
             }
+            if let Some(id) = rest.strip_suffix("/delete")
+                && !id.is_empty()
+                && !id.contains('/')
+                && post
+            {
+                return Self::ProjectDelete(id.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/restore")
+                && !id.is_empty()
+                && !id.contains('/')
+                && post
+            {
+                return Self::ProjectRestore(id.to_owned());
+            }
             if let Some(id) = rest.strip_suffix("/shares")
                 && !id.is_empty()
                 && !id.contains('/')
@@ -594,6 +610,8 @@ impl ApiRoute {
             Self::ShareContinue(_) => "share_continue",
             Self::Projects => "projects",
             Self::Project(_) => "project",
+            Self::ProjectDelete(_) => "project_delete",
+            Self::ProjectRestore(_) => "project_restore",
             Self::ProjectFiles(_) => "project_files",
             Self::ProjectFilesRaw(_) => "project_files_raw",
             Self::ProjectUploads(_) => "project_uploads",
@@ -798,8 +816,10 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::Share(sid) => shares::share(app, &parts, &id, &sid).await,
         ApiRoute::ShareFiles(sid) => shares::share_files(app, &parts, &id, &sid, query.as_deref()).await,
         ApiRoute::ShareContinue(sid) => shares::continue_share(app, &parts, &id, &sid).await,
-        ApiRoute::Projects => crate::projects::collection(app, &parts.method, body, &id).await,
+        ApiRoute::Projects => crate::projects::collection(app, &parts.method, query.as_deref(), body, &id).await,
         ApiRoute::Project(pid) => crate::projects::item(app, &parts.method, body, &id, &pid).await,
+        ApiRoute::ProjectDelete(pid) => crate::projects::delete(app, &id, &pid).await,
+        ApiRoute::ProjectRestore(pid) => crate::projects::restore(app, &id, &pid).await,
         ApiRoute::ProjectFiles(pid) => crate::projects::files_list(app, &id, &pid, query.as_deref()).await,
         ApiRoute::ProjectFilesRaw(pid) => {
             crate::projects::files_raw(app, &parts, body, &id, &pid, query.as_deref()).await
