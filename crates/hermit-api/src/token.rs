@@ -31,8 +31,10 @@ use crate::time::Timestamp;
 
 /// The token's leading tag.
 pub const PREFIX: &str = "hst1";
-/// The payload's version byte.
+/// The payload's version byte (standalone conversation, no project id).
 pub const PAYLOAD_VERSION: u8 = 1;
+/// The payload's version byte when a project id is carried (shared project resources).
+pub const PAYLOAD_VERSION_PROJECT: u8 = 2;
 /// The signed context string (with its NUL).
 pub const SIGNING_CONTEXT: &[u8] = b"hermit-sandbox-token\0";
 /// HKDF info strings.
@@ -44,7 +46,8 @@ pub const CONTROL_PREFIX: &str = "hct_";
 pub const ALG_ED25519: &str = "Ed25519";
 
 const FIXED_LEN: usize = 1 + 16 + 16 + 4 + 8;
-/// Longest accepted token text (a 254-byte person gives about 450 characters).
+const FIXED_LEN_V2: usize = FIXED_LEN + 16;
+/// Longest accepted token text (a 254-byte person + 16-byte project id gives about 475 characters).
 pub const MAX_TOKEN_LEN: usize = 600;
 
 /// What a token says.
@@ -58,6 +61,8 @@ pub struct Claims {
     pub expires_at: u64,
     /// The owner's trimmed, lowercased email (1-254 bytes).
     pub person: String,
+    /// The project id when this sandbox belongs to a project (encoded as payload version 2).
+    pub project_id: Option<Uuid>,
 }
 
 impl Claims {
@@ -66,33 +71,56 @@ impl Claims {
         if person.is_empty() || person.len() > 254 {
             return Err(TokenError::BadPerson);
         }
-        let mut out = Vec::with_capacity(FIXED_LEN + person.len());
-        out.push(PAYLOAD_VERSION);
+        let fixed = if self.project_id.is_some() {
+            FIXED_LEN_V2
+        } else {
+            FIXED_LEN
+        };
+        let mut out = Vec::with_capacity(fixed + person.len());
+        out.push(if self.project_id.is_some() {
+            PAYLOAD_VERSION_PROJECT
+        } else {
+            PAYLOAD_VERSION
+        });
         out.extend_from_slice(self.sandbox_id.as_bytes());
         out.extend_from_slice(self.conversation_id.as_bytes());
         out.extend_from_slice(&self.source.octets());
         out.extend_from_slice(&self.expires_at.to_be_bytes());
+        if let Some(pid) = self.project_id {
+            out.extend_from_slice(pid.as_bytes());
+        }
         out.extend_from_slice(person);
         Ok(out)
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, VerifyError> {
-        if bytes.len() <= FIXED_LEN || bytes.len() > FIXED_LEN + 254 || bytes[0] != PAYLOAD_VERSION {
-            return Err(VerifyError::Malformed);
-        }
+        let version = *bytes.first().ok_or(VerifyError::Malformed)?;
         let uuid = |at: usize| -> Result<Uuid, VerifyError> {
-            let b: [u8; 16] = bytes[at..at + 16].try_into().map_err(|_| VerifyError::Malformed)?;
+            let b: [u8; 16] = bytes
+                .get(at..at + 16)
+                .ok_or(VerifyError::Malformed)?
+                .try_into()
+                .map_err(|_| VerifyError::Malformed)?;
             Ok(Uuid::from_bytes(b))
         };
+        let (person_off, project_id) = match version {
+            PAYLOAD_VERSION => (FIXED_LEN, None),
+            PAYLOAD_VERSION_PROJECT => (FIXED_LEN_V2, Some(uuid(FIXED_LEN)?)),
+            _ => return Err(VerifyError::Malformed),
+        };
+        if bytes.len() <= person_off || bytes.len() > person_off + 254 {
+            return Err(VerifyError::Malformed);
+        }
         let ip: [u8; 4] = bytes[33..37].try_into().map_err(|_| VerifyError::Malformed)?;
         let exp: [u8; 8] = bytes[37..45].try_into().map_err(|_| VerifyError::Malformed)?;
-        let person = std::str::from_utf8(&bytes[FIXED_LEN..]).map_err(|_| VerifyError::Malformed)?;
+        let person = std::str::from_utf8(&bytes[person_off..]).map_err(|_| VerifyError::Malformed)?;
         Ok(Self {
             sandbox_id: uuid(1)?,
             conversation_id: uuid(17)?,
             source: Ipv4Addr::from(ip),
             expires_at: u64::from_be_bytes(exp),
             person: person.to_owned(),
+            project_id,
         })
     }
 }
@@ -443,7 +471,25 @@ mod tests {
             source: Ipv4Addr::new(192, 0, 2, 7),
             expires_at: 1_800_000_000,
             person: "staff@example.org".into(),
+            project_id: None,
         }
+    }
+
+    #[test]
+    fn v2_project_token_round_trip() {
+        let k = key(1, 7).signing_key().unwrap();
+        let mut c = claims();
+        c.project_id = Some(Uuid::from_u128(0x019a_0000_0000_7000_8000_0000_0000_0042));
+        let t = k.sign(&c).unwrap();
+        assert!(t.starts_with("hst1.1."));
+        let set = KeySet::from_keys(&TokenKeys {
+            keys: vec![k.public_key()],
+        });
+        assert_eq!(set.verify(&t, 1_700_000_000).unwrap(), c);
+        // truncated v2 payload (no person bytes) is malformed
+        let mut short = vec![PAYLOAD_VERSION_PROJECT];
+        short.extend_from_slice(&[0u8; FIXED_LEN_V2 - 1]);
+        assert_eq!(Claims::decode(&short), Err(VerifyError::Malformed));
     }
 
     #[test]

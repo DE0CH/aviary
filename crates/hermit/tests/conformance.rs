@@ -43,6 +43,7 @@ async fn hermit_passes_the_conformance_suite() {
                 &TokenFacts {
                     sandbox_id: e.id,
                     conversation_id: e.conversation_id,
+                    project_id: e.project_id,
                     ip: e.ip,
                     expires_at: e.hard_expires_at.unix_seconds(),
                     person: &e.person,

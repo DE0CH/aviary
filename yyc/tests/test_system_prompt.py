@@ -127,6 +127,13 @@ class ProjectMemorySkill(unittest.TestCase):
             cfg = json.load(f)
         self.assertTrue(cfg.get("features", {}).get("projects"))
 
+    def test_telegram_channel_shared_via_project_memory(self):
+        self.assertIn("Telegram", self.text)
+        with open(os.path.join(HERMIT, "skills", "telegram", "SKILL.md"), encoding="utf-8") as f:
+            tg = " ".join(f.read().split())
+        self.assertIn("/project/MEMORY.md", tg)
+        self.assertIn("shared across every conversation in this project", tg)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,13 +16,15 @@ fn claims() -> impl Strategy<Value = Claims> {
         any::<u32>(),
         1u64..u64::MAX,
         "[a-z0-9.+-]{1,60}@[a-z0-9.-]{1,60}",
+        proptest::option::of(any::<u128>()),
     )
-        .prop_map(|(s, c, ip, exp, person)| Claims {
+        .prop_map(|(s, c, ip, exp, person, p)| Claims {
             sandbox_id: Uuid::from_u128(s),
             conversation_id: Uuid::from_u128(c),
             source: Ipv4Addr::from(ip),
             expires_at: exp,
             person,
+            project_id: p.map(Uuid::from_u128),
         })
 }
 

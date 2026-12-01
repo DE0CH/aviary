@@ -30,6 +30,7 @@ fn claims() -> Claims {
         source: Ipv4Addr::new(192, 0, 2, 7),
         expires_at: 1_800_000_000,
         person: "staff@example.org".into(),
+        project_id: None,
     }
 }
 

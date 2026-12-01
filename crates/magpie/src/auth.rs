@@ -13,7 +13,7 @@ use aviary_core::auth::{Caller, Callers};
 use aviary_core::http::ApiError;
 use aviary_core::http::headers::{
     AVIARY_ADMIN, AVIARY_LEASE, AVIARY_PERSON, AVIARY_SANDBOX_CONVERSATION, AVIARY_SANDBOX_ID, AVIARY_SANDBOX_PERSON,
-    AVIARY_UPLOAD_KIND, AVIARY_UPLOAD_NAME, AVIARY_VIEW_SESSION, AVIARY_VIEWER, strip_aviary,
+    AVIARY_SANDBOX_PROJECT, AVIARY_UPLOAD_KIND, AVIARY_UPLOAD_NAME, AVIARY_VIEW_SESSION, AVIARY_VIEWER, strip_aviary,
 };
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::HeaderName;
@@ -57,10 +57,11 @@ pub fn allowed_headers(caller: Caller) -> &'static [HeaderName] {
         AVIARY_UPLOAD_NAME,
         AVIARY_UPLOAD_KIND,
     ];
-    static GATEWAY: [HeaderName; 4] = [
+    static GATEWAY: [HeaderName; 5] = [
         AVIARY_SANDBOX_ID,
         AVIARY_SANDBOX_CONVERSATION,
         AVIARY_SANDBOX_PERSON,
+        AVIARY_SANDBOX_PROJECT,
         AVIARY_LEASE,
     ];
     match caller {

@@ -34,9 +34,14 @@ T -X POST "$B/<channel>/files" -F as=photo -F 'caption=本週走勢' -F file=@/w
 - **Create** answers `channel` (its handle: keep it), `title` and `inviteLink`. The title gets 「YYC AI ·」 in front;
   keep it short and clear, in the staff member's language. Give the staff member the invite link in your reply and
   say that opening it on their phone joins the channel.
-- **Write the handle down** at once in `/workspace/telegram-channels.md` (the handle, the title, what it is for), so
-  later turns and scheduled messages find it. A channel belongs to this conversation: other conversations cannot post
-  to it, and there is no list of channels to look it up again.
+- **Write the handle down** at once, because there is no list of channels to look it up again:
+  - **When inside a project (`/project` exists):** a channel created here is shared across every conversation in this
+    project. Check `/project/MEMORY.md` first to reuse an existing project channel before creating a new one; when you
+    create one, record its handle, title, invite link, and purpose in `/project/MEMORY.md` at once so sibling
+    conversations and scheduled tasks find and share it.
+  - **Outside a project (standalone conversation):** write the handle, title, and what it is for in
+    `/workspace/telegram-channels.md` at once so later turns and scheduled messages find it. A standalone channel
+    belongs only to this conversation: other conversations cannot post to it.
 - **Post:** `text` up to 4096 characters (split anything longer into several messages); `format` `"html"` allows
   Telegram's tags (`<b>`, `<i>`, `<u>`, `<s>`, `<a href>`, `<code>`, `<pre>`, `<blockquote>`; escape `<`, `>`, `&` in
   plain text), otherwise the text is shown as written. `"silent": true` posts without a notification sound. Link
@@ -49,7 +54,7 @@ T -X POST "$B/<channel>/files" -F as=photo -F 'caption=本週走勢' -F file=@/w
   (e.g. `/workspace/每日新聞摘要-2026-11-11.pdf`). A larger file: 413; split it or make it smaller.
 - Make one channel per purpose and reuse it; create a new one only when the staff member asks for a separate channel.
   Who is in a channel is up to whoever has the link: you cannot add or remove people.
-- 404 means the handle is not this conversation's, or the channel was deleted. 429 means Telegram asks to wait (the
+- 404 means the handle is not this conversation's or project's, or the channel was deleted. 429 means Telegram asks to wait (the
   `Retry-After` header, in seconds): wait that long and try once more. 503: Telegram could not be reached; try again a
   little later.
 

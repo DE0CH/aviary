@@ -24,6 +24,7 @@ pub const RECENT_GONE: Duration = Duration::from_secs(600);
 pub struct Entry {
     pub id: Uuid,
     pub conversation_id: Uuid,
+    pub project_id: Option<Uuid>,
     pub person: String,
     pub state: SandboxState,
     pub created_at: Timestamp,
@@ -41,6 +42,7 @@ impl Entry {
         Self {
             id: r.id,
             conversation_id: r.conversation_id,
+            project_id: r.project_id,
             person: r.person.clone(),
             state: r.status,
             created_at: r.created_at.into(),

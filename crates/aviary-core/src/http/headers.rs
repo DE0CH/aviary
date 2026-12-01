@@ -23,6 +23,8 @@ pub const AVIARY_SANDBOX_ID: HeaderName = HeaderName::from_static("aviary-sandbo
 pub const AVIARY_SANDBOX_CONVERSATION: HeaderName = HeaderName::from_static("aviary-sandbox-conversation");
 /// The verified sandbox's owner, trimmed and lowercased (set by the gateway only).
 pub const AVIARY_SANDBOX_PERSON: HeaderName = HeaderName::from_static("aviary-sandbox-person");
+/// The verified sandbox's project id, when the conversation belongs to a project (set by the gateway only).
+pub const AVIARY_SANDBOX_PROJECT: HeaderName = HeaderName::from_static("aviary-sandbox-project");
 /// magpie's single-writer lease (set by the supervisor).
 pub const AVIARY_LEASE: HeaderName = HeaderName::from_static("aviary-lease");
 /// Upload file name, percent-encoded (set by pigeon).
@@ -34,7 +36,12 @@ pub const AVIARY_UPLOAD_KIND: HeaderName = HeaderName::from_static("aviary-uploa
 pub const ALWAYS_ALLOWED: [HeaderName; 2] = [AVIARY_REQUEST, AVIARY_PROTOCOL];
 
 /// The headers the gateway sets for a verified sandbox.
-pub const SANDBOX_IDENTITY: [HeaderName; 3] = [AVIARY_SANDBOX_ID, AVIARY_SANDBOX_CONVERSATION, AVIARY_SANDBOX_PERSON];
+pub const SANDBOX_IDENTITY: [HeaderName; 4] = [
+    AVIARY_SANDBOX_ID,
+    AVIARY_SANDBOX_CONVERSATION,
+    AVIARY_SANDBOX_PERSON,
+    AVIARY_SANDBOX_PROJECT,
+];
 
 /// Whether `name` is one of the services' headers.
 #[must_use]

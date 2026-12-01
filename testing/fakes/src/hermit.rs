@@ -532,6 +532,7 @@ impl FakeHermit {
             source,
             expires_at: u64::try_from(s.expires_at.unix_seconds()).unwrap_or(0),
             person: s.person.clone(),
+            project_id: None,
         };
         self.key.signing_key().ok()?.sign(&claims).ok()
     }

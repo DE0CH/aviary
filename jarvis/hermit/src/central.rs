@@ -230,6 +230,7 @@ async fn do_boot(app: &App, machine: &str, req: &BootRequest) -> anyhow::Result<
         source: Ipv4Addr::UNSPECIFIED,
         expires_at: u64::try_from(row.expires_at.unix_timestamp()).unwrap_or(0),
         person: row.person.clone(),
+        project_id: None,
     };
     let token = app
         .keys

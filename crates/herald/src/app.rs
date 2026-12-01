@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aviary_core::auth::{Caller, Callers};
 use aviary_core::http::ApiError;
-use aviary_core::http::headers::{AVIARY_SANDBOX_CONVERSATION, SANDBOX_IDENTITY};
+use aviary_core::http::headers::{AVIARY_SANDBOX_CONVERSATION, AVIARY_SANDBOX_PROJECT, SANDBOX_IDENTITY};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -62,14 +62,35 @@ pub fn router(state: AppState, callers: &Callers) -> Router {
     aviary_core::http::standard(guarded.with_state(state), BODY_LIMIT)
 }
 
-fn conversation(headers: &HeaderMap) -> Result<String, ApiError> {
-    headers
+struct CallerOwned {
+    conversation: String,
+    project: Option<String>,
+}
+
+impl CallerOwned {
+    fn as_ref(&self) -> handle::Caller<'_> {
+        handle::Caller {
+            conversation: &self.conversation,
+            project: self.project.as_deref(),
+        }
+    }
+}
+
+fn caller(headers: &HeaderMap) -> Result<CallerOwned, ApiError> {
+    let conversation = headers
         .get(AVIARY_SANDBOX_CONVERSATION)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| ApiError::bad_request("no Aviary-Sandbox-Conversation: herald is called through the gateway"))
+        .ok_or_else(|| ApiError::bad_request("no Aviary-Sandbox-Conversation: herald is called through the gateway"))?;
+    let project = headers
+        .get(AVIARY_SANDBOX_PROJECT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    Ok(CallerOwned { conversation, project })
 }
 
 fn from_telegram(e: TgError) -> ApiError {
@@ -105,7 +126,7 @@ async fn create(
     headers: HeaderMap,
     Json(body): Json<CreateBody>,
 ) -> Result<(StatusCode, Json<ChannelView>), ApiError> {
-    let conv = conversation(&headers)?;
+    let c = caller(&headers)?;
     let name = body.title.trim();
     if name.is_empty() {
         return Err(ApiError::bad_request("title is empty"));
@@ -124,11 +145,16 @@ async fn create(
         )));
     }
     let created = s.telegram.create_channel(&title, about).await.map_err(from_telegram)?;
-    tracing::info!(conversation = %conv, chat = created.chat_id, "channel created");
+    tracing::info!(
+        conversation = %c.conversation,
+        project = c.project.as_deref().unwrap_or(""),
+        chat = created.chat_id,
+        "channel created"
+    );
     Ok((
         StatusCode::CREATED,
         Json(ChannelView {
-            channel: s.key.sign(&conv, created.chat_id),
+            channel: s.key.sign(c.as_ref().create_scope(), created.chat_id),
             title,
             invite_link: Some(created.invite_link),
         }),
@@ -136,13 +162,13 @@ async fn create(
 }
 
 fn chat_of(s: &AppState, headers: &HeaderMap, channel: &str) -> Result<(String, i64), ApiError> {
-    let conv = conversation(headers)?;
-    let chat = s.key.verify(&conv, channel).ok_or_else(|| {
+    let c = caller(headers)?;
+    let chat = s.key.verify(c.as_ref(), channel).ok_or_else(|| {
         ApiError::not_found(
-            "no such channel in this conversation (a channel belongs to the conversation that created it)",
+            "no such channel in this conversation or project (a channel belongs to the project or conversation that created it)",
         )
     })?;
-    Ok((conv, chat))
+    Ok((c.conversation, chat))
 }
 
 async fn show(

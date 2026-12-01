@@ -19,6 +19,7 @@ Both files are loaded into your context automatically at conversation start:
 Update `/project/MEMORY.md` automatically (without asking permission) whenever:
 1. The user asks you to remember, note down, or forget something for this project.
 2. A durable project fact, decision, deadline, venue, preference, or reusable deliverable in `/project/` is established or changed.
+3. A shared project resource is created or changed — for example, a Telegram notification channel (`telegram` skill: record its handle, title, invite link, and purpose so sibling conversations and schedules in this project can reuse it).
 
 Rules for `MEMORY.md`:
 - Keep it concise, scannable bullet points in the user's language (usually Traditional Chinese, zh-HK).

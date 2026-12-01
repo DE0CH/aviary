@@ -1,6 +1,6 @@
 //! What the gateway strips from and adds to a fixed-name request (3.11.3).
 
-pub use hermit_api::headers::{REQUEST, SANDBOX_CONVERSATION, SANDBOX_ID, SANDBOX_PERSON};
+pub use hermit_api::headers::{REQUEST, SANDBOX_CONVERSATION, SANDBOX_ID, SANDBOX_PERSON, SANDBOX_PROJECT};
 
 /// Client headers removed from every fixed-name request, besides every `Aviary-*` header but [`FORWARDED`].
 pub const STRIPPED: [&str; 3] = ["authorization", "proxy-authorization", "x-api-key"];
@@ -24,14 +24,18 @@ pub fn is_stripped(name: &str) -> bool {
         || (lower.starts_with(hermit_api::headers::PREFIX) && !FORWARDED.contains(&lower.as_str()))
 }
 
-/// The three identity headers the gateway adds, from the verified token: `(name, value)`.
+/// The identity headers the gateway adds, from the verified token: `(name, value)`.
 #[must_use]
-pub fn identity(claims: &hermit_api::token::Claims) -> [(reqwest::header::HeaderName, String); 3] {
-    [
+pub fn identity(claims: &hermit_api::token::Claims) -> Vec<(reqwest::header::HeaderName, String)> {
+    let mut out = vec![
         (SANDBOX_ID, claims.sandbox_id.to_string()),
         (SANDBOX_CONVERSATION, claims.conversation_id.to_string()),
         (SANDBOX_PERSON, claims.person.trim().to_lowercase()),
-    ]
+    ];
+    if let Some(pid) = claims.project_id {
+        out.push((SANDBOX_PROJECT, pid.to_string()));
+    }
+    out
 }
 
 /// Whether a client-sent `Aviary-Request` may be kept: a lowercase RFC 4122 uuid v7 (platform 3.5, 3.6), else the
@@ -60,6 +64,7 @@ mod tests {
             "proxy-authorization",
             "X-Api-Key",
             "Aviary-Sandbox-Id",
+            "Aviary-Sandbox-Project",
             "aviary-request",
         ] {
             assert!(is_stripped(h), "{h}");
@@ -86,18 +91,28 @@ mod tests {
 
     #[test]
     fn identity_lowercases_the_person() {
-        let c = hermit_api::token::Claims {
+        let mut c = hermit_api::token::Claims {
             sandbox_id: uuid::Uuid::from_u128(1),
             conversation_id: uuid::Uuid::from_u128(2),
             source: std::net::Ipv4Addr::UNSPECIFIED,
             expires_at: 1,
             person: " Staff@Example.ORG ".into(),
+            project_id: None,
         };
         let h = identity(&c);
+        assert_eq!(h.len(), 3);
         assert_eq!(
             (h[2].0.as_str(), h[2].1.as_str()),
             ("aviary-sandbox-person", "staff@example.org")
         );
         assert_eq!(h[0].0.as_str(), "aviary-sandbox-id");
+        let pid = uuid::Uuid::from_u128(3);
+        c.project_id = Some(pid);
+        let h2 = identity(&c);
+        assert_eq!(h2.len(), 4);
+        assert_eq!(
+            (h2[3].0.as_str(), h2[3].1.as_str()),
+            ("aviary-sandbox-project", pid.to_string().as_str())
+        );
     }
 }

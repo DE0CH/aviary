@@ -492,3 +492,117 @@ async fn a_document_over_50_mb_is_refused() {
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
     assert!(fake.files.lock().unwrap().is_empty());
 }
+
+async fn call_with_project(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    conv: &str,
+    project: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("aviary-sandbox-conversation", conv);
+    if let Some(p) = project {
+        req = req.header("aviary-sandbox-project", p);
+    }
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, v)
+}
+
+#[tokio::test]
+async fn a_project_channel_is_shared_across_sibling_conversations_only() {
+    let fake = Arc::new(Fake::default());
+    let app = app(&fake);
+    // conv-1 in proj-a creates a channel
+    let (s, v) = call_with_project(
+        &app,
+        "POST",
+        "/v1/channels",
+        "conv-1",
+        Some("proj-a"),
+        Some(json!({"title": "專案通知"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let ch = v["channel"].as_str().unwrap().to_owned();
+
+    // sibling conv-2 in the same proj-a can read and post to it
+    let (s, _) = call_with_project(
+        &app,
+        "GET",
+        &format!("/v1/channels/{ch}"),
+        "conv-2",
+        Some("proj-a"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = call_with_project(
+        &app,
+        "POST",
+        &format!("/v1/channels/{ch}/messages"),
+        "conv-2",
+        Some("proj-a"),
+        Some(json!({"text": "hello from sibling"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    // conv-3 in another project (e.g. a copied snapshot) is refused with 404
+    let (s, _) = call_with_project(
+        &app,
+        "POST",
+        &format!("/v1/channels/{ch}/messages"),
+        "conv-3",
+        Some("proj-b"),
+        Some(json!({"text": "nope"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // standalone conversation (no project header) is refused with 404
+    let (s, _) = call_with_project(
+        &app,
+        "POST",
+        &format!("/v1/channels/{ch}/messages"),
+        "conv-1",
+        None,
+        Some(json!({"text": "nope"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // file upload from sibling conv-2 in proj-a succeeds
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/channels/{ch}/files"))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("aviary-sandbox-conversation", "conv-2")
+        .header("aviary-sandbox-project", "proj-a")
+        .header("content-type", format!("multipart/form-data; boundary={BOUNDARY}"))
+        .body(Body::from(multipart(&[Part::File(
+            "file",
+            "note.txt",
+            "text/plain",
+            b"ok",
+        )])))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(fake.posts.lock().unwrap().len(), 1);
+    assert_eq!(fake.files.lock().unwrap().len(), 1);
+}

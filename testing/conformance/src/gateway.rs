@@ -189,6 +189,7 @@ impl Suite {
             expires_at: unix_now() + 3600,
             // mixed case: the gateway must send it lowercased
             person: "Staff.Conformance@Example.ORG".into(),
+            project_id: None,
         };
         if let Some(l) = live {
             self.fakes

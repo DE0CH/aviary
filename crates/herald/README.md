@@ -8,14 +8,17 @@ a channel is not herald's concern: it hands out the invite link and nothing else
 the account.
 
 herald keeps no state. A channel's **handle** is `<chat id>.<signature>`: the Bot API chat id, signed with
-HMAC-SHA256 under `HERALD_HANDLE_KEY` for the conversation that created it. Only that conversation can read or post to
-the channel; any other conversation gets 404. Changing the key orphans every handle (the channels stay, posting to
-them stops).
+HMAC-SHA256 under `HERALD_HANDLE_KEY` for its ownership scope — the project (`Aviary-Sandbox-Project`) when the
+caller belongs to a project, or the conversation (`Aviary-Sandbox-Conversation`) for standalone conversations. A
+project-scoped handle is shared across every conversation in that project (and refused for any other project or
+standalone chat); a conversation-scoped handle works only for the conversation that created it. Changing the key
+orphans every handle (the channels stay, posting to them stops).
 
 ## API
 
 The caller is the sandbox gateway (pair token `HERALD_ACCEPT_GATEWAY`), which sets the verified
-`Aviary-Sandbox-Conversation`. Bodies are JSON; errors are aviary's envelope (`code`, `message`).
+`Aviary-Sandbox-Conversation` and (when inside a project) `Aviary-Sandbox-Project`. Bodies are JSON; errors are
+aviary's envelope (`code`, `message`).
 
 | Request | Answer |
 |---|---|

@@ -764,6 +764,7 @@ pub fn sandbox_token(core: &Core, row: &SandboxRow) -> Option<String> {
         &TokenFacts {
             sandbox_id: row.id,
             conversation_id: row.conversation_id,
+            project_id: row.project_id,
             ip: row.ip,
             expires_at: row.hard_expires_at.unix_timestamp(),
             person: &row.person,

@@ -23,6 +23,7 @@ pub struct Keys {
 pub struct TokenFacts<'a> {
     pub sandbox_id: Uuid,
     pub conversation_id: Uuid,
+    pub project_id: Option<Uuid>,
     pub ip: Option<IpAddr>,
     /// Unix seconds (the row's hard expiry).
     pub expires_at: i64,
@@ -84,6 +85,7 @@ impl Keys {
             source,
             expires_at: u64::try_from(f.expires_at).unwrap_or(0),
             person: f.person.to_owned(),
+            project_id: f.project_id,
         };
         self.signing.get(&kid)?.sign(&claims).ok()
     }
@@ -121,10 +123,22 @@ mod tests {
         TokenFacts {
             sandbox_id: Uuid::from_u128(1),
             conversation_id: Uuid::from_u128(2),
+            project_id: None,
             ip: Some(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 10))),
             expires_at: 4_000_000_000,
             person,
         }
+    }
+
+    #[test]
+    fn project_sandbox_mints_v2_token_with_project_id() {
+        let k = Keys::parse(K1).unwrap();
+        let pid = Uuid::from_u128(42);
+        let mut f = facts("a@example.org");
+        f.project_id = Some(pid);
+        let tok = k.sandbox_token(1, &f).unwrap();
+        let c = KeySet::from_keys(k.published()).verify(&tok, 1_000).unwrap();
+        assert_eq!(c.project_id, Some(pid));
     }
 
     #[test]
