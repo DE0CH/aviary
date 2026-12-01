@@ -33,7 +33,7 @@ Rules for `MEMORY.md`:
 
 ## Searching past conversations in this project
 
-When the user refers to something discussed in an earlier chat of this project that is not in `MEMORY.md`, call magpie's project recall endpoints (no token, no `--noproxy`):
+When the user refers to something discussed in an earlier chat of this project that is not in `MEMORY.md`, call magpie's project recall endpoints directly through the proxy (no token needed):
 
 1. **List other conversations in this project:**
    ```bash
