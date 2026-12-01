@@ -2850,7 +2850,7 @@ async fn spot_launches_and_falls_back_to_on_demand() {
     pass(&g, &r).await;
 
     // 1. Spot succeeds
-    let _s1 = starting(&rig).await;
+    demand(&rig, "spot1@example.org").await;
     pass(&g, &r).await;
     {
         let launched = rig.ec2.launched.lock().unwrap();
@@ -2860,8 +2860,8 @@ async fn spot_launches_and_falls_back_to_on_demand() {
 
     // 2. Spot returns InsufficientInstanceCapacity -> immediate fallback to On-Demand
     *rig.ec2.fail_spot.lock().unwrap() = Some("InsufficientInstanceCapacity".into());
-    for _ in 0..8 {
-        let _ = starting(&rig).await;
+    for i in 2..=10 {
+        demand(&rig, &format!("spot{i}@example.org")).await;
     }
     pass(&g, &r).await;
     {
@@ -2871,8 +2871,8 @@ async fn spot_launches_and_falls_back_to_on_demand() {
     }
 }
 
-/// When sandboxd reports a Spot interruption notice (`spotInterrupted: true`), hermit retires the host (`retire_by =
-/// 'spot'`), immediately evacuates both running and paused-frozen sandboxes on that host to S3, and thaws the running
+/// When sandboxd reports a Spot interruption notice (`spotInterrupted: true`), hermit retires the host,
+/// immediately evacuates both running and paused-frozen sandboxes on that host to S3, and thaws the running
 /// ones onto a healthy replacement host via `wake_due`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn spot_interruption_retires_host_and_evacuates_sandboxes_to_s3() {
@@ -2906,7 +2906,8 @@ async fn spot_interruption_retires_host_and_evacuates_sandboxes_to_s3() {
     );
     let host_row = ::hermit::fabric::hosts::get(&rig.h.pool(), &a).await.unwrap().unwrap();
     assert_eq!(host_row.status, ::hermit::fabric::hosts::HostStatus::Retiring);
-    assert_eq!(host_row.retire_by.as_deref(), Some("spot"));
+    assert_eq!(host_row.retire_by.as_deref(), Some("system"));
+    assert!(host_row.info.as_ref().is_some_and(|i| i.spot_interrupted));
 
     // Both sandboxes are evacuated to S3 (host cleared).
     assert!(

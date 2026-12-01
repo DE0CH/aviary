@@ -490,7 +490,7 @@ async fn heartbeat(
         )
         .await;
         status = HostStatus::Retiring;
-        retire_by = Some("spot".into());
+        retire_by = Some("system".into());
     }
     if status == HostStatus::Retiring && h.status != HostStatus::Retiring {
         report.retired.push(h.name.clone());
