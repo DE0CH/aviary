@@ -560,17 +560,33 @@ mod tests {
     fn deploy_settings_uses_antigravity_and_skips_claude_account_expansion() {
         let deploy = include_str!("../../deploy/settings.json");
         let s = Settings::parse(deploy).unwrap();
-        assert_eq!(s.models.len(), 1);
-        assert_eq!(s.models[0].id, "gemini-4-neon");
+        let ids: Vec<&str> = s.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini-4-neon",
+                "deepseek/deepseek-v4.1-flash-1017",
+                "z-ai/glm-5.3",
+            ]
+        );
         assert_eq!(s.models[0].harness.as_deref(), Some("antigravity"));
+        assert_eq!(s.models[1].harness, None);
+        assert_eq!(s.models[2].harness, None);
         let expanded = s.for_accounts(&["chendeyao000".into(), "chendeyao-uk".into()]);
-        assert_eq!(expanded.models.len(), 1);
-        assert_eq!(expanded.models[0].id, "gemini-4-neon");
+        assert_eq!(expanded.models.len(), 3);
         let route = expanded.models_route();
         assert_eq!(route.default, "gemini-4-neon");
         assert_eq!(
             route.models[0].harness,
             gateway_api::models::Harness::Antigravity
+        );
+        assert_eq!(
+            route.models[1].harness,
+            gateway_api::models::Harness::Claude
+        );
+        assert_eq!(
+            route.models[2].harness,
+            gateway_api::models::Harness::Claude
         );
         // round-trip through BootReply (harness carried out-of-band, never in settings JSON)
         let sent = serde_json::to_string(&expanded).unwrap();
@@ -579,9 +595,18 @@ mod tests {
         let restored = back
             .with_reasoning(&expanded.reasoning())
             .with_harnesses(&expanded.harnesses());
+        let restored_route = restored.models_route();
         assert_eq!(
-            restored.models_route().models[0].harness,
+            restored_route.models[0].harness,
             gateway_api::models::Harness::Antigravity
+        );
+        assert_eq!(
+            restored_route.models[1].harness,
+            gateway_api::models::Harness::Claude
+        );
+        assert_eq!(
+            restored_route.models[2].harness,
+            gateway_api::models::Harness::Claude
         );
     }
 }
