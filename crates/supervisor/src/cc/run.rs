@@ -47,10 +47,11 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::boot::BootEnv;
+use crate::cc::acp;
 use crate::cc::control;
 use crate::cc::launch::{self, Launch, Session, Start};
 use crate::cc::report::{Item, Reporter, Wait};
-use crate::cc::stream::{Line, Out, Partial, ResultMsg, Step, Tail, TaskKind, TaskMsg};
+use crate::cc::stream::{Line, Out, Partial, ResultMsg, Step, Tail, TaskKind, TaskMsg, ToolUse};
 use crate::cc::tasks::{Change as TaskChange, Tracker};
 use crate::cc::{Transcript, managed, prompt};
 use crate::harness::{self, Harness};
@@ -80,6 +81,9 @@ const DELIVERED_KEPT: usize = 64;
 const POLL_RETRY: Duration = Duration::from_secs(1);
 /// How long removing a kept message waits for `run.json` to be on disk before it keeps the file and goes on.
 const MESSAGE_DROP_FLUSH_MAX: Duration = Duration::from_secs(30);
+/// How long an Antigravity ACP turn must stay quiet after a `usage_update` with no open foreground tools and at least
+/// one tracked background task before transitioning to `Held` (blue dot / Jarvis `shell`).
+const ACP_HOLD_SETTLE: Duration = Duration::from_secs(2);
 
 /// Where the driver's files are and who Claude Code runs as (the sandbox's in production; a test directory in tests).
 #[derive(Clone, Debug)]
@@ -218,6 +222,27 @@ impl Turn {
     }
 }
 
+/// Antigravity ACP per-generation state.
+#[derive(Default)]
+struct AcpState {
+    /// Suppressing replayed `session/update` lines while `session/load` is in flight.
+    loading: bool,
+    /// Next JSON-RPC request id.
+    next_id: u64,
+    /// JSON-RPC id of the currently active `session/prompt` (older superseded prompts are ignored).
+    active_prompt: Option<u64>,
+    /// Foreground `toolCallId`s currently executing.
+    open_tools: HashSet<String>,
+    /// Monotonically bumped on turn activity so the hold settle check cancels on any new output.
+    activity_seq: u64,
+    /// Live-frame message sequence counter.
+    live_seq: u32,
+    /// Whether a live text block is currently open.
+    in_text: bool,
+    /// Context window size reported by `usage_update`.
+    context_window: Option<u64>,
+}
+
 /// A live generation.
 struct Gen {
     n: u32,
@@ -226,9 +251,12 @@ struct Gen {
     stdout: PathBuf,
     stderr: PathBuf,
     offset: u64,
-    /// The harness it is (Claude Code or Qwen Code) and its session there.
+    /// The harness it is (Claude Code, Qwen Code or Antigravity) and its session there.
     harness: Harness,
     session_id: String,
+    /// The session id the generation was originally asked to open (for Antigravity `session/new`, `agy` returns a
+    /// fresh UUID that replaces `session_id`, so pre-spawn reuse matches either).
+    requested_session_id: String,
     initialized: bool,
     started_at: OffsetDateTime,
     why: Option<Why>,
@@ -246,17 +274,23 @@ struct Gen {
     commands: Option<Vec<magpie_api::sandbox::SlashCommand>>,
     /// Fingerprint of `/project/{AGENTS,MEMORY}.md` when this generation started (restarts if staff edit them).
     project_sig: Option<u64>,
+    /// Antigravity ACP protocol state.
+    acp: AcpState,
 }
 
 /// Whether a generation of `harness` on `current` can be switched to the model a turn wants (`picked`, else the
 /// route's default) without a new process: Claude Code takes `set_model`, but reads its context window at its start
-/// (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so a model with another window needs a new generation; Qwen Code's model is in
-/// its argv and settings.
+/// (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so a model with another window needs a new generation; Antigravity takes
+/// `session/set_model` in place; Qwen Code's model is in its argv and settings.
 fn in_place(models: &Models, harness: Harness, current: &str, picked: Option<&str>) -> bool {
     let wanted = picked.unwrap_or(&models.default);
-    harness == Harness::Claude
-        && models.harness_of(wanted) == Harness::Claude
-        && models.context_of(current) == models.context_of(wanted)
+    match harness {
+        Harness::Claude => {
+            models.harness_of(wanted) == Harness::Claude && models.context_of(current) == models.context_of(wanted)
+        }
+        Harness::Antigravity => models.harness_of(wanted) == Harness::Antigravity,
+        Harness::Qwen => false,
+    }
 }
 
 impl Gen {
@@ -266,6 +300,12 @@ impl Gen {
             Some(m) => self.model == m,
             None => !self.picked,
         }
+    }
+
+    fn next_acp_id(&mut self) -> u64 {
+        let id = self.acp.next_id.max(1);
+        self.acp.next_id = id + 1;
+        id
     }
 }
 
@@ -467,6 +507,7 @@ struct St {
     crashes: VecDeque<Instant>,
     failing_until: Option<Instant>,
     control_waiters: HashMap<String, oneshot::Sender<Result<(), String>>>,
+    acp_waiters: HashMap<u64, oneshot::Sender<Result<Value, acp::AcpError>>>,
     /// The messages being streamed, for the live frames.
     partial: PartialOut,
     /// The descriptor `etag` the managed files were written from.
@@ -516,6 +557,7 @@ impl St {
             crashes: VecDeque::new(),
             failing_until: None,
             control_waiters: HashMap::new(),
+            acp_waiters: HashMap::new(),
             partial: PartialOut::default(),
             etag: String::new(),
             model: None,
@@ -571,22 +613,25 @@ enum Fx {
     SetTurn(Option<Uuid>),
     /// SIGTERM the group, 3 s, SIGKILL.
     Terminate(i32),
-    /// SIGINT the group (Antigravity turn cancel: `agy` has no `control_request` stdin protocol).
-    SigInt(i32),
+    /// Check whether an Antigravity ACP turn has settled into `Held` while waiting on background tasks.
+    AcpHoldCheck {
+        gen_n: u32,
+        seq: u64,
+    },
     Activity(ActivityEvent),
     IdlePoint,
     MainTranscript(String),
 }
 
-/// Sends a turn interrupt to the live generation: `SIGINT` for Antigravity, `control_request` stdin otherwise.
+/// Sends a turn interrupt to the live generation: ACP `session/cancel` for Antigravity, `control_request` otherwise.
 fn push_interrupt(st: &St, fx: &mut Vec<Fx>) {
-    if let Some(pid) = st
+    if let Some(sid) = st
         .live
         .as_ref()
         .filter(|g| g.harness == Harness::Antigravity)
-        .map(|g| g.pid)
+        .map(|g| g.session_id.clone())
     {
-        fx.push(Fx::SigInt(pid));
+        fx.push(Fx::Stdin(acp::session_cancel(&sid)));
     } else {
         fx.push(Fx::Stdin(control::interrupt(&format!("intr-{}", Uuid::new_v4()))));
     }
@@ -1100,13 +1145,13 @@ impl Driver {
                         });
                     }
                 }
-                Fx::SigInt(pid) => {
-                    if let Some(ctx) = self.ctx() {
-                        let k = ctx.keeper.clone();
-                        self.go(async move {
-                            let _ = tokio::task::spawn_blocking(move || k.signal(-pid, libc::SIGINT)).await;
-                        });
-                    }
+                Fx::AcpHoldCheck { gen_n, seq } => {
+                    let me = self.arc();
+                    let clock = self.cfg.clock.clone();
+                    self.go(async move {
+                        clock.sleep(ACP_HOLD_SETTLE).await;
+                        me.acp_hold_check(gen_n, seq);
+                    });
                 }
                 Fx::Activity(e) => {
                     if let Some(a) = self.ctx().and_then(|c| c.activity.clone()) {
@@ -1293,15 +1338,35 @@ impl Driver {
         }
         g.offset = line.end;
         let gen_started = g.started_at;
+        let acp_loading = g.acp.loading;
         let gen_key = format!("{gen_n}:{}", line.end);
+        // While ACP `session/load` replays history, ignore replayed turn notifications so they never open agent
+        // turns, emit duplicate live frames, or track historical tasks.
+        if acp_loading
+            && matches!(
+                &line.out,
+                Out::Acp(
+                    acp::AcpEvent::MessageChunk { .. }
+                        | acp::AcpEvent::ThoughtChunk { .. }
+                        | acp::AcpEvent::ToolCall { .. }
+                        | acp::AcpEvent::ToolCallUpdate { .. }
+                        | acp::AcpEvent::Other(_)
+                )
+            )
+        {
+            return Change::Progress;
+        }
         if !matches!(line.out, Out::KeepAlive | Out::Unparsed) {
             st.last_output = wall(&self.cfg.clock);
             st.last_output_mono = self.cfg.clock.now();
         }
         let mut change = match &line.out {
-            Out::Init { .. } | Out::Task(_) | Out::Result(_) | Out::Compacted | Out::ControlRequest { .. } => {
-                Change::State
-            }
+            Out::Init { .. }
+            | Out::Task(_)
+            | Out::Result(_)
+            | Out::Compacted
+            | Out::ControlRequest { .. }
+            | Out::Acp(acp::AcpEvent::Response { .. } | acp::AcpEvent::ToolCallUpdate { .. }) => Change::State,
             Out::Message {
                 tool_uses,
                 task_notification,
@@ -1381,18 +1446,9 @@ impl Driver {
                     fx.push(Fx::Live(turn, frame));
                 }
             }
-            Out::AgyText { step_index, text, done } => {
-                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
-                    for frame in st.partial.agy_text(step_index, text, done) {
-                        fx.push(Fx::Live(turn, frame));
-                    }
-                }
-            }
-            Out::AgyToolStart { step_index, name } => {
-                if let Some(turn) = st.turn.as_ref().map(|t| t.id)
-                    && let Some(frame) = st.partial.agy_tool_start(step_index, name)
-                {
-                    fx.push(Fx::Live(turn, frame));
+            Out::Acp(ev) => {
+                if self.on_acp_event(st, fx, gen_n, &gen_key, ev) {
+                    change = Change::State;
                 }
             }
             Out::KeepAlive => {}
@@ -1479,6 +1535,284 @@ impl Driver {
         change
     }
 
+    /// Handles one parsed Antigravity ACP JSON-RPC response or `session/update` notification under the state lock.
+    /// Returns `true` when durable state changed.
+    #[allow(clippy::too_many_lines)]
+    fn on_acp_event(&self, st: &mut St, fx: &mut Vec<Fx>, gen_n: u32, gen_key: &str, ev: acp::AcpEvent) -> bool {
+        use acp::{AcpEvent, BgAction};
+        match ev {
+            AcpEvent::Response { id, result } => {
+                if let Some(w) = st.acp_waiters.remove(&id) {
+                    let _ = w.send(result);
+                    return false;
+                }
+                let (is_active, context_window, close_seq) = {
+                    let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                        return false;
+                    };
+                    let active =
+                        g.acp.active_prompt == Some(id) || (g.acp.active_prompt.is_none() && st.turn.is_some());
+                    if !active {
+                        tracing::debug!(gen = gen_n, id, active = ?g.acp.active_prompt, "ignoring superseded ACP prompt response");
+                        return false;
+                    }
+                    g.acp.active_prompt = None;
+                    g.acp.open_tools.clear();
+                    g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    let close = g.acp.in_text.then_some(g.acp.live_seq);
+                    g.acp.in_text = false;
+                    (true, g.acp.context_window, close)
+                };
+                if !is_active {
+                    return false;
+                }
+                if let (Some(seq), Some(turn)) = (close_seq, st.turn.as_ref().map(|t| t.id)) {
+                    for frame in st.partial.agy_text(seq, String::new(), true) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
+                }
+                // `agy acp` returns `session/prompt` only once every non-daemon background task has finished.
+                let now = wire(wall(&self.cfg.clock));
+                let remaining: Vec<(String, Option<String>)> = st
+                    .tracker
+                    .tasks()
+                    .iter()
+                    .map(|t| (t.task_id.clone(), t.tool_use_id.clone()))
+                    .collect();
+                for (i, (tid, tuid)) in remaining.into_iter().enumerate() {
+                    fx.push(Fx::Task(TaskReportEvent {
+                        id: format!("{gen_key}:done:{i}"),
+                        task_id: tid,
+                        tool_use_id: tuid,
+                        event: TaskEvent::Notification,
+                        status: WireTaskState::Completed,
+                        description: None,
+                        summary: None,
+                        output_file: None,
+                        at: now,
+                    }));
+                }
+                st.tracker.clear();
+                let r = acp::result_msg(&result, context_window);
+                if st.turn.is_some() {
+                    self.on_result(st, fx, &r);
+                } else {
+                    Self::hold_check(st, fx, "acp prompt finished");
+                }
+                true
+            }
+            AcpEvent::MessageChunk { text } => {
+                let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                    return false;
+                };
+                g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                if text.is_empty() {
+                    return false;
+                }
+                if !g.acp.in_text {
+                    g.acp.live_seq = g.acp.live_seq.wrapping_add(1);
+                    g.acp.in_text = true;
+                }
+                let seq = g.acp.live_seq;
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                    for frame in st.partial.agy_text(seq, text, false) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
+                }
+                false
+            }
+            AcpEvent::ThoughtChunk { .. } => {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) {
+                    g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                }
+                false
+            }
+            AcpEvent::ToolCall {
+                id,
+                name,
+                status,
+                input,
+                ..
+            } => {
+                let (close_seq, tool_seq) = {
+                    let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                        return false;
+                    };
+                    g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    if !acp::is_terminal_status(&status) && !id.is_empty() {
+                        g.acp.open_tools.insert(id.clone());
+                    }
+                    let close = g.acp.in_text.then_some(g.acp.live_seq);
+                    g.acp.in_text = false;
+                    g.acp.live_seq = g.acp.live_seq.wrapping_add(1);
+                    (close, g.acp.live_seq)
+                };
+                if !id.is_empty() {
+                    st.tracker.record_main_id(id.clone());
+                    let tu = ToolUse {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input,
+                    };
+                    if harness::runs_send_file(&tu) && !st.open_sends.contains(&id) {
+                        st.open_sends.push(id);
+                    }
+                }
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                    if let Some(seq) = close_seq {
+                        for frame in st.partial.agy_text(seq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
+                    }
+                    if !name.is_empty()
+                        && let Some(frame) = st.partial.agy_tool_start(tool_seq, name)
+                    {
+                        fx.push(Fx::Live(turn, frame));
+                    }
+                }
+                false
+            }
+            AcpEvent::ToolCallUpdate {
+                id,
+                name,
+                title,
+                status,
+                input,
+                output_text,
+            } => {
+                let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                    return false;
+                };
+                g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                if !acp::is_terminal_status(&status) {
+                    return false;
+                }
+                g.acp.open_tools.remove(&id);
+                st.open_sends.retain(|s| s != &id);
+                let actions = acp::bg_task_events(&name, &id, &title, &status, &input, &output_text);
+                if actions.is_empty() {
+                    return false;
+                }
+                let now = wall(&self.cfg.clock);
+                let mut changed = false;
+                for (idx, act) in actions.into_iter().enumerate() {
+                    match act {
+                        BgAction::Task(m) => {
+                            if let Some(tuid) = &m.tool_use_id {
+                                st.tracker.record_main_id(tuid.clone());
+                            }
+                            let c = st.tracker.on_task(&m, now);
+                            if c != TaskChange::None {
+                                changed = true;
+                            }
+                            fx.push(Fx::Task(TaskReportEvent {
+                                id: format!("{gen_key}:bg:{idx}"),
+                                task_id: m.task_id.clone(),
+                                tool_use_id: m.tool_use_id.clone(),
+                                event: match m.kind {
+                                    TaskKind::Started => TaskEvent::Started,
+                                    TaskKind::Updated => TaskEvent::Updated,
+                                    TaskKind::Notification => TaskEvent::Notification,
+                                    TaskKind::Progress => TaskEvent::Progress,
+                                },
+                                status: task_state(&m),
+                                description: m.description.clone(),
+                                summary: m.summary.clone(),
+                                output_file: m.output_file.clone(),
+                                at: wire(now),
+                            }));
+                            if c == TaskChange::Removed {
+                                Self::hold_check(st, fx, "tasks done");
+                            }
+                        }
+                        BgAction::ClearSubagents => {
+                            let removed = st.tracker.remove_kind("subagent");
+                            if !removed.is_empty() {
+                                changed = true;
+                                for (si, (tid, tuid)) in removed.into_iter().enumerate() {
+                                    fx.push(Fx::Task(TaskReportEvent {
+                                        id: format!("{gen_key}:sub:{si}"),
+                                        task_id: tid,
+                                        tool_use_id: tuid,
+                                        event: TaskEvent::Updated,
+                                        status: WireTaskState::Stopped,
+                                        description: None,
+                                        summary: None,
+                                        output_file: None,
+                                        at: wire(now),
+                                    }));
+                                }
+                                Self::hold_check(st, fx, "subagents killed");
+                            }
+                        }
+                    }
+                }
+                changed
+            }
+            AcpEvent::Commands(cmds) => {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) {
+                    g.commands = Some(cmds);
+                }
+                false
+            }
+            AcpEvent::Usage { size, .. } => {
+                let arm = {
+                    let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                        return false;
+                    };
+                    if size > 0 {
+                        g.acp.context_window = Some(size);
+                    }
+                    (st.turn.is_some()
+                        && st.turn.as_ref().is_some_and(|t| t.interrupt_sent.is_none())
+                        && g.acp.open_tools.is_empty()
+                        && !st.tracker.is_empty())
+                    .then_some(g.acp.activity_seq)
+                };
+                if let Some(seq) = arm {
+                    fx.push(Fx::AcpHoldCheck { gen_n, seq });
+                }
+                false
+            }
+            AcpEvent::Other(kind) => {
+                tracing::debug!(kind = %kind, "acp notification");
+                false
+            }
+        }
+    }
+
+    /// Transitions an Antigravity ACP turn to `Held` if nothing arrived during [`ACP_HOLD_SETTLE`] while background
+    /// tasks are running and no foreground tool is open.
+    fn acp_hold_check(&self, gen_n: u32, seq: u64) {
+        self.with(Change::State, |st, fx| {
+            let close_seq = {
+                let Some(g) = st
+                    .live
+                    .as_mut()
+                    .filter(|g| g.n == gen_n && g.harness == Harness::Antigravity)
+                else {
+                    return;
+                };
+                if g.acp.activity_seq != seq
+                    || !g.acp.open_tools.is_empty()
+                    || st.tracker.is_empty()
+                    || st.turn.as_ref().is_none_or(|t| t.interrupt_sent.is_some())
+                {
+                    return;
+                }
+                let close = g.acp.in_text.then_some(g.acp.live_seq);
+                g.acp.in_text = false;
+                close
+            };
+            if let (Some(live_seq), Some(turn)) = (close_seq, st.turn.as_ref().map(|t| t.id)) {
+                for frame in st.partial.agy_text(live_seq, String::new(), true) {
+                    fx.push(Fx::Live(turn, frame));
+                }
+            }
+            self.end_turn_now(st, fx, Outcome::Completed, false, None);
+        });
+    }
+
     fn on_result(&self, st: &mut St, fx: &mut Vec<Fx>, r: &ResultMsg) {
         let Some(turn) = st.turn.as_mut() else {
             st.pending_inputs = st.pending_inputs.saturating_sub(1);
@@ -1518,6 +1852,12 @@ impl Driver {
             }));
             for (_, w) in st.control_waiters.drain() {
                 let _ = w.send(Err("Claude Code exited".into()));
+            }
+            for (_, w) in st.acp_waiters.drain() {
+                let _ = w.send(Err(acp::AcpError {
+                    code: -32000,
+                    message: "Antigravity exited".into(),
+                }));
             }
             // an exit nobody asked for, or one after a failed initialisation, counts towards the crash loop (7.9;
             // the limits table's "3 exits in 60 s")
@@ -1638,14 +1978,23 @@ impl Driver {
         };
         let live = {
             let st = lock(&self.st);
-            st.live
-                .as_ref()
-                .map(|g| (g.n, g.harness, g.session_id.clone(), g.initialized))
+            st.live.as_ref().map(|g| {
+                (
+                    g.n,
+                    g.harness,
+                    g.session_id.clone(),
+                    g.requested_session_id.clone(),
+                    g.initialized,
+                )
+            })
         };
-        if let Some((n, h, sid, init)) = live {
+        if let Some((n, h, sid, req_sid, init)) = live {
             // the same session id in another harness is another session (a conversation's first session in each
-            // harness is named after the conversation)
-            if h == session.harness && sid == session.id() {
+            // harness is named after the conversation); for a fresh Antigravity session, `session/new` returns its
+            // own UUID so pre-spawn reuse matches `requested_session_id` too
+            let same_session =
+                sid == session.id() || (!session.resume && h == Harness::Antigravity && req_sid == session.id());
+            if h == session.harness && same_session {
                 if init {
                     let project_current = lock(&self.st).live.as_ref().is_some_and(|g| {
                         g.n == n && g.project_sig == managed::project_fingerprint(&self.cfg.project_dir)
@@ -1760,11 +2109,11 @@ impl Driver {
     /// its background tasks go on. Only where [`in_place`] says so; a generation it leaves alone was ended before
     /// the turn ([`Driver::prepare`]) or waits for a turn that finds it free.
     async fn apply_model(&self, n: u32, picked: Option<&str>) -> Result<(), String> {
-        let (harness, current) = {
+        let (harness, current, sid, thinking) = {
             let st = lock(&self.st);
             match st.live.as_ref().filter(|g| g.n == n) {
                 Some(g) if g.runs(picked) => return Ok(()),
-                Some(g) => (g.harness, g.model.clone()),
+                Some(g) => (g.harness, g.model.clone(), g.session_id.clone(), g.thinking.clone()),
                 None => return Err("Claude Code exited before the prompt was written".into()),
             }
         };
@@ -1774,7 +2123,22 @@ impl Driver {
         }
         let wanted = picked.map_or_else(|| models.default.clone(), str::to_owned);
         if wanted != current {
-            self.control_call(n, |id| control::set_model(id, &wanted)).await?;
+            if harness == Harness::Antigravity {
+                let effort = match thinking {
+                    Thinking::Level(l) => l,
+                    Thinking::Unknown => models
+                        .models
+                        .iter()
+                        .find(|m| m.id == wanted)
+                        .and_then(|m| m.reasoning.clone()),
+                };
+                let slug = launch::antigravity_model(&wanted, effort.as_deref());
+                self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
+                    .await
+                    .map_err(|e| e.message)?;
+            } else {
+                self.control_call(n, |id| control::set_model(id, &wanted)).await?;
+            }
         }
         tracing::info!(gen = n, from = %current, model = %wanted, "generation switched to the conversation's model");
         self.with(Change::State, |st, _| {
@@ -1791,12 +2155,13 @@ impl Driver {
     /// thinking off for `none` (`set_max_thinking_tokens` 0), else on at Claude Code's effort level of that name
     /// (`apply_flag_settings` `effortLevel`). Claude Code sends both with every model call (`thinking` present or
     /// not, `output_config.effort`), and the gateway applies the level. Qwen Code gets every level, `none` included,
-    /// as its effort (`set_effort`) and sends it with every model call (`reasoning.effort`).
+    /// as its effort (`set_effort`) and sends it with every model call (`reasoning.effort`). Antigravity switches
+    /// effort in place via ACP `session/set_model`.
     async fn apply_thinking(&self, n: u32, thinking: Option<&str>) -> Result<(), String> {
-        let (model, applied, gen_harness) = {
+        let (model, applied, gen_harness, sid) = {
             let st = lock(&self.st);
             match st.live.as_ref().filter(|g| g.n == n) {
-                Some(g) => (g.model.clone(), g.thinking.clone(), g.harness),
+                Some(g) => (g.model.clone(), g.thinking.clone(), g.harness, g.session_id.clone()),
                 None => return Err("Claude Code exited before the prompt was written".into()),
             }
         };
@@ -1815,7 +2180,15 @@ impl Driver {
         }
         tracing::info!(gen = n, thinking = ?level, "generation switched to the conversation's thinking level");
         if gen_harness == Harness::Antigravity {
-            // Antigravity takes its effort level in `--model` at spawn time (prepare_turn restarts on change).
+            let slug = launch::antigravity_model(&model, level.as_deref());
+            self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
+                .await
+                .map_err(|e| e.message)?;
+            self.with(Change::Progress, |st, _| {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
+                    g.thinking = Thinking::Level(level);
+                }
+            });
             return Ok(());
         }
         if gen_harness == Harness::Qwen {
@@ -1854,6 +2227,43 @@ impl Driver {
             }
         });
         Ok(())
+    }
+
+    /// One ACP JSON-RPC request to generation `n` and its response (at most [`INIT_WAIT`]).
+    async fn acp_call(&self, n: u32, request: impl FnOnce(u64) -> Vec<u8>) -> Result<Value, acp::AcpError> {
+        let (tx, rx) = oneshot::channel();
+        let (id, writer) = {
+            let mut st = lock(&self.st);
+            let Some(g) = st.live.as_mut().filter(|g| g.n == n) else {
+                return Err(acp::AcpError {
+                    code: -32000,
+                    message: "Antigravity exited".into(),
+                });
+            };
+            let id = g.next_acp_id();
+            let w = g.writer.clone();
+            st.acp_waiters.insert(id, tx);
+            (id, w)
+        };
+        let _ = writer.send(Write {
+            msg_id: keeper::new_msg_id(),
+            bytes: request(id),
+            done: None,
+        });
+        match self.cfg.clock.timeout(INIT_WAIT, rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(acp::AcpError {
+                code: -32000,
+                message: "Antigravity exited".into(),
+            }),
+            Err(_) => {
+                lock(&self.st).acp_waiters.remove(&id);
+                Err(acp::AcpError {
+                    code: -32000,
+                    message: "Antigravity did not answer an ACP request within 30 s".into(),
+                })
+            }
+        }
     }
 
     /// One control request to generation `n` and its answer (at most [`INIT_WAIT`]).
@@ -2013,7 +2423,8 @@ impl Driver {
                 offset: 0,
                 harness: session.harness,
                 session_id: session.id().to_owned(),
-                initialized: session.harness == Harness::Antigravity,
+                requested_session_id: session.id().to_owned(),
+                initialized: false,
                 started_at: wall(&self.cfg.clock),
                 why: None,
                 writer: tx.clone(),
@@ -2021,13 +2432,13 @@ impl Driver {
                 etag: st.etag.clone(),
                 model: models.default.clone(),
                 picked,
-                thinking: if session.harness == Harness::Antigravity {
-                    Thinking::Level(effort)
-                } else {
-                    Thinking::Unknown
-                },
+                thinking: Thinking::Unknown,
                 commands: None,
                 project_sig,
+                acp: AcpState {
+                    next_id: 1,
+                    ..AcpState::default()
+                },
             });
             if session.harness != Harness::Antigravity {
                 st.control_waiters.insert(init_id.clone(), init_tx);
@@ -2035,10 +2446,36 @@ impl Driver {
         });
         ctx.persisted.flush().await;
         self.start_gen_tasks(n, spawned.pid, spawned.since, stdout, stderr, 0, rx);
-        // Antigravity has no stdin `control_request` handshake and may emit its `init` event only once the first
-        // `{"event":"user",...}` prompt arrives: it is ready to take stdin as soon as it has spawned.
         if session.harness == Harness::Antigravity {
-            return Ok(n);
+            let me = self.arc();
+            let sess = session.clone();
+            let cwd = self.cfg.launch.cwd.clone();
+            let model_id = models.default.clone();
+            self.go(async move {
+                let verdict = me.acp_init(n, &sess, &cwd, &model_id, effort).await;
+                if let Err(why) = &verdict {
+                    tracing::warn!(gen = n, why = %why, "antigravity ACP not initialised");
+                    me.kill_gen(n, Why::Init).await;
+                }
+                me.with(Change::State, |st, _| {
+                    if verdict.is_ok()
+                        && let Some(g) = st.live.as_mut().filter(|g| g.n == n)
+                    {
+                        g.initialized = true;
+                    }
+                    st.init_verdict = Some((n, verdict));
+                });
+            });
+            self.wait_until(None, |s| {
+                s.init_verdict.as_ref().is_some_and(|(v, _)| *v == n) || s.cancelled(turn)
+            })
+            .await;
+            let st = lock(&self.st);
+            return match &st.init_verdict {
+                Some((v, Ok(()))) if *v == n => Ok(n),
+                Some((v, Err(e))) if *v == n => Err(GenError::Failed(e.clone())),
+                _ => Err(GenError::Canceled),
+            };
         }
         let _ = tx.send(Write {
             msg_id: keeper::new_msg_id(),
@@ -2077,6 +2514,84 @@ impl Driver {
             Some((v, Err(e))) if *v == n => Err(GenError::Failed(e.clone())),
             _ => Err(GenError::Canceled),
         }
+    }
+
+    /// Runs the Antigravity ACP handshake (`initialize` → `session/load` or `session/new` → `session/set_model`).
+    async fn acp_init(
+        &self,
+        n: u32,
+        session: &Session,
+        cwd: &str,
+        model_id: &str,
+        effort: Option<String>,
+    ) -> Result<(), String> {
+        self.acp_call(n, acp::initialize)
+            .await
+            .map_err(|e| format!("Antigravity initialize failed: {}", e.message))?;
+        let sid = if session.resume && !session.id().is_empty() {
+            self.with(Change::Progress, |st, _| {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
+                    g.acp.loading = true;
+                }
+            });
+            let loaded = self.acp_call(n, |id| acp::session_load(id, session.id(), cwd)).await;
+            self.with(Change::Progress, |st, _| {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
+                    g.acp.loading = false;
+                }
+            });
+            match loaded {
+                Ok(_) => session.id().to_owned(),
+                Err(e) => {
+                    tracing::warn!(
+                        gen = n,
+                        session = %session.id(),
+                        code = e.code,
+                        error = %e.message,
+                        "Antigravity session/load failed: creating a new session"
+                    );
+                    let created = self
+                        .acp_call(n, |id| acp::session_new(id, cwd))
+                        .await
+                        .map_err(|e| format!("Antigravity session/new failed: {}", e.message))?;
+                    created
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "Antigravity session/new returned no sessionId".to_owned())?
+                        .to_owned()
+                }
+            }
+        } else {
+            let created = self
+                .acp_call(n, |id| acp::session_new(id, cwd))
+                .await
+                .map_err(|e| format!("Antigravity session/new failed: {}", e.message))?;
+            created
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Antigravity session/new returned no sessionId".to_owned())?
+                .to_owned()
+        };
+        self.with(Change::State, |st, fx| {
+            if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
+                g.session_id.clone_from(&sid);
+                fx.push(Fx::MainTranscript(harness::main_transcript(Harness::Antigravity, &sid)));
+            }
+        });
+        if !model_id.is_empty() {
+            let slug = launch::antigravity_model(model_id, effort.as_deref());
+            self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
+                .await
+                .map_err(|e| format!("Antigravity session/set_model({slug}) failed: {}", e.message))?;
+            self.with(Change::Progress, |st, _| {
+                if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
+                    g.thinking = Thinking::Level(effort);
+                }
+            });
+        }
+        Ok(())
     }
 
     fn stopped_message(st: &St) -> String {
@@ -2320,20 +2835,25 @@ impl Driver {
             if !idle || images < at || st.compact_tried.is_some_and(|t| images <= t) {
                 return;
             }
-            let Some(g) = st.live.as_ref().filter(|g| g.initialized) else {
+            let Some(g) = st.live.as_mut().filter(|g| g.initialized) else {
                 return;
             };
             tracing::info!(images, at, "the conversation holds too many images: compacting");
             let id = agent_turn_id(&boot, g.n, g.offset, g.started_at);
             let command = harness::compact_command(g.harness);
+            let line = if g.harness == Harness::Antigravity {
+                let pid = g.next_acp_id();
+                g.acp.active_prompt = Some(pid);
+                g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                acp::session_prompt(pid, &g.session_id, command, &[])
+            } else {
+                prompt::user_line(&Value::String(command.to_owned()), &rfc3339(wall(&self.cfg.clock)))
+            };
             st.compact_tried = Some(images);
             // as a wake-up's turn, it is no pending input: it ends at its own `result`, and a person's message written
             // meanwhile is answered by the next one
             Self::open_agent_turn(st, fx, id);
-            fx.push(Fx::Stdin(prompt::user_line(
-                &Value::String(command.to_owned()),
-                &rfc3339(wall(&self.cfg.clock)),
-            )));
+            fx.push(Fx::Stdin(line));
         });
     }
 
@@ -2533,16 +3053,16 @@ impl Driver {
             }
             CommandBody::StopTask(t) => {
                 // one task (the app's activity panel): Claude Code is told to stop it; its end comes as the task's
-                // own events. Nothing to tell when no Claude Code runs.
+                // own events. Nothing to tell when no Claude Code/Qwen Code runs (Antigravity ACP has no stop_task RPC).
                 let told = self.with(Change::State, |st, fx| {
-                    let live = st.live.is_some();
-                    if live {
+                    let can_stop = st.live.as_ref().is_some_and(|g| g.harness != Harness::Antigravity);
+                    if can_stop {
                         fx.push(Fx::Stdin(control::stop_task(
                             &format!("stop-{}", Uuid::new_v4()),
                             &t.task_id,
                         )));
                     }
-                    live
+                    can_stop
                 });
                 tracing::info!(task = %t.task_id, told, "stop_task");
                 self.ack(
@@ -2665,7 +3185,7 @@ impl Driver {
     }
 
     /// Steps 1 to 3 of 10.2 for a new turn: the descriptor, the hold, the uploads; the message.
-    async fn prepare(&self, s: &StartTurn, replay: bool) -> Result<Vec<u8>, String> {
+    async fn prepare(&self, s: &StartTurn, replay: bool) -> Result<PreparedPrompt, String> {
         // 1: the descriptor (a change is applied at the next idle point) and the conversation's picked model; 2: a
         // hold is superseded (an agent turn just takes the message, 7.5). A replay's turn already runs: none applies.
         if !replay {
@@ -2673,8 +3193,13 @@ impl Driver {
                 Ok(d) => self.apply_descriptor(&d),
                 Err(e) => tracing::info!(error = %e, "descriptor not re-read"),
             }
-            // a hold is superseded first, so that what follows finds the generation free
-            if lock(&self.st).run == RunKind::Held {
+            // a hold is superseded first, so that what follows finds the generation free (Antigravity keeps its
+            // background tasks alive across steering `session/prompt` turns and has no `stop_task` control RPC)
+            let supersede = {
+                let st = lock(&self.st);
+                st.run == RunKind::Held && st.live.as_ref().is_none_or(|g| g.harness != Harness::Antigravity)
+            };
+            if supersede {
                 self.stop_tasks(self.cfg.clock.now() + SUPERSEDE_WAIT, "supersede")
                     .await;
             }
@@ -2682,7 +3207,7 @@ impl Driver {
             // conversation on a new one; so does one on another model that it cannot be switched to in place
             // ([`Driver::apply_model`] switches the others once the generation is there). While a turn or
             // background tasks run, the generation stays: the change waits for the next turn that finds it free.
-            let (free, stale, other, agy_live) = self.with(Change::State, |st, _| {
+            let (free, stale, other) = self.with(Change::State, |st, _| {
                 st.model.clone_from(&s.model);
                 st.thinking.clone_from(&s.thinking);
                 let free = st.turn.is_none() && st.tracker.is_empty();
@@ -2692,12 +3217,7 @@ impl Driver {
                     .as_ref()
                     .filter(|g| !g.runs(st.model.as_deref()))
                     .map(|g| (g.harness, g.model.clone()));
-                let agy_live = st
-                    .live
-                    .as_ref()
-                    .filter(|g| g.harness == Harness::Antigravity)
-                    .map(|g| (g.model.clone(), g.thinking.clone()));
-                (free, stale, other, agy_live)
+                (free, stale, other)
             });
             let mut end = free && stale;
             if free
@@ -2706,12 +3226,6 @@ impl Driver {
             {
                 let models = self.models().await?;
                 end = !in_place(&models, harness, &current, s.model.as_deref());
-            }
-            if free
-                && !end
-                && let Some((model, applied)) = agy_live
-            {
-                end = self.agy_effort_changed(&model, &applied, s.thinking.as_deref()).await?;
             }
             if end {
                 tracing::info!("configuration or model changed: generation ended before the turn");
@@ -2725,11 +3239,11 @@ impl Driver {
         if s.continue_last {
             // a continuation has no message: the harness is asked to go on from where its last turn was cut off
             return match s.harness {
-                magpie_api::Harness::Qwen => Ok(control::continue_last_turn(&format!(
+                magpie_api::Harness::Qwen => Ok(PreparedPrompt::Raw(control::continue_last_turn(&format!(
                     "{}{}",
                     control::CONTINUE_PREFIX,
                     Uuid::new_v4()
-                ))),
+                )))),
                 magpie_api::Harness::Claude => Err("Claude Code cannot go on from a turn that was cut off".to_owned()),
                 magpie_api::Harness::Antigravity => {
                     Err("Antigravity cannot go on from a turn that was cut off".to_owned())
@@ -2761,29 +3275,13 @@ impl Driver {
             None => text,
         };
         if s.harness == Harness::Antigravity {
-            Ok(prompt::antigravity_user_line(&text))
+            Ok(PreparedPrompt::Acp { text, images })
         } else {
-            Ok(prompt::user_line(&prompt::content(text, &images), &s.sent_at.to_wire()))
+            Ok(PreparedPrompt::Raw(prompt::user_line(
+                &prompt::content(text, &images),
+                &s.sent_at.to_wire(),
+            )))
         }
-    }
-
-    async fn agy_effort_changed(
-        &self,
-        model: &str,
-        applied: &Thinking,
-        thinking: Option<&str>,
-    ) -> Result<bool, String> {
-        let wanted = match thinking {
-            Some(l) => Some(l.to_owned()),
-            None => self
-                .models()
-                .await?
-                .models
-                .iter()
-                .find(|m| m.id == model)
-                .and_then(|m| m.reasoning.clone()),
-        };
-        Ok(*applied != Thinking::Level(wanted))
     }
 
     /// A message's attachments: its files and its images' originals written into `/workspace/uploads`, and what the
@@ -2816,7 +3314,10 @@ impl Driver {
             .materialise(&self.reporter.calls(), &items, &blob_deadline)
             .await?;
         let mut blocks = Vec::new();
-        for i in images.iter().filter(|_| harness == Harness::Claude) {
+        for i in images
+            .iter()
+            .filter(|_| matches!(harness, Harness::Claude | Harness::Antigravity))
+        {
             blocks.push(prompt::ImageBlock {
                 media_type: i.model_mime.clone(),
                 bytes: uploads::blob(&self.reporter.calls(), &i.model_blob, &blob_deadline).await?,
@@ -2973,7 +3474,7 @@ impl Driver {
             k
         } else {
             // 1-3, then 4: a generation; an interrupt, kill, release or pause ends the wait at once (7.8)
-            let line = tokio::select! {
+            let prepared_prompt = tokio::select! {
                 biased;
                 () = self.until_cancelled(Some(turn_id)) => {
                     self.cfg.uploads.sweep().await;
@@ -2993,6 +3494,20 @@ impl Driver {
                     if let Err(e) = self.apply_thinking(n, s.thinking.as_deref()).await {
                         return fail(self, e);
                     }
+                    let line = match prepared_prompt {
+                        PreparedPrompt::Raw(bytes) => bytes,
+                        PreparedPrompt::Acp { text, images } => {
+                            let built = self.with(Change::Progress, |st, _| {
+                                let g = st.live.as_mut().filter(|g| g.n == n)?;
+                                let pid = g.next_acp_id();
+                                Some(acp::session_prompt(pid, &g.session_id, &text, &images))
+                            });
+                            let Some(bytes) = built else {
+                                return fail(self, "Antigravity exited before the prompt was written".into());
+                            };
+                            bytes
+                        }
+                    };
                     if !replay && let Err(e) = self.save_message(n, seq, &line).await {
                         return fail(self, e);
                     }
@@ -3071,6 +3586,15 @@ impl Driver {
             }
             if !current {
                 st.pending_inputs = after;
+                if let Some(g) = st
+                    .live
+                    .as_mut()
+                    .filter(|g| g.n == n && g.harness == Harness::Antigravity)
+                    && let Some(pid) = acp::request_id(&line)
+                {
+                    g.acp.active_prompt = Some(pid);
+                    g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                }
                 let mut t = Turn::new(turn_id, TurnOrigin::Person, &self.cfg.clock);
                 t.handed = false;
                 if st.turn.as_ref().is_some_and(|t| t.origin == TurnOrigin::Agent) {
@@ -3146,20 +3670,21 @@ impl Driver {
             .ok()?;
             if t.interrupt_sent.is_some() && !was_handed {
                 tracing::info!(turn = %turn_id, "interrupt sent");
-                if let Some(pid) = st
+                let cancel = if let Some(sid) = st
                     .live
                     .as_ref()
                     .filter(|g| g.harness == Harness::Antigravity)
-                    .map(|g| g.pid)
+                    .map(|g| g.session_id.clone())
                 {
-                    fx.push(Fx::SigInt(pid));
+                    acp::session_cancel(&sid)
                 } else {
-                    let _ = w.send(Write {
-                        msg_id: keeper::new_msg_id(),
-                        bytes: control::interrupt(&format!("intr-{}", Uuid::new_v4())),
-                        done: None,
-                    });
-                }
+                    control::interrupt(&format!("intr-{}", Uuid::new_v4()))
+                };
+                let _ = w.send(Write {
+                    msg_id: keeper::new_msg_id(),
+                    bytes: cancel,
+                    done: None,
+                });
             }
             Some(rx)
         });
@@ -3364,14 +3889,17 @@ impl Driver {
     fn inject(&self, seq: u64, turn_id: Option<Uuid>, content: &Value) {
         let sent_at = rfc3339(wall(&self.cfg.clock));
         let lane = self.with(Change::State, |st, fx| {
-            let t = st.turn.as_ref()?;
-            let live = st.live.as_ref()?;
-            let running = turn_id == Some(t.id) && t.handed && t.interrupt_sent.is_none() && st.release.is_none();
-            if !running {
-                return None;
-            }
+            let t_id = st
+                .turn
+                .as_ref()
+                .filter(|t| turn_id == Some(t.id) && t.handed && t.interrupt_sent.is_none() && st.release.is_none())?
+                .id;
+            let live = st.live.as_mut()?;
             let message = if live.harness == Harness::Antigravity {
-                prompt::antigravity_user_line(&prompt::plain_text(content))
+                let pid = live.next_acp_id();
+                live.acp.active_prompt = Some(pid);
+                live.acp.activity_seq = live.acp.activity_seq.wrapping_add(1);
+                acp::session_prompt_from_content(pid, &live.session_id, content)
             } else {
                 prompt::user_line(content, &sent_at)
             };
@@ -3379,12 +3907,12 @@ impl Driver {
                 seq,
                 Delivered {
                     state: "injected".into(),
-                    turn_id: Some(t.id.to_string()),
+                    turn_id: Some(t_id.to_string()),
                     ..Delivered::default()
                 },
             );
             fx.push(Fx::Stdin(message));
-            Some(t.id)
+            Some(t_id)
         });
         match lane {
             Some(l) => {
@@ -3601,6 +4129,7 @@ impl Driver {
                     offset: g.stdout_offset,
                     harness: g.harness,
                     session_id: sid.clone(),
+                    requested_session_id: sid.clone(),
                     initialized: g.initialized,
                     started_at: OffsetDateTime::parse(&g.started_at, &time::format_description::well_known::Rfc3339)
                         .unwrap_or_else(|_| wall(&self.cfg.clock)),
@@ -3618,6 +4147,10 @@ impl Driver {
                     thinking: Thinking::Unknown,
                     commands: None,
                     project_sig: managed::project_fingerprint(&self.cfg.project_dir),
+                    acp: AcpState {
+                        next_id: 1000,
+                        ..AcpState::default()
+                    },
                 });
                 // the model the conversation was on (the next start_turn says it again)
                 st.model = g.picked.then(|| g.model.clone());
@@ -3672,6 +4205,16 @@ fn prune(d: &mut BTreeMap<u64, Delivered>) {
             d.remove(k);
         }
     }
+}
+
+/// A prepared turn prompt: raw NDJSON bytes (Claude/Qwen) or ACP prompt parts (Antigravity, framed once the
+/// generation's `sessionId` and next JSON-RPC `id` are known).
+enum PreparedPrompt {
+    Raw(Vec<u8>),
+    Acp {
+        text: String,
+        images: Vec<prompt::ImageBlock>,
+    },
 }
 
 /// What step 5 of `start_turn` found.
@@ -3921,8 +4464,10 @@ impl Agent for Driver {
                 if st.turn.is_some() {
                     st.set_run(RunKind::Stopping);
                 }
-                for id in st.tracker.event_ids() {
-                    fx.push(Fx::Stdin(control::stop_task(&format!("stop-{}", Uuid::new_v4()), &id)));
+                if st.live.as_ref().is_some_and(|g| g.harness != Harness::Antigravity) {
+                    for id in st.tracker.event_ids() {
+                        fx.push(Fx::Stdin(control::stop_task(&format!("stop-{}", Uuid::new_v4()), &id)));
+                    }
                 }
                 open
             });

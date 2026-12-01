@@ -250,6 +250,7 @@ impl ControlServer for FakeSupervisor {
             boot_id: m.state.supervisor.boot_id.clone(),
             busy: Self::busy_now(&m),
             state: m.run.state,
+            background_tasks: m.run.tasks,
         })
     }
 
