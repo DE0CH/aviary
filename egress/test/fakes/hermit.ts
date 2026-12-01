@@ -93,6 +93,7 @@ export class FakeHermit {
       source: o.source ?? "127.0.0.1",
       expiresAt: o.expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
       person: o.person ?? "staff@example.org",
+      ...(o.projectId ? { projectId: o.projectId } : {}),
     };
     return { token: signToken(o.key ?? this.keys[0]!, claims), claims };
   }

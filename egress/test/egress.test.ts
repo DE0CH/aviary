@@ -404,6 +404,14 @@ test("tokens: hermit's hst1 codec, expiry, kid and signature; the address a requ
   assert.deepEqual(keys.verify(flipped, now), { error: "bad_signature" });
   assert.deepEqual(keys.verify(h.token({ key: signingKey(masterKey(8)) }).token, now), { error: "unknown_kid" });
   for (const bad of ["", "hst1", "hst1.07.AA.AA", "hst2.7.AA.AA", token + ".x", token.replace("hst1.7.", "hst1.7.!")]) assert.deepEqual(keys.verify(bad, now), { error: "malformed" }, bad);
+
+  // v2 token carrying a verified project id (shared project resources)
+  const projId = "019a0000-0000-7000-8000-000000000042";
+  const proj = h.token({ key, person: "staff@example.org", source: "192.0.2.9", projectId: projId });
+  assert.deepEqual(keys.verify(proj.token, now), { claims: proj.claims });
+  assert.equal(proj.claims.projectId, projId);
+  const projFlipped = proj.token.slice(0, -3) + (proj.token.at(-3) === "A" ? "B" : "A") + proj.token.slice(-2);
+  assert.deepEqual(keys.verify(projFlipped, now), { error: "bad_signature" });
 });
 
 test("liveness: revoked within 30 s, a 404 refuses, a hermit outage never refuses a valid token, a new kid is learnt, an empty key set is a failed fetch", async () => {
@@ -586,6 +594,7 @@ const FORGED = {
   "aviary-admin": "forged@example.org",
   "aviary-sandbox-id": "00000000-0000-7000-8000-000000000000",
   "aviary-sandbox-person": "forged@example.org",
+  "aviary-sandbox-project": "00000000-0000-7000-8000-00000000beef",
 };
 
 test("magpie and hermit: /v1/sandbox/** only, the verified identity and the pair bearer added, the client's stripped, no log row", async () => {
@@ -603,6 +612,7 @@ test("magpie and hermit: /v1/sandbox/** only, the verified identity and the pair
   assert.equal(got.headers["aviary-sandbox-id"], s.claims.sandboxId);
   assert.equal(got.headers["aviary-sandbox-conversation"], s.claims.conversationId);
   assert.equal(got.headers["aviary-sandbox-person"], "staff.mixed@example.org");
+  assert.equal(got.headers["aviary-sandbox-project"], undefined, "forged project header stripped on standalone token");
   assert.equal(got.headers["aviary-request"], rid);
   assert.equal(got.headers["aviary-protocol"], "magpie-sandbox=1");
   assert.equal(got.headers["aviary-lease"], "0190f6c2-0000-4000-8000-00000000c0de");
@@ -1030,6 +1040,7 @@ test("sandbox route (labels): its credential injected, the conversation header s
   assert.equal(h["x-jarvis-conversation"], sb.claims.conversationId);
   assert.equal(h["aviary-sandbox-conversation"], sb.claims.conversationId);
   assert.equal(h["aviary-sandbox-person"], "staff@example.org");
+  assert.equal(h["aviary-sandbox-project"], undefined);
   for (const k of ["authorization", "x-api-key", "aviary-person", "aviary-admin"]) assert.equal(h[k], undefined, k);
   // also by its name with port 80, and case-insensitively
   assert.equal((await http("http://LABELS:80/api/v1/designs", { headers: pa() })).status, 200);
@@ -1047,6 +1058,24 @@ test("sandbox route (labels): its credential injected, the conversation header s
   assert.deepEqual(lr.map((x) => [x.method, x.status, x.decision]).slice(0, 2), [["PATCH", 200, "allow"], ["GET", 200, "allow"]]);
   assert.equal(lr.filter((x) => x.decision === "deny:path").length, 5);
   assert.ok(lr.every((x) => x.host === "127.0.0.1" && x.conversation_id === sb.claims.conversationId));
+});
+
+test("sandbox route: v2 project token injects verified Aviary-Sandbox-Project and replaces any forged header", async () => {
+  const projId = "019a0000-0000-7000-8000-000000000077";
+  const projSb = hermit.token({ projectId: projId });
+  const pr = await http("http://labels/api/v1/designs", { headers: { "proxy-authorization": basic(projSb.token), ...FORGED } });
+  assert.equal(pr.status, 200);
+  const ph = JSON.parse(pr.body).headers;
+  assert.equal(ph["aviary-sandbox-project"], projId);
+  assert.equal(ph["aviary-sandbox-conversation"], projSb.claims.conversationId);
+  // model route still strips every aviary-* header including aviary-sandbox-project
+  const mr = await http("http://model/v1/messages", {
+    method: "POST",
+    headers: { "proxy-authorization": basic(projSb.token), ...FORGED, "content-type": "application/json" },
+    body: JSON.stringify({ model: "vendor/claude-x", messages: [] }),
+  });
+  assert.equal(mr.status, 200);
+  assert.equal(upLastHeaders["aviary-sandbox-project"], undefined);
 });
 
 test("tools route: a failed call keeps why it failed and what was asked, shortened; a call that worked keeps neither", async () => {

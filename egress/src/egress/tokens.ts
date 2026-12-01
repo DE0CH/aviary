@@ -14,8 +14,10 @@ import { uuidv7 } from "./ids.ts";
 export const PROXY_REALM = 'Basic realm="aviary-gateway"';
 const PREFIX = "hst1";
 const PAYLOAD_VERSION = 1;
+const PAYLOAD_VERSION_PROJECT = 2;
 const CONTEXT = Buffer.from("hermit-sandbox-token\0", "latin1");
 const FIXED_LEN = 1 + 16 + 16 + 4 + 8;
+const FIXED_LEN_V2 = FIXED_LEN + 16;
 const MAX_TOKEN_LEN = 600;
 const B64URL = /^[A-Za-z0-9_-]*$/;
 
@@ -29,6 +31,8 @@ export interface Claims {
   expiresAt: number;
   /** the owner's trimmed, lowercased email */
   person: string;
+  /** project id when this sandbox belongs to a project (payload version 2) */
+  projectId?: string;
 }
 
 export type VerifyError = "malformed" | "unknown_kid" | "bad_signature" | "expired";
@@ -94,10 +98,22 @@ export function peekKid(token: string): number | null {
 }
 
 function decodeClaims(b: Buffer): Claims | null {
-  if (b.length <= FIXED_LEN || b.length > FIXED_LEN + 254 || b[0] !== PAYLOAD_VERSION) return null;
+  const version = b[0];
+  let personOff: number;
+  let projectId: string | undefined;
+  if (version === PAYLOAD_VERSION) {
+    personOff = FIXED_LEN;
+  } else if (version === PAYLOAD_VERSION_PROJECT) {
+    if (b.length <= FIXED_LEN_V2) return null;
+    projectId = uuidOf(b.subarray(FIXED_LEN, FIXED_LEN_V2));
+    personOff = FIXED_LEN_V2;
+  } else {
+    return null;
+  }
+  if (b.length <= personOff || b.length > personOff + 254) return null;
   let person: string;
   try {
-    person = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(FIXED_LEN));
+    person = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(personOff));
   } catch {
     return null;
   }
@@ -108,6 +124,7 @@ function decodeClaims(b: Buffer): Claims | null {
     source: [...b.subarray(33, 37)].join("."),
     expiresAt: exp > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(exp),
     person,
+    ...(projectId ? { projectId } : {}),
   };
 }
 
@@ -175,13 +192,16 @@ export function signingKey(entry: string): { kid: number; privateKey: KeyObject;
 /** Signs a token for `claims` (tests and the CI fake hermit). */
 export function signToken(key: { kid: number; privateKey: KeyObject }, c: Claims): string {
   const person = Buffer.from(c.person, "utf8");
-  const b = Buffer.alloc(FIXED_LEN + person.length);
-  b[0] = PAYLOAD_VERSION;
+  const hasProject = Boolean(c.projectId);
+  const fixed = hasProject ? FIXED_LEN_V2 : FIXED_LEN;
+  const b = Buffer.alloc(fixed + person.length);
+  b[0] = hasProject ? PAYLOAD_VERSION_PROJECT : PAYLOAD_VERSION;
   Buffer.from(c.sandboxId.replace(/-/g, ""), "hex").copy(b, 1);
   Buffer.from(c.conversationId.replace(/-/g, ""), "hex").copy(b, 17);
   Buffer.from(c.source.split(".").map(Number)).copy(b, 33);
   b.writeBigUInt64BE(BigInt(c.expiresAt), 37);
-  person.copy(b, FIXED_LEN);
+  if (c.projectId) Buffer.from(c.projectId.replace(/-/g, ""), "hex").copy(b, FIXED_LEN);
+  person.copy(b, fixed);
   const sig = edSign(null, Buffer.concat([CONTEXT, b]), key.privateKey);
   return `${PREFIX}.${key.kid}.${b.toString("base64url")}.${sig.toString("base64url")}`;
 }
