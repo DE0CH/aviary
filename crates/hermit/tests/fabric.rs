@@ -2905,7 +2905,7 @@ async fn spot_interruption_retires_host_and_evacuates_sandboxes_to_s3() {
         "host should retire on spot interruption: {rep:?}"
     );
     let host_row = ::hermit::fabric::hosts::get(&rig.h.pool(), &a).await.unwrap().unwrap();
-    assert_eq!(host_row.status, HostStatus::Retiring);
+    assert_eq!(host_row.status, ::hermit::fabric::hosts::HostStatus::Retiring);
     assert_eq!(host_row.retire_by.as_deref(), Some("spot"));
 
     // Both sandboxes are evacuated to S3 (host cleared).
