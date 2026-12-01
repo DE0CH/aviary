@@ -30,6 +30,11 @@ pub fn seal_key() -> Option<String> {
     std::env::var("SBX_SEAL_KEY").ok()
 }
 
+/// `SBX_IMDS_ADDR` (tests only): override the EC2 `IMDSv2` endpoint (`169.254.169.254:80`).
+pub fn imds_addr() -> Option<String> {
+    std::env::var("SBX_IMDS_ADDR").ok()
+}
+
 /// The S3 stages' credentials (s3.rs): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
 /// `AWS_DEFAULT_REGION`, and `SBX_S3_ENDPOINT` (tests: another endpoint, path-style).
 pub fn s3_env() -> [Option<String>; 5] {

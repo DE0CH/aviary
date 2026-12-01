@@ -376,6 +376,7 @@ impl Server for HostSim {
             boot_id: self.boot_id.clone(),
             started_at: self.started_at.clone(),
             jfs_mounted: (!self.gateway()).then_some(true),
+            spot_interrupted: false,
             sandboxes,
             sandboxd: Daemon {
                 implementation: "fake-sandboxd".into(),

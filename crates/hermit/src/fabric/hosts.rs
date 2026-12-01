@@ -96,6 +96,8 @@ pub struct HostInfo {
     pub jfs_mounted: Option<bool>,
     /// Since when an active host reports its mount missing (unix ms), `None` while it is there.
     pub jfs_unmounted_since: Option<i64>,
+    /// Whether AWS EC2 `IMDSv2` issued a Spot interruption notice for this host.
+    pub spot_interrupted: bool,
     /// sandboxd's own RSS and budget, bytes.
     pub sandboxd_rss: Option<u64>,
     pub sandboxd_budget: Option<u64>,
@@ -143,6 +145,7 @@ impl HostInfo {
             egress_targets: h.egress_targets.clone(),
             jfs_mounted: h.jfs_mounted,
             jfs_unmounted_since: prev.and_then(|p| p.jfs_unmounted_since),
+            spot_interrupted: h.spot_interrupted,
             sandboxd_rss: Some(h.sandboxd.memory.rss),
             sandboxd_budget: Some(h.sandboxd.memory.budget),
             active_at: prev.and_then(|p| p.active_at),
