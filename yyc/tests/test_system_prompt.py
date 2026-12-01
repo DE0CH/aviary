@@ -100,5 +100,25 @@ class VideoSkill(unittest.TestCase):
         self.assertIn("never write work files into `/drive`", self.text)
 
 
+class ProjectMemorySkill(unittest.TestCase):
+    """Personal projects (/project): the sandbox rules point to /project and the project-memory skill teaches
+    updating /project/MEMORY.md and recalling sibling conversations via magpie's project search API."""
+
+    def setUp(self):
+        with open(os.path.join(HERMIT, "skills", "project-memory", "SKILL.md"), encoding="utf-8") as f:
+            self.text = " ".join(f.read().split())
+
+    def test_project_context_and_recall_endpoints(self):
+        self.assertIn("/project/AGENTS.md", self.text)
+        self.assertIn("/project/MEMORY.md", self.text)
+        self.assertIn("http://magpie/v1/sandbox/project/search", self.text)
+
+    def test_sandbox_rules_name_project_folder(self):
+        with open(os.path.join(HERMIT, "sandbox-rules.md"), encoding="utf-8") as f:
+            rules = " ".join(f.read().split())
+        self.assertIn("/project", rules)
+        self.assertIn("project-memory", rules)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1411,7 +1411,8 @@ impl Server for FakeHermit {
         q: hermit_api::workspaces::PatchProjectUploadQuery,
         body: axum::body::Body,
     ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
-        let chunk = axum::body::to_bytes(body, hermit_api::workspaces::PROJECT_UPLOAD_CHUNK_MAX_BYTES as usize)
+        let max_chunk = usize::try_from(hermit_api::workspaces::PROJECT_UPLOAD_CHUNK_MAX_BYTES).unwrap_or(usize::MAX);
+        let chunk = axum::body::to_bytes(body, max_chunk)
             .await
             .map_err(|_| error::api(413, codes::TOO_LARGE, "chunk too large"))?;
         let mut m = self.lock();
@@ -1432,8 +1433,9 @@ impl Server for FakeHermit {
         let path = u.path.clone();
         let length = u.length;
         if offset == length {
-            let done = m.project_uploads.remove(&uid).unwrap();
-            if let Some(ws) = m.workspaces.get_mut(&pid) {
+            if let Some(done) = m.project_uploads.remove(&uid)
+                && let Some(ws) = m.workspaces.get_mut(&pid)
+            {
                 ws.files.insert(done.path, (done.bytes, Timestamp::now()));
             }
             return Ok(hermit_api::workspaces::ProjectUpload {
