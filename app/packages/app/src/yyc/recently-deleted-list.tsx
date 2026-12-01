@@ -1,52 +1,157 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { FlatList, Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import { Folder } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import { SIDEBAR_ROW_LINE_HEIGHT } from "@/styles/density";
+import type { Theme } from "@/styles/theme";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { buildPurgeProjectConfirm } from "@/yyc/projects/project-lifecycle";
+import { purgeProject, type YycProject } from "@/yyc/projects/projects-api";
+import { useProjectsStore } from "@/yyc/projects/projects-store";
+import {
+  buildRecentlyDeletedEntries,
+  formatDeletedProjectMeta,
+  type RecentlyDeletedEntry,
+} from "./recently-deleted-model";
 
-const RETENTION_DAYS = 30;
-
-function daysLeft(archivedAt: Date | null): number | null {
-  if (!archivedAt) return null;
-  const purgeAt = archivedAt.getTime() + RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  return Math.max(0, Math.ceil((purgeAt - Date.now()) / (24 * 60 * 60 * 1000)));
-}
+const ThemedFolder = withUnistyles(Folder);
+const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /**
- * 最近刪除 (Recently deleted, docs/paseo-ui.md): what was deleted in the last 30 days, each with 還原 (back to the
- * list) and 永久刪除 (gone for good, its files too). Paseo's History list opens an archived agent instead; here a
- * deleted conversation is only restored or removed.
+ * 最近刪除 (Recently deleted, docs/paseo-ui.md): projects and conversations deleted in the last
+ * 30 days, each with 還原 (back to the active sidebar — for a project, restores the entire project,
+ * its shared memory/files, and the conversations deleted with it) and 永久刪除 (gone for good).
  */
 export function RecentlyDeletedList({
   agents,
+  projects = [],
+  search = "",
   onChanged,
 }: {
   agents: AggregatedAgent[];
+  projects?: YycProject[];
+  search?: string;
   onChanged: () => void;
 }) {
+  const entries = useMemo(
+    () => buildRecentlyDeletedEntries({ projects, agents, search }),
+    [agents, projects, search],
+  );
+
   return (
-    <FlatList
-      data={agents}
-      keyExtractor={(agent) => `${agent.serverId}:${agent.id}`}
-      renderItem={({ item }) => <RecentlyDeletedRow agent={item} onChanged={onChanged} />}
+    <FlatList<RecentlyDeletedEntry<AggregatedAgent>>
+      data={entries}
+      keyExtractor={(entry) => entry.key}
+      renderItem={({ item }) =>
+        item.kind === "project" ? (
+          <RecentlyDeletedProjectRow
+            project={item.project}
+            daysLeft={item.daysLeft}
+            onChanged={onChanged}
+          />
+        ) : (
+          <RecentlyDeletedConversationRow
+            agent={item.agent}
+            daysLeft={item.daysLeft}
+            onChanged={onChanged}
+          />
+        )
+      }
       contentContainerStyle={styles.list}
     />
   );
 }
 
-function RecentlyDeletedRow({ agent, onChanged }: { agent: AggregatedAgent; onChanged: () => void }) {
+function RecentlyDeletedProjectRow({
+  project,
+  daysLeft,
+  onChanged,
+}: {
+  project: YycProject;
+  daysLeft: number | null;
+  onChanged: () => void;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const restoreProject = useProjectsStore((s) => s.restore);
+  const [busy, setBusy] = useState(false);
+
+  const handleRestore = useCallback(async () => {
+    setBusy(true);
+    try {
+      await restoreProject(project.id);
+      onChanged();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [onChanged, project.id, restoreProject, toast]);
+
+  const handleDeleteForGood = useCallback(async () => {
+    const confirmed = await confirmDialog(buildPurgeProjectConfirm(project));
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      await purgeProject(project.id);
+      onChanged();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [onChanged, project, toast]);
+
+  const meta = formatDeletedProjectMeta({
+    conversationCount: project.conversationCount ?? 0,
+    daysLeft,
+  });
+
+  return (
+    <View style={styles.row} testID={`recently-deleted-project-row-${project.id}`}>
+      <View style={styles.iconSlot}>
+        <ThemedFolder size={16} uniProps={mutedColor} />
+      </View>
+      <View style={styles.text}>
+        <Text style={styles.title} numberOfLines={1}>
+          {project.name}
+        </Text>
+        <Text style={styles.meta}>{meta}</Text>
+      </View>
+      <Button variant="secondary" size="sm" onPress={() => void handleRestore()} disabled={busy}>
+        {t("conversation.deleted.restore")}
+      </Button>
+      <Button variant="ghost" size="sm" onPress={() => void handleDeleteForGood()} disabled={busy}>
+        {t("conversation.deleted.deleteForGood")}
+      </Button>
+    </View>
+  );
+}
+
+function RecentlyDeletedConversationRow({
+  agent,
+  daysLeft,
+  onChanged,
+}: {
+  agent: AggregatedAgent;
+  daysLeft: number | null;
+  onChanged: () => void;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const left = daysLeft(agent.archivedAt ?? null);
 
   const run = useCallback(
-    async (action: (client: NonNullable<ReturnType<ReturnType<typeof getHostRuntimeStore>["getClient"]>>) => Promise<unknown>) => {
+    async (
+      action: (
+        client: NonNullable<ReturnType<ReturnType<typeof getHostRuntimeStore>["getClient"]>>,
+      ) => Promise<unknown>,
+    ) => {
       const client = getHostRuntimeStore().getClient(agent.serverId);
       if (!client) return;
       setBusy(true);
@@ -80,8 +185,8 @@ function RecentlyDeletedRow({ agent, onChanged }: { agent: AggregatedAgent; onCh
         <Text style={styles.title} numberOfLines={1}>
           {agent.title ?? t("agentList.fallbackTitle")}
         </Text>
-        {left !== null ? (
-          <Text style={styles.meta}>{t("conversation.deleted.daysLeft", { count: left })}</Text>
+        {daysLeft !== null ? (
+          <Text style={styles.meta}>{t("conversation.deleted.daysLeft", { count: daysLeft })}</Text>
         ) : null}
       </View>
       <Button variant="secondary" size="sm" onPress={() => void restore()} disabled={busy}>
@@ -110,6 +215,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
+  },
+  iconSlot: {
+    width: 22,
+    alignItems: "center",
+    justifyContent: "center",
   },
   text: {
     flex: 1,

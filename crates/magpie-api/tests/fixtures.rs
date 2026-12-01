@@ -127,7 +127,11 @@ fn check_route(id: &str, f: &serde_json::Value) {
         "stop_task" => check::<NoQuery, Json<Empty>, Json<Empty>>(id, f),
         "admin_schedules" => check::<NoQuery, NoBody, Json<AdminSchedules>>(id, f),
         "admin_schedules_pause" => check::<NoQuery, Json<PauseAll>, Json<AdminSchedules>>(id, f),
-        "list_projects" => check::<NoQuery, NoBody, Json<magpie_api::projects::ProjectList>>(id, f),
+        "list_projects" => {
+            check::<Json<magpie_api::projects::ProjectListQuery>, NoBody, Json<magpie_api::projects::ProjectList>>(
+                id, f,
+            );
+        }
         "create_project" => {
             check::<NoQuery, Json<magpie_api::projects::CreateProjectRequest>, Json<magpie_api::projects::Project>>(
                 id, f,
@@ -139,7 +143,9 @@ fn check_route(id: &str, f: &serde_json::Value) {
                 id, f,
             );
         }
-        "delete_project" => check::<NoQuery, NoBody, NoContent>(id, f),
+        "delete_project" => check::<NoQuery, Json<Empty>, Json<magpie_api::projects::Project>>(id, f),
+        "restore_project" => check::<NoQuery, Json<Empty>, Json<magpie_api::projects::Project>>(id, f),
+        "purge_project" => check::<NoQuery, NoBody, NoContent>(id, f),
         "project_files" => check::<
             Json<magpie_api::projects::ProjectFilesQuery>,
             NoBody,

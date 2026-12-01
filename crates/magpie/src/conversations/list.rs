@@ -140,12 +140,18 @@ impl Page<'_> {
                 .await?
             }
             ListState::Deleted => {
+                // Conversations inside a deleted project are represented by the deleted project entry itself in
+                // Recently deleted (restoring the project restores them together); only standalone conversations or
+                // conversations deleted individually inside an active project appear here.
                 db.query(
-                    "select id, deleted_at as k from conversations
-                     where person = $1 and deleted_at is not null
-                       and ($2::timestamptz is null or (deleted_at, id) < ($2, $3))
-                       and ($5::text is null or title ilike $5)
-                     order by deleted_at desc, id desc limit $4",
+                    "select c.id, c.deleted_at as k from conversations c
+                     where c.person = $1 and c.deleted_at is not null
+                       and (c.project_id is null or exists (
+                         select 1 from projects p where p.id = c.project_id and p.deleted_at is null
+                       ))
+                       and ($2::timestamptz is null or (c.deleted_at, c.id) < ($2, $3))
+                       and ($5::text is null or c.title ilike $5)
+                     order by c.deleted_at desc, c.id desc limit $4",
                     &[&person, &after_t, &after_id, &fetch, &self.search],
                 )
                 .await?

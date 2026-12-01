@@ -20,6 +20,7 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router, useLocalSearchParams, type Href } from "expo-router";
+import { useIsFocused } from "expo-router/react-navigation";
 import {
   Check,
   Download,
@@ -44,13 +45,14 @@ import {
 } from "@/composer/editing-session";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { NewWorkspaceScreen } from "@/screens/new-workspace-screen";
-import { buildNewWorkspaceDraftKey } from "@/stores/draft-keys";
+import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
 import { openWorkspaceFromList } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { density, SIDEBAR_ROW_LINE_HEIGHT } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useSharingAvailable } from "@/yyc/me";
+import { buildDeleteProjectConfirm } from "./project-lifecycle";
 import {
   deleteProjectFile,
   listProjectFiles,
@@ -306,13 +308,7 @@ export function ProjectHomeScreen() {
 
   const handleDeleteProject = async () => {
     if (!project) return;
-    const ok = await confirmDialog({
-      title: `刪除專案「${project.name}」？`,
-      message: "專案內的共享記憶與檔案將會移除；原有對話會保留。",
-      confirmLabel: "刪除",
-      cancelLabel: "取消",
-      destructive: true,
-    });
+    const ok = await confirmDialog(buildDeleteProjectConfirm(project));
     if (!ok) return;
     try {
       await removeProject(project.id);
@@ -322,8 +318,23 @@ export function ProjectHomeScreen() {
     }
   };
 
-  const draftId = `project-${projectId}`;
-  const draftKey = buildNewWorkspaceDraftKey(draftId);
+  // Every visit to a project page gets its own fresh draftId so starting a 2nd/3rd session
+  // never collides with a previous conversation's idempotencyKey or creationResult.
+  const isFocused = useIsFocused();
+  const [composerDraftId, setComposerDraftId] = useState(() => generateDraftId());
+  const prevFocusedRef = useRef(isFocused);
+  const prevProjectIdRef = useRef(projectId);
+  useEffect(() => {
+    const projectChanged = prevProjectIdRef.current !== projectId;
+    const refocused = isFocused && !prevFocusedRef.current;
+    prevProjectIdRef.current = projectId;
+    prevFocusedRef.current = isFocused;
+    if (projectChanged || refocused) {
+      setComposerDraftId(generateDraftId());
+    }
+  }, [isFocused, projectId]);
+
+  const draftKey = buildNewWorkspaceDraftKey(composerDraftId);
   const sessionTabIds = useMemo(() => [draftKey], [draftKey]);
 
   const title = project?.name ?? "專案";
@@ -462,10 +473,10 @@ export function ProjectHomeScreen() {
                 >
                   <ComposerEditingScope tabId={draftKey} targetKey={draftKey}>
                     <NewWorkspaceScreen
-                      key={`project-composer-${projectId}`}
+                      key={`project-composer-${projectId}-${composerDraftId}`}
                       serverId=""
                       aviaryProjectId={projectId}
-                      draftId={draftId}
+                      draftId={composerDraftId}
                       embeddedInProjectHome
                     />
                   </ComposerEditingScope>

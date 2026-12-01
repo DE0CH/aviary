@@ -10,6 +10,8 @@ export interface YycProject {
   name: string;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string | null;
+  purgeAt?: string | null;
   conversationCount?: number;
 }
 
@@ -31,6 +33,11 @@ export async function listProjects(): Promise<YycProject[]> {
   return res?.projects ?? [];
 }
 
+export async function listDeletedProjects(): Promise<YycProject[]> {
+  const res = await api<{ projects?: YycProject[] }>("/api/jarvis/projects?state=deleted");
+  return res?.projects ?? [];
+}
+
 export async function createProject(name: string): Promise<YycProject> {
   return api<YycProject>("/api/jarvis/projects", {
     method: "POST",
@@ -45,7 +52,22 @@ export async function renameProject(projectId: string, name: string): Promise<Yy
   });
 }
 
-export async function deleteProject(projectId: string): Promise<void> {
+/** Soft-delete a project (and its active conversations) into Recently deleted (30-day retention). */
+export async function deleteProject(projectId: string): Promise<YycProject> {
+  return api<YycProject>(`/api/jarvis/projects/${encodeURIComponent(projectId)}/delete`, {
+    method: "POST",
+  });
+}
+
+/** Restore a soft-deleted project (and conversations deleted with it) out of Recently deleted. */
+export async function restoreProject(projectId: string): Promise<YycProject> {
+  return api<YycProject>(`/api/jarvis/projects/${encodeURIComponent(projectId)}/restore`, {
+    method: "POST",
+  });
+}
+
+/** Permanently purge a project in Recently deleted (and its conversations, shares, and files). */
+export async function purgeProject(projectId: string): Promise<void> {
   await api<null>(`/api/jarvis/projects/${encodeURIComponent(projectId)}`, {
     method: "DELETE",
   });

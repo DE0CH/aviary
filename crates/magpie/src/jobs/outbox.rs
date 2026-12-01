@@ -48,6 +48,12 @@ pub enum Item {
         #[serde(rename = "workspaceId")]
         workspace_id: Uuid,
     },
+    /// `DELETE /v1/projects/{pid}`.
+    DeleteProject {
+        /// The project folder (a purged project or a revoked/purged project share snapshot).
+        #[serde(rename = "projectId")]
+        project_id: Uuid,
+    },
 }
 
 impl Item {
@@ -55,6 +61,7 @@ impl Item {
         match self {
             Item::ReleaseSandbox { .. } => "release_sandbox",
             Item::DeleteWorkspace { .. } => "delete_workspace",
+            Item::DeleteProject { .. } => "delete_project",
         }
     }
 
@@ -140,6 +147,7 @@ impl Deliver for Hermit {
                 .await
                 .map(|_| ()),
             Item::DeleteWorkspace { workspace_id } => self.0.delete_workspace(*workspace_id).await,
+            Item::DeleteProject { project_id } => self.0.delete_project(*project_id).await,
         };
         match res {
             Ok(()) => Outcome::Done,

@@ -117,13 +117,27 @@ pub async fn delete(pool: &Pool, person: &Person, id: Uuid) -> Result<Conversati
 /// M6 `POST …/restore`: out of Recently deleted (idempotent).
 ///
 /// # Errors
-/// 403 `view_as_read_only`, 404; a statement error.
+/// 403 `view_as_read_only`, 404, 409 `project_deleted`; a statement error.
 pub async fn restore(pool: &Pool, person: &Person, id: Uuid) -> Result<Conversation> {
     person.refuse_view_as()?;
     aviary_pg::tx!(pool, |t| -> Result<()> {
         let c = lock(t, &person.email, id).await?;
         if c.deleted_at.is_none() {
             return Ok(());
+        }
+        let parent_deleted = t
+            .query_opt(
+                "select 1 from conversations c
+                 join projects p on p.id = c.project_id
+                 where c.id = $1 and p.deleted_at is not null",
+                &[&id],
+            )
+            .await?;
+        if parent_deleted.is_some() {
+            return Err(Error::code(
+                ErrorCode::ProjectDeleted,
+                "restore the project before restoring its conversations",
+            ));
         }
         t.execute("update conversations set deleted_at = null where id = $1", &[&id])
             .await?;

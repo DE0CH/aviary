@@ -10,6 +10,9 @@ import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { RecentlyDeletedList } from "@/yyc/recently-deleted-list";
+import { buildRecentlyDeletedEntries } from "@/yyc/recently-deleted-model";
+import { useProjectsAvailable } from "@/yyc/me";
+import { listDeletedProjects, type YycProject } from "@/yyc/projects/projects-api";
 import { SearchField } from "@/components/ui/search-field";
 import { HostFilter } from "@/components/hosts/host-filter";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
@@ -75,6 +78,9 @@ function SessionsScreenContent() {
   const { t } = useTranslation();
   const importSession = useImportSession();
   const hosts = useHosts();
+  const projectsAvailable = useProjectsAvailable();
+  const [deletedProjects, setDeletedProjects] = useState<YycProject[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(projectsAvailable);
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [searchInput, setSearchInput] = useState("");
   const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
@@ -96,6 +102,26 @@ function SessionsScreenContent() {
   });
   const isSearching = isSearchSupported && search.length > 0;
 
+  const refreshDeletedProjects = useCallback(async () => {
+    if (!projectsAvailable) {
+      setDeletedProjects([]);
+      setLoadingProjects(false);
+      return;
+    }
+    try {
+      const list = await listDeletedProjects();
+      setDeletedProjects(list);
+    } catch {
+      // Keep previous list on transient error; conversation list still renders.
+    } finally {
+      setLoadingProjects(false);
+    }
+  }, [projectsAvailable]);
+
+  useEffect(() => {
+    void refreshDeletedProjects();
+  }, [refreshDeletedProjects]);
+
   useEffect(() => {
     if (
       selectedHost !== ALL_HOSTS_OPTION_ID &&
@@ -109,8 +135,17 @@ function SessionsScreenContent() {
 
   const handleRefresh = useCallback(() => {
     setIsManualRefresh(true);
-    void refreshAll().finally(() => setIsManualRefresh(false));
-  }, [refreshAll]);
+    void Promise.all([refreshAll(), refreshDeletedProjects()]).finally(() =>
+      setIsManualRefresh(false),
+    );
+  }, [refreshAll, refreshDeletedProjects]);
+
+  const matchingDeletedEntries = useMemo(
+    () => buildRecentlyDeletedEntries({ projects: deletedProjects, agents, search }),
+    [agents, deletedProjects, search],
+  );
+  const stillInitialLoading = isInitialLoad || (loadingProjects && agents.length === 0);
+  const hasEntries = matchingDeletedEntries.length > 0;
 
   // Searching filters the chronological history without changing its date buckets.
   const emptyText = resolveEmptyText({
@@ -120,7 +155,7 @@ function SessionsScreenContent() {
   });
   const showHostFilter = hosts.length > 1;
   const showFilterRow = showHostFilter || isSearchSupported;
-  const showLoadError = isError && agents.length === 0;
+  const showLoadError = isError && !hasEntries;
 
   const handleBack = useCallback(() => {
     router.navigate(buildOpenProjectRoute());
@@ -177,12 +212,12 @@ function SessionsScreenContent() {
         </View>
       ) : null}
       {hostErrors.length > 0 ? <SessionHostErrorsBanner errors={hostErrors} t={t} /> : null}
-      {isInitialLoad ? (
+      {stillInitialLoading ? (
         <View style={styles.loadingContainer}>
           <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
         </View>
       ) : null}
-      {!isInitialLoad && showLoadError ? (
+      {!stillInitialLoading && showLoadError ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>{t("sessions.loadFailed")}</Text>
           <Button variant="ghost" onPress={handleRefresh}>
@@ -190,7 +225,7 @@ function SessionsScreenContent() {
           </Button>
         </View>
       ) : null}
-      {!isInitialLoad && !showLoadError && agents.length === 0 ? (
+      {!stillInitialLoading && !showLoadError && !hasEntries ? (
         <View style={styles.emptyContainer} testID="sessions-empty">
           <Text style={styles.emptyText}>{emptyText}</Text>
           {isSearching ? (
@@ -204,8 +239,13 @@ function SessionsScreenContent() {
           )}
         </View>
       ) : null}
-      {!isInitialLoad && !showLoadError && agents.length > 0 ? (
-        <RecentlyDeletedList agents={agents} onChanged={handleRefresh} />
+      {!stillInitialLoading && !showLoadError && hasEntries ? (
+        <RecentlyDeletedList
+          agents={agents}
+          projects={deletedProjects}
+          search={search}
+          onChanged={handleRefresh}
+        />
       ) : null}
       {importSession.sheet}
     </View>

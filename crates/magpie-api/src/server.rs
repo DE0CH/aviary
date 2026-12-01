@@ -43,9 +43,9 @@ use crate::ops::{
 };
 use crate::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PatchProjectRequest, PatchProjectUploadQuery, Project,
-    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectRawFileQuery, ProjectShareRef, ProjectShareView,
-    ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages, SandboxProjectMessagesQuery,
-    SandboxProjectSearchRequest,
+    ProjectFilesQuery, ProjectFilesResponse, ProjectList, ProjectListQuery, ProjectRawFileQuery, ProjectShareRef,
+    ProjectShareView, ProjectSharesList, ProjectUpload, SandboxProjectConversations, SandboxProjectMessages,
+    SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use crate::routes::{
     self, ADMIN_CONTINUE, ADMIN_CONVERSATION, ADMIN_CONVERSATIONS, ADMIN_EVENTS, ADMIN_SCHEDULES,
@@ -55,11 +55,11 @@ use crate::routes::{
     FILES, FILES_RAW, HERMIT_CONVERSATION, HERMIT_CONVERSATION_CLOSED, HERMIT_CONVERSATION_DELETE,
     HERMIT_CONVERSATION_RESTORE, HERMIT_CONVERSATION_TURNS, HERMIT_CONVERSATIONS, HERMIT_LEGACY_IMPORT,
     HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_WORKSPACES_EXISTS, LIVE, OPS_PEOPLE, OPS_STATS, OPS_VIEW_AS,
-    PROJECT, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_SHARE, PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW,
-    PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS,
-    SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR,
-    SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS,
-    SANDBOX_EARLIER, SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE,
+    PROJECT, PROJECT_DELETE, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_RESTORE, PROJECT_SHARE, PROJECT_SHARE_COPY,
+    PROJECT_SHARE_FILES_RAW, PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED,
+    SANDBOX_ASKS, SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR,
+    SANDBOX_CC_SETATTR, SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK,
+    SANDBOX_COMMANDS, SANDBOX_EARLIER, SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE,
     SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES,
     SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES,
     SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS,
@@ -933,7 +933,12 @@ pub trait Server: Send + Sync + 'static {
     }
 
     /// Route `list_projects`.
-    fn list_projects(&self, ctx: Ctx) -> impl Future<Output = Result<ProjectList, ApiError>> + Send {
+    fn list_projects(
+        &self,
+        ctx: Ctx,
+        query: ProjectListQuery,
+    ) -> impl Future<Output = Result<ProjectList, ApiError>> + Send {
+        let _ = (ctx, query);
         async move { Err(not_implemented("list_projects")) }
     }
 
@@ -943,11 +948,13 @@ pub trait Server: Send + Sync + 'static {
         ctx: Ctx,
         body: CreateProjectRequest,
     ) -> impl Future<Output = Result<Project, ApiError>> + Send {
+        let _ = (ctx, body);
         async move { Err(not_implemented("create_project")) }
     }
 
     /// Route `get_project`.
     fn get_project(&self, ctx: Ctx, project_id: Uuid) -> impl Future<Output = Result<Project, ApiError>> + Send {
+        let _ = (ctx, project_id);
         async move { Err(not_implemented("get_project")) }
     }
 
@@ -958,12 +965,26 @@ pub trait Server: Send + Sync + 'static {
         project_id: Uuid,
         body: PatchProjectRequest,
     ) -> impl Future<Output = Result<Project, ApiError>> + Send {
+        let _ = (ctx, project_id, body);
         async move { Err(not_implemented("rename_project")) }
     }
 
-    /// Route `delete_project`.
-    fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> impl Future<Output = Result<(), ApiError>> + Send {
+    /// Route `delete_project` (soft-delete into Recently deleted).
+    fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> impl Future<Output = Result<Project, ApiError>> + Send {
+        let _ = (ctx, project_id);
         async move { Err(not_implemented("delete_project")) }
+    }
+
+    /// Route `restore_project` (restore out of Recently deleted).
+    fn restore_project(&self, ctx: Ctx, project_id: Uuid) -> impl Future<Output = Result<Project, ApiError>> + Send {
+        let _ = (ctx, project_id);
+        async move { Err(not_implemented("restore_project")) }
+    }
+
+    /// Route `purge_project` (permanently delete a project in Recently deleted).
+    fn purge_project(&self, ctx: Ctx, project_id: Uuid) -> impl Future<Output = Result<(), ApiError>> + Send {
+        let _ = (ctx, project_id);
+        async move { Err(not_implemented("purge_project")) }
     }
 
     /// Route `project_files`.
@@ -1866,8 +1887,10 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
             PROJECT,
             get(h_get_project::<S>)
                 .patch(h_rename_project::<S>)
-                .delete(h_delete_project::<S>),
+                .delete(h_purge_project::<S>),
         )
+        .route(PROJECT_DELETE, post(h_delete_project::<S>))
+        .route(PROJECT_RESTORE, post(h_restore_project::<S>))
         .route(PROJECT_FILES, get(h_project_files::<S>))
         .route(
             PROJECT_FILES_RAW,
@@ -1899,8 +1922,8 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .with_state(server)
 }
 
-async fn h_list_projects<S: Server>(State(s): State<Arc<S>>, ctx: Ctx) -> Response {
-    reply("list_projects", s.list_projects(ctx).await)
+async fn h_list_projects<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, Q(query): Q<ProjectListQuery>) -> Response {
+    reply("list_projects", s.list_projects(ctx, query).await)
 }
 async fn h_create_project<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, J(body): J<CreateProjectRequest>) -> Response {
     reply("create_project", s.create_project(ctx, body).await)
@@ -1917,7 +1940,13 @@ async fn h_rename_project<S: Server>(
     reply("rename_project", s.rename_project(ctx, id, body).await)
 }
 async fn h_delete_project<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
-    reply_empty(s.delete_project(ctx, id).await)
+    reply("delete_project", s.delete_project(ctx, id).await)
+}
+async fn h_restore_project<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
+    reply("restore_project", s.restore_project(ctx, id).await)
+}
+async fn h_purge_project<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
+    reply_empty(s.purge_project(ctx, id).await)
 }
 async fn h_project_files<S: Server>(
     State(s): State<Arc<S>>,

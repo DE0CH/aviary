@@ -890,7 +890,7 @@ function NewWorkspaceComposerScreen({
   // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
   const supportsWorkspaceMultiplicity = useHostFeature(selectedServerId, "workspaceMultiplicity");
   const supportsForgeSearch = useHostFeature(selectedServerId, "forgeSearch");
-  const [creationIdentity] = useState(() => ({
+  const [creationIdentity, setCreationIdentity] = useState(() => ({
     draftId: draftId ?? generateDraftId(),
     worktreeSlug: createNameId(),
   }));
@@ -898,6 +898,13 @@ function NewWorkspaceComposerScreen({
   const [creationResult, setCreationResult] = useState<
     WorkspaceCreationResult | { workspace: null }
   >({ workspace: null });
+  const resetCreationSession = useCallback(() => {
+    setCreationResult({ workspace: null });
+    setCreationIdentity({
+      draftId: generateDraftId(),
+      worktreeSlug: createNameId(),
+    });
+  }, []);
   const [pendingAction, setPendingAction] = useState<"chat" | "empty" | "terminal" | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
@@ -1081,6 +1088,7 @@ function NewWorkspaceComposerScreen({
       return normalizedWorkspace;
     },
     [
+      aviaryProjectId,
       creationIdentity,
       creationResult,
       effectiveIsolation,
@@ -1119,8 +1127,9 @@ function NewWorkspaceComposerScreen({
             },
           });
           // Nothing navigated, so this screen may still be mounted under another route. Release
-          // the pending lock it would otherwise keep forever.
+          // the pending lock and rotate creation state so a later send starts a fresh conversation.
           if (outcome === "background") {
+            resetCreationSession();
             setPendingAction(null);
           }
           return;
@@ -1146,6 +1155,7 @@ function NewWorkspaceComposerScreen({
           },
         });
         if (outcome === "background") {
+          resetCreationSession();
           setPendingAction(null);
         }
       } catch (error) {
@@ -1166,6 +1176,7 @@ function NewWorkspaceComposerScreen({
       isStillOnCreateScreen,
       launchTarget,
       leaveFullscreen,
+      resetCreationSession,
       selectedServerId,
       supportsForgeSearch,
       t,
@@ -1227,6 +1238,7 @@ function NewWorkspaceComposerScreen({
         },
       });
       if (outcome === "background") {
+        resetCreationSession();
         setPendingAction(null);
       }
     } catch (error) {
@@ -1240,6 +1252,7 @@ function NewWorkspaceComposerScreen({
     isStillOnCreateScreen,
     launchTarget,
     queryClient,
+    resetCreationSession,
     selectedServerId,
     selectedSourceDirectory,
     selectedTerminalProfile,
