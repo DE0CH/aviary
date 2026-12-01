@@ -3,7 +3,8 @@
 // where it is used (expandEnv) and checked once at start.
 import { parseExit, type ExitConfig } from "./exit.ts";
 import { readFileSync } from "node:fs";
-import { expandEnv, type ReasoningEffort, type ModelPlan } from "../common/config.ts";
+import { expandEnv, type ModelPlan, type ModelPricing, type ModelUpstream, type ReasoningEffort } from "../common/config.ts";
+import { parseServiceAccount, type VertexConfig } from "./vertex.ts";
 
 export const EGRESS_CONFIG_PATH = "/etc/egress/egress.json";
 const REASONING: ReadonlySet<string> = new Set(["none", "low", "medium", "high", "max"]);
@@ -41,11 +42,16 @@ export interface EgressModel {
   /** The people (emails) who may pick this model; absent = everyone. A model being tried is listed for the people
    * trying it only. */
   visibleTo?: string[];
+  /** Which upstream serves this model: "openrouter" (default, omitted) or "vertex" (Google Cloud Vertex AI). */
+  upstream?: ModelUpstream;
+  /** USD per 1M tokens for models whose upstream returns token counts rather than USD cost (Vertex AI). */
+  pricing?: ModelPricing;
 }
 
 /** The harnesses a model can name. */
 export type Harness = "claude" | "qwen";
 const HARNESSES = new Set<string>(["claude", "qwen"]);
+const UPSTREAMS = new Set<string>(["openrouter", "vertex"]);
 
 /** Which verified fact an `identityHeaders` header carries. */
 export type IdentityFact = "sandbox" | "conversation" | "person";
@@ -124,6 +130,8 @@ export interface EgressConfig {
   budget?: BudgetConfig;
   /** the way out (exit.ts): internet connections by name through this SOCKS5 server; absent = resolve and connect here */
   exit?: ExitConfig;
+  /** Google Cloud Vertex AI configuration for models with `upstream: "vertex"` */
+  vertex?: VertexConfig;
 }
 
 const strings = (v: unknown, path: string): string[] => {
@@ -156,7 +164,32 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
     if (m.harness !== undefined && !HARNESSES.has(m.harness)) throw new Error(`egress config: models[${m.id}].harness must be one of ${[...HARNESSES].join(", ")}`);
     if (m.visibleTo !== undefined && (!Array.isArray(m.visibleTo) || !m.visibleTo.length || !m.visibleTo.every((e) => typeof e === "string" && /^[^\s@]+@[^\s@]+$/.test(e))))
       throw new Error(`egress config: models[${m.id}].visibleTo must be a non-empty list of emails`);
+    if (m.upstream !== undefined && !UPSTREAMS.has(m.upstream)) throw new Error(`egress config: models[${m.id}].upstream must be one of ${[...UPSTREAMS].join(", ")}`);
+    if (m.upstream === "vertex" && m.providers !== undefined) throw new Error(`egress config: models[${m.id}]: vertex models cannot set OpenRouter providers`);
+    if (m.pricing !== undefined) {
+      const p = m.pricing as unknown as Record<string, unknown>;
+      const okNum = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+      if (!p || typeof p !== "object" || !okNum(p.input) || !okNum(p.cachedInput) || !okNum(p.output))
+        throw new Error(`egress config: models[${m.id}].pricing must have non-negative numbers input, cachedInput, output`);
+    }
   }
+  let vertex: VertexConfig | undefined;
+  if (c.vertex != null) {
+    if (typeof c.vertex !== "object" || Array.isArray(c.vertex)) throw new Error("egress config: vertex must be an object");
+    need("vertex.project", c.vertex.project);
+    need("vertex.location", c.vertex.location);
+    need("vertex.serviceAccountEnv", c.vertex.serviceAccountEnv);
+    if (c.vertex.apiOrigin !== undefined && (typeof c.vertex.apiOrigin !== "string" || !c.vertex.apiOrigin))
+      throw new Error("egress config: vertex.apiOrigin must be a non-empty string");
+    vertex = {
+      project: c.vertex.project,
+      location: c.vertex.location,
+      serviceAccountEnv: c.vertex.serviceAccountEnv,
+      ...(c.vertex.apiOrigin ? { apiOrigin: c.vertex.apiOrigin } : {}),
+    };
+  }
+  if ((c.models as EgressModel[]).some((m) => m.upstream === "vertex") && !vertex)
+    throw new Error("egress config: vertex models require top-level vertex configuration");
   const dflt = (c.models as EgressModel[]).find((m) => m.id === c.defaultModel);
   if (dflt?.visibleTo) throw new Error("egress config: defaultModel must be a model everyone sees");
   if (!c.models.some((m: EgressModel) => m.id === c.defaultModel)) throw new Error("egress config: defaultModel must be one of models");
@@ -214,7 +247,17 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
   };
   return {
     product: { name: c.product.name, locale: typeof c.product.locale === "string" && c.product.locale ? c.product.locale : "en" },
-    models: c.models.map((m: EgressModel) => ({ id: m.id, label: m.label, ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(m.thinking ? { thinking: [...m.thinking] } : {}), ...(m.providers ? { providers: [...m.providers] } : {}), ...(m.harness && m.harness !== "claude" ? { harness: m.harness } : {}), ...(m.visibleTo ? { visibleTo: m.visibleTo.map((e) => e.toLowerCase()) } : {}) })),
+    models: c.models.map((m: EgressModel) => ({
+      id: m.id,
+      label: m.label,
+      ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+      ...(m.thinking ? { thinking: [...m.thinking] } : {}),
+      ...(m.providers ? { providers: [...m.providers] } : {}),
+      ...(m.harness && m.harness !== "claude" ? { harness: m.harness } : {}),
+      ...(m.visibleTo ? { visibleTo: m.visibleTo.map((e) => e.toLowerCase()) } : {}),
+      ...(m.upstream && m.upstream !== "openrouter" ? { upstream: m.upstream } : {}),
+      ...(m.pricing ? { pricing: { input: m.pricing.input, cachedInput: m.pricing.cachedInput, output: m.pricing.output } } : {}),
+    })),
     defaultModel: c.defaultModel,
     smallModel: typeof c.smallModel === "string" && c.smallModel ? c.smallModel : c.defaultModel,
     titleModel: typeof c.titleModel === "string" && c.titleModel ? c.titleModel : c.defaultModel,
@@ -232,6 +275,7 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
     cacheGiB: num(c.cacheGiB, 5, "cacheGiB"),
     ...(budget ? { budget } : {}),
     ...(c.exit != null ? { exit: parseExit(c.exit) } : {}),
+    ...(vertex ? { vertex } : {}),
   };
 }
 
@@ -252,6 +296,8 @@ export function modelPlan(c: EgressConfig): ModelPlan {
   for (const m of c.models) if (m.reasoning) plan[m.id] = { ...plan[m.id], withTools: m.reasoning };
   for (const m of c.models) if (m.thinking) plan[m.id] = { ...plan[m.id], levels: [...m.thinking] };
   for (const m of c.models) if (m.providers) plan[m.id] = { ...plan[m.id], providers: [...m.providers] };
+  for (const m of c.models) if (m.upstream && m.upstream !== "openrouter") plan[m.id] = { ...plan[m.id], upstream: m.upstream };
+  for (const m of c.models) if (m.pricing) plan[m.id] = { ...plan[m.id], pricing: { ...m.pricing } };
   if (c.transcription?.providers) plan[c.transcription.id] = { ...plan[c.transcription.id], providers: [...c.transcription.providers] };
   if (c.titleReasoning) plan[c.titleModel] = { ...plan[c.titleModel], withoutTools: c.titleReasoning };
   return plan;
@@ -281,7 +327,13 @@ export function modelsAnswer(c: EgressConfig): { default: string; small: string;
   };
 }
 
-/** Every ${VAR} the routes name expands: a missing secret is a start failure (logged by name, never by value). */
+/** Every ${VAR} the routes name expands, and Vertex AI's service account JSON if configured: a missing or invalid
+ * secret is a start failure (logged by name, never by value). */
 export function checkInjectEnv(c: EgressConfig, env: Record<string, string | undefined> = process.env): void {
   for (const r of c.routes) for (const v of Object.values(r.inject)) expandEnv(v, env);
+  if (c.vertex) {
+    const raw = env[c.vertex.serviceAccountEnv];
+    if (!raw) throw new Error(`environment variable ${c.vertex.serviceAccountEnv} is not set`);
+    parseServiceAccount(raw, `environment variable ${c.vertex.serviceAccountEnv}`);
+  }
 }

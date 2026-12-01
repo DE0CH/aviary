@@ -96,6 +96,10 @@ pub struct Model {
     /// How an OpenRouter model is routed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openrouter: Option<OpenRouter>,
+    /// The harness that runs this model (`claude` when absent, or `qwen`, `antigravity`). Never serialized inside
+    /// `settings`: a machine gets it via `BootReply.harnesses`, since an older gateway refuses unknown `Model` fields.
+    #[serde(default, skip_serializing)]
+    pub harness: Option<String>,
 }
 
 /// `models[].openrouter`.
@@ -197,6 +201,26 @@ impl Settings {
         self
     }
 
+    /// Each model's non-default harness (model id → harness wire name), beside the settings in `BootReply`.
+    #[must_use]
+    pub fn harnesses(&self) -> BTreeMap<String, String> {
+        self.models
+            .iter()
+            .filter_map(|m| Some((m.id.clone(), m.harness.clone()?)))
+            .collect()
+    }
+
+    /// The settings with the boot reply's harnesses put back on their models.
+    #[must_use]
+    pub fn with_harnesses(mut self, harnesses: &BTreeMap<String, String>) -> Self {
+        for m in &mut self.models {
+            if let Some(h) = harnesses.get(&m.id) {
+                m.harness = Some(h.clone());
+            }
+        }
+        self
+    }
+
     /// The models route's answer (the cluster's `model` name for pigeon; the machine's for its supervisor).
     #[must_use]
     pub fn models_route(&self) -> gateway_api::models::Models {
@@ -221,6 +245,9 @@ impl Settings {
                     });
                     if let Some(tokens) = m.context_tokens {
                         v["contextTokens"] = serde_json::json!(tokens);
+                    }
+                    if let Some(h) = m.harness.as_deref() {
+                        v["harness"] = serde_json::json!(h);
                     }
                     serde_json::from_value(v).ok()
                 })
@@ -280,7 +307,7 @@ impl Settings {
             .models
             .iter()
             .flat_map(|m| {
-                if openrouter(&m.id) {
+                if openrouter(&m.id) || m.harness.as_deref().is_some_and(|h| h != "claude") {
                     return vec![m.clone()];
                 }
                 accounts
@@ -527,5 +554,34 @@ mod tests {
         ] {
             assert_eq!(split_account(id), (id, None), "{id}");
         }
+    }
+
+    #[test]
+    fn deploy_settings_uses_antigravity_and_skips_claude_account_expansion() {
+        let deploy = include_str!("../../deploy/settings.json");
+        let s = Settings::parse(deploy).unwrap();
+        assert_eq!(s.models.len(), 1);
+        assert_eq!(s.models[0].id, "gemini-4-neon");
+        assert_eq!(s.models[0].harness.as_deref(), Some("antigravity"));
+        let expanded = s.for_accounts(&["chendeyao000".into(), "chendeyao-uk".into()]);
+        assert_eq!(expanded.models.len(), 1);
+        assert_eq!(expanded.models[0].id, "gemini-4-neon");
+        let route = expanded.models_route();
+        assert_eq!(route.default, "gemini-4-neon");
+        assert_eq!(
+            route.models[0].harness,
+            gateway_api::models::Harness::Antigravity
+        );
+        // round-trip through BootReply (harness carried out-of-band, never in settings JSON)
+        let sent = serde_json::to_string(&expanded).unwrap();
+        assert!(!sent.contains("antigravity"));
+        let back: Settings = serde_json::from_str(&sent).unwrap();
+        let restored = back
+            .with_reasoning(&expanded.reasoning())
+            .with_harnesses(&expanded.harnesses());
+        assert_eq!(
+            restored.models_route().models[0].harness,
+            gateway_api::models::Harness::Antigravity
+        );
     }
 }

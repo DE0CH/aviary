@@ -27,7 +27,7 @@ Jarvis 4 session machine (harness aviary)                                     â”
   2026-11-18: start one and type at once; hermit's `/v1/deployment` `conversations.peopleCreate: true`): see "A
   conversation begun in the chat" below. A message to a paused session resumes it (Deyao, 2026-11-20): "A session's
   life", step 5.
-- Claude Code loads the session's workspace CLAUDE.md, skills and settings itself (the descriptor's
+- Claude Code loads the session's workspace AGENTS.md (or CLAUDE.md), skills and settings itself (the descriptor's
   `claude.projectSettings`: `--setting-sources=project`); YYC AI's hermit leaves it off.
 - The chat's iPhone app, Jarvis Chat (DE0CH/claudecodeui docs/paseo-ui.md "The iOS app", the same app as the site
   built natively), signs in through pigeon's `/api/jarvis/app-signin`, which hands the person's Access token to the

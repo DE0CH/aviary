@@ -1997,7 +1997,10 @@ async fn project_tus_uploads_and_project_shares() {
     // 7. Project snapshot share create/list/get/copy/revoke + /p/{sid} app shell
     let ts = "2026-11-30T06:00:00.000Z";
     let shares_url = format!("{}{}{pid}/shares", h.url, compat::PROJECTS_PREFIX);
-    s.always("create_project_share", Reply::json(201, json!({"id": sid, "createdAt": ts})));
+    s.always(
+        "create_project_share",
+        Reply::json(201, json!({"id": sid, "createdAt": ts})),
+    );
     let r = h.as_token(h.http.post(&shares_url), &t).send().await.unwrap();
     assert_eq!(r.status(), 201);
     let body: serde_json::Value = r.json().await.unwrap();
@@ -2020,9 +2023,7 @@ async fn project_tus_uploads_and_project_shares() {
             }),
         ),
     );
-    let r = h
-        .get_as(&format!("{}{sid}", compat::PROJECT_SHARES), STAFF)
-        .await;
+    let r = h.get_as(&format!("{}{sid}", compat::PROJECT_SHARES), STAFF).await;
     assert_eq!(r.status(), 200);
     let view: serde_json::Value = r.json().await.unwrap();
     assert_eq!(view["name"], "發布會");
@@ -2046,10 +2047,7 @@ async fn project_tus_uploads_and_project_shares() {
 
     s.always("revoke_project_share", Reply::empty(204));
     let r = h
-        .as_token(
-            h.http.delete(format!("{}{}{sid}", h.url, compat::PROJECT_SHARES)),
-            &t,
-        )
+        .as_token(h.http.delete(format!("{}{}{sid}", h.url, compat::PROJECT_SHARES)), &t)
         .send()
         .await
         .unwrap();

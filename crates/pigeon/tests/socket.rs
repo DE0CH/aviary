@@ -2510,3 +2510,65 @@ async fn a_conversations_thinking_level_is_picked_checked_and_stored() {
         "an unknown model is left out; max is the default's"
     );
 }
+
+#[tokio::test]
+async fn new_chat_uses_default_models_non_claude_harness_even_without_a_draft_pick() {
+    use magpie_api::Harness;
+    let m = Model::default();
+    let served = model::serve(&m).await;
+    let h = common::Harness::start_opts(Opts {
+        tuning: fast(),
+        magpie: Some(served.url()),
+        models_json: Some(
+            json!({
+                "default": "gemini-4-neon",
+                "small": "deepseek/deepseek-v4.1-flash-1017",
+                "title": "deepseek/deepseek-v4.1-flash-1017",
+                "contextTokens": 1_000_000,
+                "models": [{
+                    "id": "gemini-4-neon",
+                    "label": "Gemini 4 Neon",
+                    "harness": "antigravity",
+                    "reasoning": "high",
+                    "thinking": ["low", "medium", "high", "xhigh"],
+                }],
+            })
+            .to_string(),
+        ),
+        ..Opts::default()
+    })
+    .await;
+    assert_eq!(h.get_as("/api/providers/claude/models", STAFF).await.status(), 200);
+    let mut ws = Ws::hello(&h.url, &h.token(STAFF), "").await.0;
+    let create_no_pick = |key: &str| {
+        json!({"idempotencyKey": key, "subscribe": true,
+               "source": {"kind": "directory", "path": "/workspace", "projectId": "prj_conversations"},
+               "agent": {"initialPrompt": "start", "clientMessageId": format!("{key}-m"),
+                         "config": {"provider": "claude", "cwd": "/workspace"}}})
+    };
+    let create_with_pick = |key: &str, model: &str, thinking: &str| {
+        json!({"idempotencyKey": key,
+               "source": {"kind": "directory", "path": "/workspace", "projectId": "prj_conversations"},
+               "agent": {"initialPrompt": "start", "clientMessageId": format!("{key}-m"),
+                         "config": {"provider": "claude", "cwd": "/workspace", "model": model, "thinkingOptionId": thinking}}})
+    };
+    // people_pick_model = false: still uses the default model's harness (Antigravity)
+    let (_, r1) = ws.rpc("workspace.create.request", create_no_pick("agy-no-pick")).await;
+    let id1 = Uuid::parse_str(r1["agent"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(m.st().convs[&id1].conv.harness, Harness::Antigravity);
+
+    // people_pick_model = true with no model/thinking in config (or a retired Claude model): still Antigravity
+    h.set_facts(|d| d.conversations.people_pick_model = true).await;
+    let (_, r2) = ws.rpc("workspace.create.request", create_no_pick("agy-empty")).await;
+    let id2 = Uuid::parse_str(r2["agent"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(m.st().convs[&id2].conv.harness, Harness::Antigravity);
+
+    let (_, r3) = ws
+        .rpc(
+            "workspace.create.request",
+            create_with_pick("agy-retired", "claude-opus-5-5+chendeyao000", "low"),
+        )
+        .await;
+    let id3 = Uuid::parse_str(r3["agent"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(m.st().convs[&id3].conv.harness, Harness::Antigravity);
+}

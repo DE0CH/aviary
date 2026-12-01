@@ -996,12 +996,7 @@ impl Server for FixtureServer {
         self.answer_json("get_project")
     }
 
-    async fn rename_project(
-        &self,
-        ctx: Ctx,
-        project_id: Uuid,
-        body: PatchProjectRequest,
-    ) -> Result<Project, ApiError> {
+    async fn rename_project(&self, ctx: Ctx, project_id: Uuid, body: PatchProjectRequest) -> Result<Project, ApiError> {
         self.received(
             "rename_project",
             &ctx,

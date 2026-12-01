@@ -102,7 +102,10 @@ fn read_project_doc(path: &Path) -> Option<String> {
         return None;
     }
     Some(if truncated {
-        format!("{text}\n\n[Truncated at 32 KiB; read the full file at {}]", path.display())
+        format!(
+            "{text}\n\n[Truncated at 32 KiB; read the full file at {}]",
+            path.display()
+        )
     } else {
         text
     })
@@ -124,7 +127,11 @@ pub fn project_context(project_dir: &Path) -> Option<String> {
             if name.starts_with('.') || name == "AGENTS.md" || name == "MEMORY.md" {
                 continue;
             }
-            let suffix = if e.file_type().is_ok_and(|t| t.is_dir()) { "/" } else { "" };
+            let suffix = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                "/"
+            } else {
+                ""
+            };
             files.push(format!("{name}{suffix}"));
         }
     }
@@ -270,6 +277,129 @@ pub fn write_qwen(
     text.push('\n');
     put(dir, "settings.json", text.as_bytes())?;
     write_skills(&skills, &claude.managed_skills)
+}
+
+/// Writes Antigravity CLI's managed files under `home` (`~/.gemini/`):
+/// - `~/.gemini/GEMINI.md` with the managed instructions plus `extra_instructions` (`send-file`, `ask`);
+/// - `~/.gemini/antigravity-cli/cache/{onboarding.json,nux_state.json}` and `settings.json` (`trustedWorkspaces`)
+///   so `agy` never stalls on onboarding or workspace trust;
+/// - `~/.gemini/antigravity-cli/brain` symlinked to `../../.harness/antigravity/brain` so FUSE syncs
+///   `brain/<id>/.system_generated/logs/transcript.jsonl` to magpie while SQLite `conversations/` stays local;
+/// - `~/.gemini/config/.agents/skills` populated with managed skills (and linked entries from `workspace/.claude/skills`
+///   when `claude.project_settings` is true).
+///
+/// # Errors
+/// The first write error.
+pub fn write_antigravity(
+    home: &Path,
+    workspace: &Path,
+    claude: &hermit_api::sandbox_surface::Claude,
+    extra_instructions: &str,
+) -> std::io::Result<()> {
+    let gemini = home.join(".gemini");
+    let cli = gemini.join("antigravity-cli");
+    let cache = cli.join("cache");
+    let config = gemini.join("config");
+    let agents = config.join(".agents");
+    let skills_dir = agents.join("skills");
+    for d in [&gemini, &cli, &cache, &config, &agents, &skills_dir] {
+        std::fs::create_dir_all(d)?;
+        chown_agent(d);
+    }
+    let mut rules = claude.managed_claude_md.clone();
+    if !extra_instructions.is_empty() {
+        if !rules.is_empty() && !rules.ends_with('\n') {
+            rules.push('\n');
+        }
+        if !rules.is_empty() {
+            rules.push('\n');
+        }
+        rules.push_str(extra_instructions);
+        if !rules.ends_with('\n') {
+            rules.push('\n');
+        }
+    }
+    put(&gemini, "GEMINI.md", rules.as_bytes())?;
+    chown_agent(&gemini.join("GEMINI.md"));
+
+    let onboarding = cache.join("onboarding.json");
+    let onboarding_ok = std::fs::read_to_string(&onboarding)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v.get("onboardingComplete") == Some(&serde_json::Value::Bool(true)));
+    if !onboarding_ok {
+        put(
+            &cache,
+            "onboarding.json",
+            b"{\"consumerOnboardingComplete\":true,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":true}\n",
+        )?;
+        chown_agent(&onboarding);
+    }
+    let nux = cache.join("nux_state.json");
+    let nux_ok = std::fs::read_to_string(&nux)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v.get("dismissed").is_some_and(serde_json::Value::is_array));
+    if !nux_ok {
+        put(&cache, "nux_state.json", b"{\"dismissed\":[77]}\n")?;
+        chown_agent(&nux);
+    }
+    let settings_path = cli.join("settings.json");
+    let mut obj = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let ws_str = workspace.to_string_lossy().into_owned();
+    let trusted = obj.entry("trustedWorkspaces").or_insert_with(|| serde_json::json!([]));
+    if let Some(arr) = trusted.as_array_mut()
+        && !arr.iter().any(|v| v.as_str() == Some(ws_str.as_str()))
+    {
+        arr.push(serde_json::Value::String(ws_str));
+    }
+    let mut settings_text =
+        serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(std::io::Error::other)?;
+    settings_text.push('\n');
+    put(&cli, "settings.json", settings_text.as_bytes())?;
+    chown_agent(&settings_path);
+
+    // Link `~/.gemini/antigravity-cli/brain` into the FUSE mount so `transcript.jsonl` syncs to magpie.
+    let fuse_brain = home.join(".harness/antigravity/brain");
+    let _ = std::fs::create_dir_all(&fuse_brain);
+    let brain_link = cli.join("brain");
+    let target = Path::new("../../.harness/antigravity/brain");
+    if std::fs::read_link(&brain_link).ok().as_deref() != Some(target) {
+        if brain_link.symlink_metadata().is_ok() {
+            remove(&brain_link)?;
+        }
+        std::os::unix::fs::symlink(target, &brain_link)?;
+    }
+
+    write_skills(&skills_dir, &claude.managed_skills)?;
+    for d in [&config, &agents, &skills_dir] {
+        chown_agent(d);
+    }
+    if claude.project_settings {
+        let project_skills = workspace.join(".claude/skills");
+        if project_skills.is_dir() {
+            for e in std::fs::read_dir(&project_skills)? {
+                let e = e?;
+                let name = e.file_name();
+                let dst = skills_dir.join(&name);
+                if dst.symlink_metadata().is_err() {
+                    let _ = std::os::unix::fs::symlink(e.path(), &dst);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn chown_agent(path: &Path) {
+    let _ = std::os::unix::fs::chown(path, Some(super::launch::AGENT_UID), Some(super::launch::AGENT_GID));
 }
 
 fn mkdir(dir: &Path) -> std::io::Result<()> {
@@ -526,5 +656,46 @@ mod tests {
         assert_ne!(fp2, fp3);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_antigravity_sets_rules_trust_skills_and_brain_link() {
+        let root = std::env::temp_dir().join(format!("agy-managed-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        let ws = root.join("workspace");
+        std::fs::create_dir_all(ws.join(".claude/skills/my-skill")).unwrap();
+        std::fs::write(ws.join(".claude/skills/my-skill/SKILL.md"), "hi").unwrap();
+        // Pre-populate stale onboarding/nux files written by an earlier supervisor build: must be replaced.
+        let cache = home.join(".gemini/antigravity-cli/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("onboarding.json"), "{\"completed\":true}\n").unwrap();
+        std::fs::write(cache.join("nux_state.json"), "{\"completed\":true}\n").unwrap();
+        let mut c = claude("Frame.\n", &[("managed-one/SKILL.md", "m")]);
+        c.project_settings = true;
+        write_antigravity(&home, &ws, &c, "Use ask.").unwrap();
+        let gem = std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap();
+        assert!(gem.contains("Frame.") && gem.contains("Use ask."));
+        assert_eq!(
+            std::fs::read_link(home.join(".gemini/antigravity-cli/brain")).unwrap(),
+            Path::new("../../.harness/antigravity/brain")
+        );
+        let ob: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cache.join("onboarding.json")).unwrap()).unwrap();
+        assert_eq!(ob["onboardingComplete"], true);
+        assert_eq!(ob["consumerOnboardingComplete"], true);
+        let nux: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cache.join("nux_state.json")).unwrap()).unwrap();
+        assert_eq!(nux["dismissed"], serde_json::json!([77]));
+        let st: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(st["trustedWorkspaces"][0], ws.to_string_lossy().as_ref());
+        assert!(home.join(".gemini/config").is_dir());
+        assert!(
+            home.join(".gemini/config/.agents/skills/managed-one/SKILL.md")
+                .is_file()
+        );
+        assert!(home.join(".gemini/config/.agents/skills/my-skill/SKILL.md").is_file());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

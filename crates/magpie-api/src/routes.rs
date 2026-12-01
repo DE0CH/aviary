@@ -462,7 +462,13 @@ pub const ROUTES: &[Route] = &[
     sandbox("update_schedule", Patch, SANDBOX_SCHEDULE, &[200], false),
     sandbox("delete_schedule", Delete, SANDBOX_SCHEDULE, &[204], false),
     // project past-conversation recall: Claude/Qwen Code calls these with curl (no lease)
-    sandbox("sandbox_project_conversations", Get, SANDBOX_PROJECT_CONVERSATIONS, &[200], false),
+    sandbox(
+        "sandbox_project_conversations",
+        Get,
+        SANDBOX_PROJECT_CONVERSATIONS,
+        &[200],
+        false,
+    ),
     sandbox("sandbox_project_search", Post, SANDBOX_PROJECT_SEARCH, &[200], false),
     sandbox("sandbox_project_messages", Get, SANDBOX_PROJECT_MESSAGES, &[200], false),
     // 16.3 hermit

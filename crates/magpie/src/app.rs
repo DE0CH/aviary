@@ -788,27 +788,15 @@ impl Server for Magpie {
         http::projects::upload_delete(self, ctx, project_id, upload_id).await
     }
 
-    async fn list_project_shares(
-        &self,
-        ctx: Ctx,
-        project_id: Uuid,
-    ) -> Answer<magpie_api::projects::ProjectSharesList> {
+    async fn list_project_shares(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::ProjectSharesList> {
         http::projects::list_shares(self, ctx, project_id).await
     }
 
-    async fn create_project_share(
-        &self,
-        ctx: Ctx,
-        project_id: Uuid,
-    ) -> Answer<magpie_api::projects::ProjectShareRef> {
+    async fn create_project_share(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::ProjectShareRef> {
         http::projects::create_share(self, ctx, project_id).await
     }
 
-    async fn get_project_share(
-        &self,
-        ctx: Ctx,
-        share_id: String,
-    ) -> Answer<magpie_api::projects::ProjectShareView> {
+    async fn get_project_share(&self, ctx: Ctx, share_id: String) -> Answer<magpie_api::projects::ProjectShareView> {
         http::projects::get_share(self, ctx, share_id).await
     }
 

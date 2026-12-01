@@ -135,6 +135,23 @@ RUN test -n "${QWEN_CODE_TAG}" -a -n "${QWEN_CODE_SHA256}" \
  && mkdir -p /etc/qwen-code \
  && /opt/qwen-code/bin/qwen --version
 
+# Google Antigravity CLI (`agy`), the third harness (the supervisor runs /opt/antigravity/bin/agy by that absolute
+# path): pinned by version and sha512, root-owned outside every directory uid 1000 can write, matching Claude Code
+# and Qwen Code. YYC AI's deployment leaves it unused; Jarvis Chat selects it per model in its settings.json.
+ARG AGY_VERSION=1.5.20
+ARG AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_SHA512=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c
+RUN curl --retry 5 --retry-all-errors --retry-delay 3 -fsSL -o /tmp/agy.tar.gz "${AGY_URL}" \
+ && printf '%s  %s\n' "${AGY_SHA512}" /tmp/agy.tar.gz | sha512sum -c - \
+ && mkdir -p /opt/antigravity/bin /tmp/agy-extract \
+ && tar -xzf /tmp/agy.tar.gz -C /tmp/agy-extract \
+ && install -m 755 /tmp/agy-extract/antigravity /opt/antigravity/bin/agy \
+ && rm -rf /tmp/agy.tar.gz /tmp/agy-extract \
+ && chown -R root:root /opt/antigravity \
+ && chmod -R go-w /opt/antigravity \
+ && ln -s /opt/antigravity/bin/agy /usr/local/bin/agy \
+ && /opt/antigravity/bin/agy --version | grep -qF "${AGY_VERSION}"
+
 # Video editing, for a harness whose model takes video and sound (Qwen Code): ffmpeg; `clip` (a stretch of a video
 # as a small picture file and a sound file the model opens itself), `speech-times` (where each stretch of speech
 # starts and ends, measured from the sound) and `edit` (a JSON edit plan rendered by ffmpeg and HyperFrames:

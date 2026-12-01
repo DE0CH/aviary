@@ -710,6 +710,14 @@ async fn world_models(hermit: HermitConfig, models: gateway_api::models::Models)
         std::fs::write(&bin, &script).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
+    let agy_script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/argv.'$$\nexec 3>&1\nFAKE_ARGV='{d}/argv.'$$ exec '{exe}' cc::run::tests::fake_agy --exact --ignored --nocapture --test-threads=1 >>'{d}/fake-harness.log'\n",
+        d = dir.display(),
+        exe = exe.display()
+    );
+    let agy_bin = dir.join("agy");
+    std::fs::write(&agy_bin, &agy_script).unwrap();
+    std::fs::set_permissions(&agy_bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     World {
         dir,
         ws,
@@ -762,6 +770,7 @@ impl World {
             launch: Launch {
                 bin: self.dir.join("claude").to_string_lossy().into_owned(),
                 qwen_bin: self.dir.join("qwen").to_string_lossy().into_owned(),
+                agy_bin: self.dir.join("agy").to_string_lossy().into_owned(),
                 cwd: self.ws.to_string_lossy().into_owned(),
                 uid,
                 gid,
@@ -4057,6 +4066,199 @@ async fn a_session_with_no_transcript_starts_anew_instead_of_resuming() {
     assert!(
         last.contains(&format!("--session-id {session}")) && !last.contains("--resume"),
         "{spawns:#?}"
+    );
+    w.idle(&sup).await;
+}
+
+/// The fake `agy` speaking Antigravity CLI's `--input-format stream-json --output-format stream-json` NDJSON protocol.
+#[test]
+#[ignore = "the fake agy: run by the driver tests through their wrapper script"]
+fn fake_agy() {
+    let Ok(argv_file) = aviary_core::env::try_required("FAKE_ARGV") else {
+        return;
+    };
+    let argv: Vec<String> = std::fs::read_to_string(&argv_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let resumed = argv.windows(2).find(|w| w[0] == "--conversation").map(|w| w[1].clone());
+    let model = argv
+        .windows(2)
+        .find(|w| w[0] == "--model")
+        .map(|w| w[1].clone())
+        .unwrap_or_default();
+    let conv_id = resumed.unwrap_or_else(|| "agy-conv-real-1".to_owned());
+    // SAFETY: fd 3 is the generation's stdout file, opened by the wrapper for this process alone.
+    #[allow(unsafe_code)]
+    let mut out = unsafe { std::fs::File::from_raw_fd(3) };
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(".fake.log")
+        .unwrap();
+    log.write_all(format!("argv {}\n", argv.join(" ")).as_bytes()).unwrap();
+    let mut inited = false;
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(l) = line else { break };
+        if l.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(
+            v["event"], "user",
+            "agy only takes {{\"event\":\"user\"}} lines on stdin, got: {l}"
+        );
+        let text = v["message"]["content"].as_str().unwrap_or("");
+        log.write_all(format!("prompt {text}\n").as_bytes()).unwrap();
+        if !inited {
+            inited = true;
+            out_line(
+                &mut out,
+                &json!({
+                    "event": "init",
+                    "conversation_id": conv_id,
+                    "init": {"cwd": "/workspace", "model": model}
+                }),
+            );
+        }
+        out_line(
+            &mut out,
+            &json!({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "step_type": "agent_response",
+                    "text_delta": format!("reply:{text}")
+                }
+            }),
+        );
+        out_line(
+            &mut out,
+            &json!({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": conv_id,
+                    "step_index": 2,
+                    "state": "DONE",
+                    "step_type": "agent_response",
+                    "text_delta": "\n"
+                }
+            }),
+        );
+        out_line(
+            &mut out,
+            &json!({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "SUCCESS",
+                    "response": format!("reply:{text}\n"),
+                    "duration_seconds": 0.25,
+                    "num_turns": 1,
+                    "usage": {"input_tokens": 12, "output_tokens": 5}
+                }
+            }),
+        );
+    }
+}
+
+/// An Antigravity turn starts `agy` without a Claude control handshake, adopts the `conversation_id` from `agy`'s
+/// `init` event (updating `providerSessionId` and `transcriptPath`), streams live frames, and restarts with
+/// `--conversation <id> --model gemini-4-neon-<effort>` when the thinking level changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_antigravity_turn_streams_resumes_and_restarts_on_effort_change() {
+    use magpie_api::Harness;
+    let w = world().await;
+    let sup = w.attach(None, crate::start::Reattach::Nothing).await;
+    until("pre-spawn", || !w.spawns().is_empty()).await;
+
+    let t1 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t1),
+        CommandBody::StartTurn(StartTurn {
+            text: "hello-agy".into(),
+            images: vec![],
+            files: vec![],
+            resume: Resume {
+                provider_session_id: None,
+            },
+            sent_at: magpie_api::Timestamp::now(),
+            answers: Vec::new(),
+            model: Some("gemini-4-neon".into()),
+            harness: Harness::Antigravity,
+            thinking: Some("high".into()),
+            carry_over: None,
+            continue_last: false,
+        }),
+    );
+    let end1 = w.ended(t1).await;
+    assert_eq!(end1["state"], "completed", "{end1}");
+    assert_eq!(end1.get("lastUuid"), None, "{end1}");
+    let spawns = w.spawns();
+    assert_eq!(spawns.len(), 2, "{spawns:?}");
+    let first_agy = &spawns[1];
+    for part in [
+        "--input-format stream-json",
+        "--output-format stream-json",
+        "--dangerously-skip-permissions",
+        "--model gemini-4-neon-high",
+    ] {
+        assert!(first_agy.contains(part), "{part} in {first_agy}");
+    }
+    assert!(!first_agy.contains("--conversation"), "{first_agy}");
+    // The second running report adopts agy's real conversation_id from its `init` event.
+    let states1 = w.states(t1);
+    assert!(
+        states1.iter().any(|s| {
+            s["state"] == "running"
+                && s["harness"] == "antigravity"
+                && s["providerSessionId"] == "agy-conv-real-1"
+                && s["transcriptPath"] == "antigravity/brain/agy-conv-real-1/.system_generated/logs/transcript.jsonl"
+        }),
+        "{states1:#?}"
+    );
+    assert!(w.dir.join(".gemini/GEMINI.md").is_file());
+    assert!(w.dir.join(".gemini/antigravity-cli/settings.json").is_file());
+    assert_eq!(
+        std::fs::read_link(w.dir.join(".gemini/antigravity-cli/brain")).unwrap(),
+        Path::new("../../.harness/antigravity/brain")
+    );
+    w.idle(&sup).await;
+
+    // Changing effort to `xhigh` restarts agy with `--conversation agy-conv-real-1 --model gemini-4-neon-xhigh`.
+    let t2 = Uuid::now_v7();
+    w.magpie.push_command(
+        w.cid,
+        Some(t2),
+        CommandBody::StartTurn(StartTurn {
+            text: "second-agy".into(),
+            images: vec![],
+            files: vec![],
+            resume: Resume {
+                provider_session_id: Some("agy-conv-real-1".into()),
+            },
+            sent_at: magpie_api::Timestamp::now(),
+            answers: Vec::new(),
+            model: Some("gemini-4-neon".into()),
+            harness: Harness::Antigravity,
+            thinking: Some("xhigh".into()),
+            carry_over: None,
+            continue_last: false,
+        }),
+    );
+    let end2 = w.ended(t2).await;
+    assert_eq!(end2["state"], "completed", "{end2}");
+    let spawns = w.spawns();
+    assert_eq!(spawns.len(), 3, "{spawns:?}");
+    let second_agy = &spawns[2];
+    assert!(
+        second_agy.contains("--conversation agy-conv-real-1") && second_agy.contains("--model gemini-4-neon-xhigh"),
+        "{second_agy}"
     );
     w.idle(&sup).await;
 }

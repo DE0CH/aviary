@@ -1020,19 +1020,23 @@ impl Handler {
     }
 
     /// A draft's pick (`agent.config.model`, `.thinkingOptionId`), where people pick models: the first turn runs on
-    /// it. A model the list does not hold, or a level its model lacks, is left out.
+    /// it. A model the list does not hold, or a level its model lacks, is left out. The default model's harness is
+    /// always resolved from the model list even when neither model nor thinking is picked (or people do not pick).
     async fn draft_pick(&self, config: Option<&Value>) -> (Option<String>, Option<String>, magpie_api::Harness) {
         fn text<'a>(config: Option<&'a Value>, key: &str) -> Option<&'a str> {
             config?.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty())
         }
-        let (model, thinking) = (text(config, "model"), text(config, "thinkingOptionId"));
-        let none = (None, None, magpie_api::Harness::default());
-        if (model.is_none() && thinking.is_none()) || !self.app.identities().people_pick_model() {
-            return none;
-        }
         let Some(models) = crate::http::models_for(&self.app, &self.conn.person).await else {
-            return none;
+            return (None, None, magpie_api::Harness::default());
         };
+        let default = models.get("DEFAULT").and_then(Value::as_str).unwrap_or("");
+        if !self.app.identities().people_pick_model() {
+            return (None, None, crate::http::harness_of(&models, default));
+        }
+        let (model, thinking) = (text(config, "model"), text(config, "thinkingOptionId"));
+        if model.is_none() && thinking.is_none() {
+            return (None, None, crate::http::harness_of(&models, default));
+        }
         let listed = |id: &str| {
             models
                 .get("OPTIONS")
@@ -1040,9 +1044,7 @@ impl Handler {
                 .is_some_and(|o| o.iter().any(|m| m.get("value").and_then(Value::as_str) == Some(id)))
         };
         let model = model.filter(|m| listed(m));
-        let of = model
-            .or_else(|| models.get("DEFAULT").and_then(Value::as_str))
-            .unwrap_or("");
+        let of = model.unwrap_or(default);
         let thinking = thinking.filter(|l| levels_of(&models, of).iter().any(|x| x == l));
         // the picked model's harness; with none picked, the default model's
         let harness = crate::http::harness_of(&models, of);

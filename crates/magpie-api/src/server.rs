@@ -56,14 +56,14 @@ use crate::routes::{
     HERMIT_CONVERSATION_RESTORE, HERMIT_CONVERSATION_TURNS, HERMIT_CONVERSATIONS, HERMIT_LEGACY_IMPORT,
     HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_WORKSPACES_EXISTS, LIVE, OPS_PEOPLE, OPS_STATS, OPS_VIEW_AS,
     PROJECT, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_SHARE, PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW,
-    PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS, SANDBOX_BLOB,
-    SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR, SANDBOX_CC_TREE,
-    SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER,
-    SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_PERSON_WAIT,
-    SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH,
-    SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES, SANDBOX_SENT_FILES,
-    SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS, SEARCH, SHARE,
-    SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS, UPLOAD_LEGACY_PATH, UPLOADS, VIEW_AS,
+    PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS,
+    SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR,
+    SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS,
+    SANDBOX_EARLIER, SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE,
+    SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES,
+    SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES,
+    SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS,
+    SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS, UPLOAD_LEGACY_PATH, UPLOADS, VIEW_AS,
 };
 use crate::rows::{
     PromptsResponse, SearchQuery, SearchResponse, TimelinePage, TimelineQuery, TranscriptPage, TranscriptQuery,
@@ -1077,11 +1077,7 @@ pub trait Server: Send + Sync + 'static {
     }
 
     /// Route `revoke_project_share`.
-    fn revoke_project_share(
-        &self,
-        ctx: Ctx,
-        share_id: String,
-    ) -> impl Future<Output = Result<(), ApiError>> + Send {
+    fn revoke_project_share(&self, ctx: Ctx, share_id: String) -> impl Future<Output = Result<(), ApiError>> + Send {
         async move { Err(not_implemented("revoke_project_share")) }
     }
 
@@ -1096,11 +1092,7 @@ pub trait Server: Send + Sync + 'static {
     }
 
     /// Route `copy_project_share`.
-    fn copy_project_share(
-        &self,
-        ctx: Ctx,
-        share_id: String,
-    ) -> impl Future<Output = Result<Project, ApiError>> + Send {
+    fn copy_project_share(&self, ctx: Ctx, share_id: String) -> impl Future<Output = Result<Project, ApiError>> + Send {
         async move { Err(not_implemented("copy_project_share")) }
     }
 
@@ -2021,7 +2013,10 @@ async fn h_copy_project_share<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(sh
     reply("copy_project_share", s.copy_project_share(ctx, share_id).await)
 }
 async fn h_sandbox_project_conversations<S: Server>(State(s): State<Arc<S>>, ctx: Ctx) -> Response {
-    reply("sandbox_project_conversations", s.sandbox_project_conversations(ctx).await)
+    reply(
+        "sandbox_project_conversations",
+        s.sandbox_project_conversations(ctx).await,
+    )
 }
 async fn h_sandbox_project_search<S: Server>(
     State(s): State<Arc<S>>,

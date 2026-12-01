@@ -103,12 +103,7 @@ pub async fn revoke_share(app: &Magpie, ctx: Ctx, share_id: String) -> Answer<()
     answer(async { projects::revoke_share(app, &Person::from_ctx(&ctx)?, &share_id).await }.await)
 }
 
-pub async fn share_file_get(
-    app: &Magpie,
-    ctx: Ctx,
-    share_id: String,
-    q: ProjectRawFileQuery,
-) -> Answer<Response> {
+pub async fn share_file_get(app: &Magpie, ctx: Ctx, share_id: String, q: ProjectRawFileQuery) -> Answer<Response> {
     answer(
         async {
             let _ = Person::from_ctx(&ctx)?;

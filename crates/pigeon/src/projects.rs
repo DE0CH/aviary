@@ -31,9 +31,7 @@ const TUS_MAX_SIZE: &str = "10737418240"; // 10 GiB (matching volume workspace s
 fn map_err(e: ClientError) -> Response {
     match e {
         ClientError::Api(r) => match r.code {
-            ErrorCode::BadRequest | ErrorCode::BadPath => {
-                api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &r.message)
-            }
+            ErrorCode::BadRequest | ErrorCode::BadPath => api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &r.message),
             ErrorCode::NotFound => api_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Project not found."),
             ErrorCode::OffsetMismatch => api_error(StatusCode::CONFLICT, "OFFSET_MISMATCH", &r.message),
             ErrorCode::ViewAsReadOnly => view_as_read_only(),
@@ -89,7 +87,11 @@ pub async fn collection(app: &App, method: &Method, body: Body, id: &Identity) -
                 Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
             }
         }
-        _ => api_error(StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "Method not allowed."),
+        _ => api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        ),
     }
 }
 
@@ -128,7 +130,11 @@ pub async fn item(app: &App, method: &Method, body: Body, id: &Identity, raw_id:
             Ok(Err(e)) => map_err(e),
             Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
         },
-        _ => api_error(StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "Method not allowed."),
+        _ => api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        ),
     }
 }
 
@@ -196,8 +202,11 @@ pub async fn files_raw(
                 return api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in.");
             };
             let guard = app.0.transfers.guard();
-            match tokio::time::timeout(FIRST_BYTE, calls.project_file_get_relay(pid, &q, &forwarded(&parts.headers)))
-                .await
+            match tokio::time::timeout(
+                FIRST_BYTE,
+                calls.project_file_get_relay(pid, &q, &forwarded(&parts.headers)),
+            )
+            .await
             {
                 Ok(Ok(res)) => relay(res, guard, None),
                 Ok(Err(e)) => {
@@ -222,7 +231,11 @@ pub async fn files_raw(
             let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_MAX_BYTES).await else {
                 return api_error(StatusCode::PAYLOAD_TOO_LARGE, "TOO_LARGE", "File exceeds 64 MiB limit.");
             };
-            match tokio::time::timeout(Duration::from_secs(120), calls.project_file_put(pid, &q, bytes.to_vec())).await
+            match tokio::time::timeout(
+                Duration::from_secs(120),
+                calls.project_file_put(pid, &q, bytes.to_vec()),
+            )
+            .await
             {
                 Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
                 Ok(Err(e)) => map_err(e),
@@ -239,7 +252,11 @@ pub async fn files_raw(
                 Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
             }
         }
-        _ => api_error(StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "Method not allowed."),
+        _ => api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        ),
     }
 }
 
@@ -369,11 +386,7 @@ pub async fn tus_item(
                     res
                 }
                 Ok(Err(e)) => with_tus_header(map_err(e)),
-                Err(_) => with_tus_header(api_error(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "UPSTREAM_TIMEOUT",
-                    "Timed out.",
-                )),
+                Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
             }
         }
         Method::PATCH => {
@@ -425,11 +438,7 @@ pub async fn tus_item(
             match tokio::time::timeout(CALL_TIMEOUT, calls.project_upload_delete(pid, uid)).await {
                 Ok(Ok(())) => with_tus_header(StatusCode::NO_CONTENT.into_response()),
                 Ok(Err(e)) => with_tus_header(map_err(e)),
-                Err(_) => with_tus_header(api_error(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "UPSTREAM_TIMEOUT",
-                    "Timed out.",
-                )),
+                Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
             }
         }
         _ => with_tus_header(api_error(
@@ -470,7 +479,11 @@ pub async fn project_shares(app: &App, method: &Method, id: &Identity, raw_id: &
             Ok(Err(e)) => map_err(e),
             Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
         },
-        _ => api_error(StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "Method not allowed."),
+        _ => api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        ),
     }
 }
 
@@ -493,7 +506,11 @@ pub async fn project_share_item(app: &App, method: &Method, id: &Identity, share
             Ok(Err(e)) => map_err(e),
             Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out."),
         },
-        _ => api_error(StatusCode::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "Method not allowed."),
+        _ => api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        ),
     }
 }
 

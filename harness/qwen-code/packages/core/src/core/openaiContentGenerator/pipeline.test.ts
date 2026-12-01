@@ -5525,4 +5525,24 @@ describe('ContentGenerationPipeline', () => {
       expect(mockErrorHandler.handle).not.toHaveBeenCalled();
     });
   });
+
+  describe('request key order', () => {
+    it('emits model as the first serialized key before messages', async () => {
+      await executeOk();
+      const body = sentBody();
+      expect(Object.keys(body)[0]).toBe('model');
+      expect(JSON.stringify(body)).toMatch(/^\{"model":/);
+    });
+
+    it('keeps model first even when a provider buildRequest puts messages before model', async () => {
+      (mockProvider.buildRequest as Mock).mockImplementation((req) => ({
+        messages: req.messages,
+        model: req.model,
+      }));
+      await executeOk();
+      const body = sentBody();
+      expect(Object.keys(body)[0]).toBe('model');
+      expect(JSON.stringify(body)).toMatch(/^\{"model":/);
+    });
+  });
 });

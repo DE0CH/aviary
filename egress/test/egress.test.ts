@@ -4,7 +4,7 @@
 // aviary-conformance in chat.yml's conformance job.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { Agent, createServer, request, type IncomingMessage, type Server } from "node:http";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
@@ -1976,6 +1976,195 @@ test("model route: an upstream silent for the idle timeout is cut (504 before th
     assert.deepEqual(mine.map((r) => r?.status), [504, 200, 200]);
   } finally {
     await e.drain();
+  }
+});
+
+test("model route: a Vertex AI model routes to Vertex with OAuth Bearer, strips OpenRouter fields, and logs token-priced cost", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  let seenAuth = "";
+  let seenPath = "";
+  let seenBody: Record<string, unknown> = {};
+  const fakeVertex = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ access_token: "ya29.fake-vertex-token", expires_in: 3600 }));
+      }
+      seenAuth = String(req.headers.authorization ?? "");
+      seenPath = req.url ?? "";
+      seenBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "OK" } }],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            total_tokens: 1500,
+            prompt_tokens_details: { cached_tokens: 600 },
+            completion_tokens_details: { reasoning_tokens: 400 },
+          },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((r) => fakeVertex.listen(0, "127.0.0.1", r));
+  const vPort = (fakeVertex.address() as AddressInfo).port;
+  const saJson = JSON.stringify({
+    type: "service_account",
+    project_id: "yyc-ai-vertex",
+    client_email: "yyc-ai-egress@yyc-ai-vertex.iam.gserviceaccount.com",
+    private_key: privateKey,
+    token_uri: `http://127.0.0.1:${vPort}/token`,
+  });
+  const vCfg = config(`http://127.0.0.1:${upPort}`, {
+    models: [
+      { id: "vendor/claude-x", label: "X", reasoning: "high" },
+      {
+        id: "google/gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        harness: "qwen",
+        upstream: "vertex",
+        reasoning: "high",
+        thinking: ["low", "high", "max"],
+        pricing: { input: 1.5, cachedInput: 0.075, output: 7.5 },
+      },
+    ],
+    vertex: {
+      project: "yyc-ai-vertex",
+      location: "global",
+      serviceAccountEnv: "VERTEX_SA_JSON",
+      apiOrigin: `http://127.0.0.1:${vPort}`,
+    },
+  });
+  const e = new Egress(
+    options({
+      db: t.db,
+      cacheDir: join(tmp, "cache-vertex"),
+      config: vCfg,
+      env: { REAL_KEY: "sk-real", EGRESS_TOKEN_TOOLS: TOOLS_BEARER, LABELS_ID: "labels-id.access", LABELS_SECRET: "labels-secret", CODE_BASIC: "eDpyZWFkb25seQ==", VERTEX_SA_JSON: saJson },
+    }),
+  );
+  const p = await e.listen(0, "127.0.0.1");
+  try {
+    const rid = uuidv7();
+    const r = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json", "aviary-request": rid },
+      body: JSON.stringify({
+        model: "google/gemini-4-hydrogen",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ type: "function", function: { name: "t" } }],
+        reasoning: { effort: "xhigh" },
+        provider: { zdr: false },
+      }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(seenAuth, "Bearer ya29.fake-vertex-token");
+    assert.equal(seenPath, "/v1/projects/yyc-ai-vertex/locations/global/endpoints/openapi/chat/completions");
+    assert.equal(seenBody.provider, undefined);
+    assert.equal(seenBody.reasoning, undefined);
+    assert.equal(seenBody.reasoning_effort, "max");
+    const got = (await rows(e.log)).find((x) => x.request === rid);
+    assert.ok(got);
+    assert.equal(got.model, "google/gemini-4-hydrogen");
+    // 400*1.5 + 600*0.075 + 500*7.5 per 1M = 0.004395
+    assert.ok(Math.abs(Number(got.cost_usd) - 0.004395) < 1e-9, `cost ${got.cost_usd}`);
+
+    // Multimodal rewrite through the proxy: model-first (Qwen Code) AND messages-before-model (video-check)
+    const rMedia = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "google/gemini-4-hydrogen",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "watch" },
+              { type: "video_url", video_url: { url: "data:video/mp4;base64,AAA" } },
+              { type: "input_audio", input_audio: { data: "BBB", format: "m4a" } },
+              { type: "file", file: { filename: "x.pdf", file_data: "data:application/pdf;base64,CCC" } },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.equal(rMedia.status, 200);
+    assert.deepEqual((seenBody.messages as Array<{ content: unknown[] }>)[0]!.content, [
+      { type: "text", text: "watch" },
+      { type: "image_url", image_url: { url: "data:video/mp4;base64,AAA" } },
+      { type: "input_audio", input_audio: { data: "BBB", format: "audio/mp4" } },
+      { type: "image_url", image_url: { filename: "x.pdf", url: "data:application/pdf;base64,CCC" } },
+    ]);
+
+    // video-check sends keys alphabetically (messages before model)
+    const rProbe = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        max_tokens: 16,
+        messages: [
+          {
+            content: [
+              { text: "probe", type: "text" },
+              { type: "video_url", video_url: { url: "data:video/mp4;base64,PROBE" } },
+              { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+            ],
+            role: "user",
+          },
+        ],
+        model: "google/gemini-4-hydrogen",
+      }),
+    });
+    assert.equal(rProbe.status, 200);
+    assert.deepEqual((seenBody.messages as Array<{ content: unknown[] }>)[0]!.content, [
+      { text: "probe", type: "text" },
+      { type: "image_url", image_url: { url: "data:video/mp4;base64,PROBE" } },
+      { input_audio: { data: "SOUND", format: "mp3" }, type: "input_audio" },
+    ]);
+
+    // Real Qwen Code wire order (`messages` first, `model` at the end) above MODEL_PREOPEN_BYTES (256 KiB):
+    // must spool to disk, route to Vertex (not OpenRouter), and rewrite video_url / input_audio
+    const bigClip = "V".repeat(350 * 1024);
+    const rLarge = await http("http://model/v1/chat/completions", {
+      port: p,
+      method: "POST",
+      headers: { ...pa(), "content-type": "application/json" },
+      body: JSON.stringify({
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "watch real clip" },
+              { type: "video_url", video_url: { url: `data:video/mp4;base64,${bigClip}` } },
+              { type: "input_audio", input_audio: { data: "AUD", format: "m4a" } },
+            ],
+          },
+        ],
+        tools: [{ type: "function", function: { name: "clip" } }],
+        model: "google/gemini-4-hydrogen",
+        stream: false,
+      }),
+    });
+    assert.equal(rLarge.status, 200, `large late-model Vertex request: ${rLarge.status} ${rLarge.body}`);
+    const lp = (seenBody.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
+    assert.equal(lp[1]!.type, "image_url");
+    assert.equal((lp[1]!.image_url as { url: string }).url, `data:video/mp4;base64,${bigClip}`);
+    assert.deepEqual(lp[2], { type: "input_audio", input_audio: { data: "AUD", format: "audio/mp4" } });
+    assert.deepEqual(readdirSync(join(tmp, "cache-vertex", "tmp")), [], "spool file cleaned up");
+  } finally {
+    await e.drain();
+    fakeVertex.close();
   }
 });
 

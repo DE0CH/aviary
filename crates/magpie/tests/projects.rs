@@ -16,8 +16,8 @@ use magpie_api::client::{Client, ClientError};
 use magpie_api::conversations::CreateRequest;
 use magpie_api::errors::ErrorCode;
 use magpie_api::projects::{
-    CreateProjectRequest, PatchProjectRequest, ProjectFilesQuery, ProjectRawFileQuery,
-    SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
+    CreateProjectRequest, PatchProjectRequest, ProjectFilesQuery, ProjectRawFileQuery, SandboxProjectMessagesQuery,
+    SandboxProjectSearchRequest,
 };
 use magpie_api::turns::SendRequest;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -125,14 +125,9 @@ async fn project_crud_and_person_isolation() {
     );
     assert_eq!(
         code(
-            &bob.rename_project(
-                created.id,
-                &PatchProjectRequest {
-                    name: "hack".into()
-                }
-            )
-            .await
-            .unwrap_err()
+            &bob.rename_project(created.id, &PatchProjectRequest { name: "hack".into() })
+                .await
+                .unwrap_err()
         ),
         ErrorCode::NotFound
     );
@@ -199,10 +194,7 @@ async fn project_files_round_trip() {
         .await
         .unwrap();
 
-    let listing = alice
-        .project_files(p.id, &ProjectFilesQuery::default())
-        .await
-        .unwrap();
+    let listing = alice.project_files(p.id, &ProjectFilesQuery::default()).await.unwrap();
     assert_eq!(listing.entries.len(), 1);
     assert_eq!(listing.entries[0].name, "MEMORY.md");
 
@@ -229,10 +221,7 @@ async fn project_files_round_trip() {
         )
         .await
         .unwrap();
-    let after = alice
-        .project_files(p.id, &ProjectFilesQuery::default())
-        .await
-        .unwrap();
+    let after = alice.project_files(p.id, &ProjectFilesQuery::default()).await.unwrap();
     assert!(after.entries.is_empty());
 }
 
@@ -244,13 +233,13 @@ async fn sandbox_project_recall_is_strictly_scoped() {
 
     let p1 = alice
         .create_project(&CreateProjectRequest {
-            name: "專案甲".into(),
+            name: "專案甲".into()
         })
         .await
         .unwrap();
     let p2 = alice
         .create_project(&CreateProjectRequest {
-            name: "專案乙".into(),
+            name: "專案乙".into()
         })
         .await
         .unwrap();
@@ -259,12 +248,8 @@ async fn sandbox_project_recall_is_strictly_scoped() {
         .create_conv(ALICE, Some(p1.id), "場地最終定於香港會展 3G 廳，預算五十萬。")
         .await;
     let c2 = w.create_conv(ALICE, Some(p1.id), "請幫我跟進嘉賓名單。").await;
-    let c_other = w
-        .create_conv(ALICE, Some(p2.id), "專案乙機密：香港會展 VIP 廳。")
-        .await;
-    let c_standalone = w
-        .create_conv(ALICE, None, "獨立對話：香港會展私人約會。")
-        .await;
+    let c_other = w.create_conv(ALICE, Some(p2.id), "專案乙機密：香港會展 VIP 廳。").await;
+    let c_standalone = w.create_conv(ALICE, None, "獨立對話：香港會展私人約會。").await;
 
     // Conversation count reflects the two chats in p1.
     let got_p1 = alice.get_project(p1.id).await.unwrap();
@@ -285,11 +270,7 @@ async fn sandbox_project_recall_is_strictly_scoped() {
 
     // From c2's sandbox, sibling list includes c1 only (excludes self c2, excludes p2 and standalone).
     let c2_ai = w.ai(c2, ALICE);
-    let siblings = c2_ai
-        .sandbox(None)
-        .sandbox_project_conversations()
-        .await
-        .unwrap();
+    let siblings = c2_ai.sandbox(None).sandbox_project_conversations().await.unwrap();
     assert_eq!(siblings.project_id, p1.id);
     assert_eq!(siblings.project_name, "專案甲");
     assert_eq!(siblings.conversations.len(), 1);

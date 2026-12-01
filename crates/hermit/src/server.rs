@@ -310,12 +310,7 @@ impl Server for Hermit {
     }
 
     async fn clone_project(&self, _ctx: Ctx, pid: Uuid, body: CloneRequest) -> Result<Workspace, ApiError> {
-        Ok(self
-            .core()
-            .providers
-            .workspaces
-            .clone_project(pid, body.from)
-            .await?)
+        Ok(self.core().providers.workspaces.clone_project(pid, body.from).await?)
     }
 
     async fn create_project_upload(
@@ -341,12 +336,7 @@ impl Server for Hermit {
         pid: Uuid,
         uid: Uuid,
     ) -> Result<hermit_api::workspaces::ProjectUpload, ApiError> {
-        Ok(self
-            .core()
-            .providers
-            .workspaces
-            .get_project_upload(pid, uid)
-            .await?)
+        Ok(self.core().providers.workspaces.get_project_upload(pid, uid).await?)
     }
 
     async fn patch_project_upload(
@@ -366,12 +356,7 @@ impl Server for Hermit {
     }
 
     async fn delete_project_upload(&self, _ctx: Ctx, pid: Uuid, uid: Uuid) -> Result<(), ApiError> {
-        Ok(self
-            .core()
-            .providers
-            .workspaces
-            .delete_project_upload(pid, uid)
-            .await?)
+        Ok(self.core().providers.workspaces.delete_project_upload(pid, uid).await?)
     }
 
     async fn token_keys(&self, _ctx: Ctx) -> Result<TokenKeys, ApiError> {

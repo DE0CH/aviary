@@ -486,6 +486,9 @@ impl FakeMagpie {
         c.main_transcript = Some(match harness {
             magpie_api::Harness::Claude => format!("claude/projects/-workspace/{session}.jsonl"),
             magpie_api::Harness::Qwen => format!("qwen/projects/-workspace/chats/{session}.jsonl"),
+            magpie_api::Harness::Antigravity => {
+                format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl")
+            }
         });
     }
 
@@ -1394,7 +1397,15 @@ impl Server for FakeMagpie {
     }
 
     async fn get_project(&self, ctx: Ctx, project_id: Uuid) -> Result<magpie_api::projects::Project, ApiError> {
-        scripted!(self, "get_project", ctx, json!({"projectId": project_id}), None, None, typed)
+        scripted!(
+            self,
+            "get_project",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            None,
+            typed
+        )
     }
 
     async fn rename_project(
@@ -1415,7 +1426,15 @@ impl Server for FakeMagpie {
     }
 
     async fn delete_project(&self, ctx: Ctx, project_id: Uuid) -> Result<(), ApiError> {
-        scripted!(self, "delete_project", ctx, json!({"projectId": project_id}), None, None, unit)
+        scripted!(
+            self,
+            "delete_project",
+            ctx,
+            json!({"projectId": project_id}),
+            None,
+            None,
+            unit
+        )
     }
 
     async fn project_files(
@@ -1623,11 +1642,7 @@ impl Server for FakeMagpie {
         )
     }
 
-    async fn copy_project_share(
-        &self,
-        ctx: Ctx,
-        share_id: String,
-    ) -> Result<magpie_api::projects::Project, ApiError> {
+    async fn copy_project_share(&self, ctx: Ctx, share_id: String) -> Result<magpie_api::projects::Project, ApiError> {
         scripted!(
             self,
             "copy_project_share",

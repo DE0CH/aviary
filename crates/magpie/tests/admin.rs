@@ -350,7 +350,7 @@ async fn the_deployment_names_the_model_and_reads_the_conversation() {
     let db = common::fresh_db("hmodel").await;
     let t = common::Tokens::new();
     let r = common::replica_with(&db.url, &t, &running.url(), common::idle()).await;
-    let create = |key: &str, model: Option<&str>| HermitCreateRequest {
+    let create = |key: &str, model: Option<&str>, harness: magpie_api::Harness| HermitCreateRequest {
         person: STAFF.into(),
         idempotency_key: key.into(),
         message: SendRequest {
@@ -360,12 +360,17 @@ async fn the_deployment_names_the_model_and_reads_the_conversation() {
             files: vec![],
         },
         model: model.map(str::to_owned),
+        harness,
         title: None,
     };
     let made = r
         .hermit()
         .service(None)
-        .hermit_create_conversation(&create("session:s1", Some("claude-opus-5-5")))
+        .hermit_create_conversation(&create(
+            "session:s1",
+            Some("claude-opus-5-5"),
+            magpie_api::Harness::Claude,
+        ))
         .await
         .unwrap()
         .into_inner();
@@ -388,16 +393,61 @@ async fn the_deployment_names_the_model_and_reads_the_conversation() {
     let again = r
         .hermit()
         .service(None)
-        .hermit_create_conversation(&create("session:s1", Some("claude-fable-5-2")))
+        .hermit_create_conversation(&create(
+            "session:s1",
+            Some("claude-fable-5-2"),
+            magpie_api::Harness::Claude,
+        ))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(again.conversation.picked_model.as_deref(), Some("claude-opus-5-5"));
+    // non-default harness (Antigravity): persisted on both harness and picked_harness, so lease and turn 1 use it
+    let agy = r
+        .hermit()
+        .service(None)
+        .hermit_create_conversation(&create(
+            "session:s-agy",
+            Some("gemini-4-neon"),
+            magpie_api::Harness::Antigravity,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(agy.conversation.picked_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(agy.conversation.harness, magpie_api::Harness::Antigravity);
+    let agy_row = r
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "select harness, picked_harness from conversations where id = $1",
+            &[&agy.conversation.id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(agy_row.get::<_, String>(0), "antigravity");
+    assert_eq!(agy_row.get::<_, String>(1), "antigravity");
+    let agy_payload: serde_json::Value = r
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "select payload from commands where conversation_id = $1 and type = 'start_turn'",
+            &[&agy.conversation.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(agy_payload["model"], "gemini-4-neon");
+    assert_eq!(agy_payload["harness"], "antigravity");
     // none named: none picked
     let plain = r
         .hermit()
         .service(None)
-        .hermit_create_conversation(&create("session:s2", None))
+        .hermit_create_conversation(&create("session:s2", None, magpie_api::Harness::Claude))
         .await
         .unwrap()
         .into_inner();
@@ -405,7 +455,7 @@ async fn the_deployment_names_the_model_and_reads_the_conversation() {
     let e = r
         .hermit()
         .service(None)
-        .hermit_create_conversation(&create("session:s3", Some("  ")))
+        .hermit_create_conversation(&create("session:s3", Some("  "), magpie_api::Harness::Claude))
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some(&ErrorCode::BadRequest));
@@ -472,6 +522,7 @@ async fn the_deployment_names_the_conversations_title() {
         idempotency_key: key.into(),
         message: msg(&format!("{key}:open"), ""),
         model: None,
+        harness: magpie_api::Harness::Claude,
         title: title.map(str::to_owned),
     };
     let start = |key: &str| HermitSendRequest {
@@ -570,6 +621,7 @@ async fn the_deployment_starts_a_persons_conversation_and_sends_its_turns() {
         idempotency_key: "session:s1".into(),
         message: msg("first", "the session's first prompt"),
         model: None,
+        harness: magpie_api::Harness::Claude,
         title: None,
     };
     let made = r
@@ -636,6 +688,7 @@ async fn the_deployment_starts_a_persons_conversation_and_sends_its_turns() {
             idempotency_key: "k".into(),
             message: msg("m", "x"),
             model: None,
+            harness: magpie_api::Harness::Claude,
             title: None,
         })
         .await

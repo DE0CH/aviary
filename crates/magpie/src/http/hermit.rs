@@ -42,7 +42,7 @@ pub async fn create_conversation(
             let req = CreateRequest {
                 model: None,
                 thinking: None,
-                harness: magpie_api::Harness::default(),
+                harness: body.harness,
                 idempotency_key: body.idempotency_key,
                 message: body.message,
                 project_id: None,

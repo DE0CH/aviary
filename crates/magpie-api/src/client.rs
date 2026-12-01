@@ -731,11 +731,7 @@ impl PersonCalls<'_> {
     }
 
     /// List entries inside a project's `/project` folder.
-    pub async fn project_files(
-        &self,
-        id: Uuid,
-        q: &ProjectFilesQuery,
-    ) -> Result<ProjectFilesResponse, ClientError> {
+    pub async fn project_files(&self, id: Uuid, q: &ProjectFilesQuery) -> Result<ProjectFilesResponse, ClientError> {
         self.get("project_files", &[&id.to_string()], Some(q)).await
     }
 
@@ -817,8 +813,12 @@ impl PersonCalls<'_> {
 
     /// Read the persisted byte offset of a resumable project upload.
     pub async fn project_upload_get(&self, id: Uuid, upload_id: Uuid) -> Result<ProjectUpload, ClientError> {
-        self.get("project_upload_get", &[&id.to_string(), &upload_id.to_string()], NO_QUERY)
-            .await
+        self.get(
+            "project_upload_get",
+            &[&id.to_string(), &upload_id.to_string()],
+            NO_QUERY,
+        )
+        .await
     }
 
     /// Append a chunk at `offset` to a resumable project upload.

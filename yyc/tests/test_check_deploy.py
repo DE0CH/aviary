@@ -235,6 +235,7 @@ class Seeded(unittest.TestCase):
             return m
         self.expect(drop("EXIT_VIA_YYC_AI_ISP"), 8, "exit.via proxyEnv EXIT_VIA_YYC_AI_ISP is not in the egress container's env")
         self.expect(drop("CODE_GITHUB_BASIC"), 8, "route code injects ${CODE_GITHUB_BASIC}, not in the egress container's env")
+        self.expect(drop("VERTEX_SERVICE_ACCOUNT_JSON"), 8, "vertex.serviceAccountEnv VERTEX_SERVICE_ACCOUNT_JSON is not in the egress container's env")
 
     def test_literal_env(self):
         self.expect(lambda o: container(find(o, "Deployment", "pigeon"), "pigeon")["env"].append({"name": "PIGEON_X", "value": "1"}), 2, "literal env")

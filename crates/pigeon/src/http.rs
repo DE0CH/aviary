@@ -544,9 +544,7 @@ impl ApiRoute {
             {
                 return Self::ProjectShares(id.to_owned());
             }
-            if !rest.is_empty()
-                && !rest.contains('/')
-                && (get || *method == Method::PATCH || *method == Method::DELETE)
+            if !rest.is_empty() && !rest.contains('/') && (get || *method == Method::PATCH || *method == Method::DELETE)
             {
                 return Self::Project(rest.to_owned());
             }
@@ -807,9 +805,7 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
             crate::projects::files_raw(app, &parts, body, &id, &pid, query.as_deref()).await
         }
         ApiRoute::ProjectUploads(pid) => crate::projects::tus_create(app, &parts, &id, &pid).await,
-        ApiRoute::ProjectUpload(pid, uid) => {
-            crate::projects::tus_item(app, &parts, body, &id, &pid, &uid).await
-        }
+        ApiRoute::ProjectUpload(pid, uid) => crate::projects::tus_item(app, &parts, body, &id, &pid, &uid).await,
         ApiRoute::ProjectShares(pid) => crate::projects::project_shares(app, &parts.method, &id, &pid).await,
         ApiRoute::ProjectShare(sid) => crate::projects::project_share_item(app, &parts.method, &id, &sid).await,
         ApiRoute::ProjectShareFiles(sid) => {

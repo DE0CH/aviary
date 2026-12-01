@@ -165,6 +165,17 @@ pub enum Out {
     },
     /// `stream_event` (Claude Code with `--include-partial-messages`): the model's output as it comes.
     StreamEvent(Partial),
+    /// Antigravity CLI `step_update` (`agent_response`): streamed text delta and whether the step ended.
+    AgyText {
+        step_index: u32,
+        text: String,
+        done: bool,
+    },
+    /// Antigravity CLI `step_update` (`tool`, `ACTIVE`): a tool call starting.
+    AgyToolStart {
+        step_index: u32,
+        name: String,
+    },
     Task(TaskMsg),
     Result(ResultMsg),
     ControlRequest {
@@ -197,7 +208,10 @@ impl Out {
     /// Output that opens an agent turn when nothing is pending (7.5): an `assistant`, `user` or `stream_event`.
     #[must_use]
     pub fn is_turn_output(&self) -> bool {
-        matches!(self, Out::Message { .. } | Out::StreamEvent(_))
+        matches!(
+            self,
+            Out::Message { .. } | Out::StreamEvent(_) | Out::AgyText { .. } | Out::AgyToolStart { .. }
+        )
     }
 }
 
@@ -503,11 +517,124 @@ fn notification(line: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&line[start..end]).into_owned())
 }
 
+/// Parses one Antigravity CLI `step_update` object.
+fn parse_antigravity_step(u: &Value) -> Out {
+    let s = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).map(str::to_owned);
+    let step_index = u
+        .get("step_index")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let state = u.get("state").and_then(Value::as_str).unwrap_or("");
+    let step_type = u.get("step_type").and_then(Value::as_str).unwrap_or("");
+    match step_type {
+        "agent_response" => {
+            let text = s(u, "text_delta").unwrap_or_default();
+            let done = state == "DONE";
+            if text.is_empty() && !done {
+                Out::Logged("step_update".into())
+            } else {
+                Out::AgyText { step_index, text, done }
+            }
+        }
+        "tool" => {
+            let info = u.get("tool_info");
+            let name = s(u, "tool_name")
+                .or_else(|| info.and_then(|i| s(i, "name")))
+                .unwrap_or_default();
+            if state == "DONE" {
+                let input = info.and_then(|i| i.get("parameters")).cloned().unwrap_or(Value::Null);
+                let id = format!("agy-step-{step_index}");
+                let tool_uses = if name.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ToolUse {
+                        id: id.clone(),
+                        name,
+                        input,
+                    }]
+                };
+                let tool_results = if tool_uses.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![id.clone()]
+                };
+                Out::Message {
+                    assistant: true,
+                    uuid: Some(id),
+                    main: true,
+                    tool_uses,
+                    tool_results,
+                    task_notification: None,
+                    images: 0,
+                }
+            } else if !name.is_empty() {
+                Out::AgyToolStart { step_index, name }
+            } else {
+                Out::Logged("step_update".into())
+            }
+        }
+        _ => Out::Logged(format!("agy:{step_type}")),
+    }
+}
+
+/// Parses one Antigravity CLI (`--output-format stream-json`) NDJSON line (`{"event": ...}`).
+fn parse_antigravity(line: &[u8]) -> Option<Out> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    let event = v.get("event")?.as_str()?;
+    let s = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).map(str::to_owned);
+    match event {
+        "init" => {
+            let init = v.get("init").unwrap_or(&Value::Null);
+            Some(Out::Init {
+                session_id: s(&v, "conversation_id").or_else(|| s(init, "conversation_id")),
+                model: s(init, "model"),
+            })
+        }
+        "step_update" => Some(parse_antigravity_step(v.get("step_update")?)),
+        "result" => {
+            let r = v.get("result")?;
+            let status = s(r, "status").unwrap_or_default();
+            let is_error = !status.eq_ignore_ascii_case("SUCCESS");
+            let result = if is_error {
+                s(r, "error").or_else(|| s(r, "response"))
+            } else {
+                s(r, "response")
+            };
+            let usage = r.get("usage").map(|u| {
+                let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                magpie_api::sandbox::Usage {
+                    input_tokens: n("input_tokens"),
+                    output_tokens: n("output_tokens"),
+                    cache_read_input_tokens: n("cache_read_tokens"),
+                    cache_creation_input_tokens: 0,
+                    context_window: None,
+                }
+            });
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let duration_ms = r
+                .get("duration_seconds")
+                .and_then(Value::as_f64)
+                .filter(|d| *d >= 0.0)
+                .map(|d| (d * 1000.0) as u64);
+            Some(Out::Result(ResultMsg {
+                subtype: status.to_lowercase(),
+                is_error,
+                result,
+                stop_reason: s(r, "finished_reason"),
+                usage,
+                duration_ms,
+            }))
+        }
+        other => Some(Out::Other(format!("agy:{other}"))),
+    }
+}
+
 /// Parses one stdout line (without its newline).
 #[must_use]
 pub fn parse(line: &[u8]) -> Out {
     let Ok(e) = serde_json::from_slice::<Envelope>(line) else {
-        return Out::Unparsed;
+        return parse_antigravity(line).unwrap_or(Out::Unparsed);
     };
     match e.kind.as_str() {
         "assistant" | "user" => {
@@ -1052,6 +1179,65 @@ mod tests {
             parse(br#"{"type":"system","subtype":"api_retry"}"#),
             Out::Logged("api_retry".into())
         );
+    }
+
+    #[test]
+    fn parses_antigravity_stream_json_events() {
+        assert_eq!(
+            parse(
+                br#"{"event":"init","conversation_id":"c-1","init":{"cwd":"/workspace","model":"gemini-4-neon-high"}}"#
+            ),
+            Out::Init {
+                session_id: Some("c-1".into()),
+                model: Some("gemini-4-neon-high".into()),
+            }
+        );
+        assert_eq!(
+            parse(
+                br#"{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"hello"}}"#
+            ),
+            Out::AgyText {
+                step_index: 2,
+                text: "hello".into(),
+                done: false,
+            }
+        );
+        assert_eq!(
+            parse(
+                br#"{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}"#
+            ),
+            Out::AgyToolStart {
+                step_index: 3,
+                name: "run_command".into(),
+            }
+        );
+        assert_eq!(
+            parse(
+                br#"{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"send-file out.png"},"output":"ok"}}}"#
+            ),
+            Out::Message {
+                assistant: true,
+                uuid: Some("agy-step-3".into()),
+                main: true,
+                tool_uses: vec![ToolUse {
+                    id: "agy-step-3".into(),
+                    name: "run_command".into(),
+                    input: serde_json::json!({"CommandLine": "send-file out.png"}),
+                }],
+                tool_results: vec!["agy-step-3".into()],
+                task_notification: None,
+                images: 0,
+            }
+        );
+        let Out::Result(r) = parse(
+            br#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"done\n","duration_seconds":1.5,"usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":50}}}"#,
+        ) else {
+            panic!("expected Result");
+        };
+        assert!(!r.is_error);
+        assert_eq!(r.subtype, "success");
+        assert_eq!(r.duration_ms, Some(1500));
+        assert_eq!(r.usage.as_ref().unwrap().cache_read_input_tokens, 50);
     }
 
     #[tokio::test]

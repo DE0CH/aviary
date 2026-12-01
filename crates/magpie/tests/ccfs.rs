@@ -341,9 +341,15 @@ async fn the_lease_asks_hermit() {
     assert_eq!(code(&x.take_lease().await.unwrap_err()), "not_current_sandbox");
     // hermit starts one: only that sandbox gets the lease, and magpie records it
     let hc = hermit_api::client::Client::new(common::http(), running.url()).bearer("any");
-    hc.put_sandbox(conv, &hermit_api::sandbox::PutSandboxRequest { person: ALICE.into(), project_id: None })
-        .await
-        .unwrap();
+    hc.put_sandbox(
+        conv,
+        &hermit_api::sandbox::PutSandboxRequest {
+            person: ALICE.into(),
+            project_id: None,
+        },
+    )
+    .await
+    .unwrap();
     let live = hermit.live(conv).unwrap();
     assert_eq!(code(&x.take_lease().await.unwrap_err()), "not_current_sandbox");
     let mut s = Sandbox::new(&r, conv, live.id, ALICE);
@@ -1269,9 +1275,15 @@ async fn a_lease_never_records_hermits_answer_over_a_newer_feed_record() {
     let r = common::replica_with(&db.url, &t, &running.url(), common::idle()).await;
     let conv = conversation(&r, ALICE).await;
     let hc = hermit_api::client::Client::new(common::http(), running.url()).bearer("any");
-    hc.put_sandbox(conv, &hermit_api::sandbox::PutSandboxRequest { person: ALICE.into(), project_id: None })
-        .await
-        .unwrap();
+    hc.put_sandbox(
+        conv,
+        &hermit_api::sandbox::PutSandboxRequest {
+            person: ALICE.into(),
+            project_id: None,
+        },
+    )
+    .await
+    .unwrap();
     let a = hermit.live(conv).unwrap();
     // the feed's own event for the put (`a` ready) is recorded first, then the record cleared: an event still in
     // flight would otherwise land after the test's `b` below and name the caller again (CI, 2026-11-18/19: the lease

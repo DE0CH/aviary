@@ -656,6 +656,7 @@ impl Server for Model {
         self.edit(id, |c| {
             c.picked_model.clone_from(&body.model);
             c.picked_thinking.clone_from(&body.thinking);
+            c.harness = body.harness;
         });
         let turn = if body.message.text.is_empty() {
             None

@@ -19,12 +19,14 @@ def load():
 class Guardrail(unittest.TestCase):
     def test_every_model_egress_sends(self):
         e = json.load(open(EGRESS))
-        sent = {m["id"] for m in e["models"]} | {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)}
+        vertex_ids = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
+        sent = ({m["id"] for m in e["models"]} | {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)}) - vertex_ids
         if e.get("embedding"):
             sent.add(e["embedding"]["id"])
         if e.get("transcription"):
             sent.add(e["transcription"]["id"])
         self.assertEqual(sorted(sent - set(load().MODELS)), [])
+        self.assertEqual(sorted(vertex_ids & set(load().MODELS)), [], "vertex-routed models must not be sent to OpenRouter")
 
     def test_the_embedding_model_is_listed(self):
         e = json.load(open(EGRESS))
@@ -36,6 +38,12 @@ class Guardrail(unittest.TestCase):
         e = json.load(open(EGRESS))
         self.assertIn("transcription", e, "egress.json names the speech-to-text model")
         self.assertIn(e["transcription"]["id"], load().MODELS)
+
+    def test_yyc_models_stay_on_qwen_harness(self):
+        # YYC AI shares hermit-sandbox with Jarvis Chat (which uses Antigravity), but YYC AI stays on Qwen Code.
+        e = json.load(open(EGRESS))
+        for m in e["models"]:
+            self.assertEqual(m.get("harness"), "qwen", f"{m['id']} must stay on qwen harness")
 
 
 if __name__ == "__main__":

@@ -10,9 +10,9 @@ use magpie_api::errors::ErrorCode;
 use magpie_api::projects::{
     CreateProjectRequest, CreateProjectUploadRequest, PROJECT_NAME_MAX_CHARS, PatchProjectRequest,
     PatchProjectUploadQuery, Project, ProjectFileEntry, ProjectFilesQuery, ProjectFilesResponse, ProjectList,
-    ProjectRawFileQuery, ProjectShareRef, ProjectShareView, ProjectSharesList, ProjectUpload,
-    SANDBOX_MESSAGES_DEFAULT, SANDBOX_MESSAGES_MAX, SandboxProjectConversation, SandboxProjectConversations,
-    SandboxProjectMessage, SandboxProjectMessages, SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
+    ProjectRawFileQuery, ProjectShareRef, ProjectShareView, ProjectSharesList, ProjectUpload, SANDBOX_MESSAGES_DEFAULT,
+    SANDBOX_MESSAGES_MAX, SandboxProjectConversation, SandboxProjectConversations, SandboxProjectMessage,
+    SandboxProjectMessages, SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use magpie_api::search::{ConversationSearchRequest, ConversationSearchResponse};
 use magpie_api::server::Ctx;
@@ -102,10 +102,7 @@ pub async fn create(app: &Magpie, person: &Person, req: &CreateProjectRequest) -
     // Make sure hermit's project folder exists before advertising the project so uploads work immediately.
     if let Err(e) = app.hermit.put_project(id).await {
         tracing::warn!(project = %id, error = %e, "hermit put_project failed");
-        return Err(Error::code(
-            ErrorCode::Unavailable,
-            "project storage is unavailable",
-        ));
+        return Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"));
     }
     let name_ref = &name;
     let project = aviary_pg::tx!(&app.pool, |t| -> Result<Project> {
@@ -258,10 +255,7 @@ pub async fn files_list(
         }
         Err(e) => {
             tracing::warn!(project = %id, error = %e, "project entries: hermit failed");
-            return Err(Error::code(
-                ErrorCode::Unavailable,
-                "project storage is unavailable",
-            ));
+            return Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"));
         }
     };
     let entries = res
@@ -542,12 +536,7 @@ pub async fn revoke_share(app: &Magpie, person: &Person, share_id: &str) -> Resu
 ///
 /// # Errors
 /// 400 `bad_path`, 404, 503; a statement error.
-pub async fn share_file_get(
-    app: &Magpie,
-    ctx: &Ctx,
-    share_id: &str,
-    q: &ProjectRawFileQuery,
-) -> Result<Response> {
+pub async fn share_file_get(app: &Magpie, ctx: &Ctx, share_id: &str, q: &ProjectRawFileQuery) -> Result<Response> {
     let conn = app.pool.get().await?;
     let row = conn
         .query_opt(
@@ -649,13 +638,7 @@ pub async fn copy_share(app: &Magpie, person: &Person, share_id: &str) -> Result
 ///
 /// # Errors
 /// 400 `bad_path`, 404, 503; a statement error.
-pub async fn file_get(
-    app: &Magpie,
-    ctx: &Ctx,
-    person: &Person,
-    id: Uuid,
-    q: &ProjectRawFileQuery,
-) -> Result<Response> {
+pub async fn file_get(app: &Magpie, ctx: &Ctx, person: &Person, id: Uuid, q: &ProjectRawFileQuery) -> Result<Response> {
     ensure_owned_project(app, person, id).await?;
     let path = relative_path(&q.path)?;
     let fq = FilesQuery { path: path.clone() };
@@ -667,10 +650,7 @@ pub async fn file_get(
                 Some(416) => Ok(not_satisfiable(0)),
                 _ => {
                     tracing::warn!(project = %id, error = %e, "project file get: hermit failed");
-                    Err(Error::code(
-                        ErrorCode::Unavailable,
-                        "project storage is unavailable",
-                    ))
+                    Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"))
                 }
             };
         }
@@ -682,13 +662,7 @@ pub async fn file_get(
 ///
 /// # Errors
 /// 400 `bad_path`, 403 `view_as_read_only`, 404, 413 `too_large`, 503; a statement error.
-pub async fn file_put(
-    app: &Magpie,
-    person: &Person,
-    id: Uuid,
-    q: &ProjectRawFileQuery,
-    body: Body,
-) -> Result<()> {
+pub async fn file_put(app: &Magpie, person: &Person, id: Uuid, q: &ProjectRawFileQuery, body: Body) -> Result<()> {
     person.refuse_view_as()?;
     ensure_owned_project(app, person, id).await?;
     let path = relative_path(&q.path)?;
@@ -707,10 +681,7 @@ pub async fn file_put(
             return Err(Error::code(ErrorCode::TooLarge, "project file is too large"));
         } else {
             tracing::warn!(project = %id, error = %e, "project file put: hermit failed");
-            return Err(Error::code(
-                ErrorCode::Unavailable,
-                "project storage is unavailable",
-            ));
+            return Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"));
         }
     }
     let _ = app
@@ -735,10 +706,7 @@ pub async fn file_delete(app: &Magpie, person: &Person, id: Uuid, q: &ProjectRaw
         Err(e) if e.status() == Some(404) => Ok(()),
         Err(e) => {
             tracing::warn!(project = %id, error = %e, "project file delete: hermit failed");
-            Err(Error::code(
-                ErrorCode::Unavailable,
-                "project storage is unavailable",
-            ))
+            Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"))
         }
     }
 }
@@ -835,9 +803,7 @@ pub async fn sandbox_messages(
     let (person, project_id, _name, _current_conv) = sandbox_project(app, ctx).await?;
     let limit = q.limit.unwrap_or(SANDBOX_MESSAGES_DEFAULT);
     if limit == 0 || limit > SANDBOX_MESSAGES_MAX {
-        return Err(Error::bad_request(format!(
-            "limit must be 1-{SANDBOX_MESSAGES_MAX}"
-        )));
+        return Err(Error::bad_request(format!("limit must be 1-{SANDBOX_MESSAGES_MAX}")));
     }
     let after = i64::try_from(q.after.unwrap_or(0)).map_err(|_| Error::bad_request("after out of range"))?;
     let conn = app.pool.get().await?;
@@ -879,11 +845,7 @@ pub async fn sandbox_messages(
             text: r.get(3),
         })
         .collect();
-    let next_after = if has_more {
-        messages.last().map(|m| m.seq)
-    } else {
-        None
-    };
+    let next_after = if has_more { messages.last().map(|m| m.seq) } else { None };
     Ok(SandboxProjectMessages {
         conversation_id: other_id,
         title,

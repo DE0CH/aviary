@@ -1517,7 +1517,9 @@ impl Workspaces for JuiceFs {
             let t = tmp.clone();
             let tgt = target.clone();
             let renamed = self
-                .blocking("rename cloned project folder", FS_TIMEOUT, move || rename_noreplace(&t, &tgt))
+                .blocking("rename cloned project folder", FS_TIMEOUT, move || {
+                    rename_noreplace(&t, &tgt)
+                })
                 .await?;
             match renamed {
                 Ok(()) => guard.keep(),
@@ -1576,8 +1578,7 @@ impl Workspaces for JuiceFs {
                     .map_err(|e| unavailable(format!("mkdir project-uploads: {e}")))?;
                 let part_path = uploads_dir.join(format!("{uid}.part"));
                 let meta_path = uploads_dir.join(format!("{uid}.json"));
-                std::fs::File::create(&part_path)
-                    .map_err(|e| unavailable(format!("create upload part: {e}")))?;
+                std::fs::File::create(&part_path).map_err(|e| unavailable(format!("create upload part: {e}")))?;
                 let meta = serde_json::json!({ "path": rel, "length": length });
                 std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap_or_default())
                     .map_err(|e| unavailable(format!("write upload meta: {e}")))?;
@@ -1717,10 +1718,7 @@ impl Workspaces for JuiceFs {
     }
 }
 
-fn read_upload_state(
-    uploads_dir: &Path,
-    uid: Uuid,
-) -> Result<hermit_api::workspaces::ProjectUpload, WorkspaceError> {
+fn read_upload_state(uploads_dir: &Path, uid: Uuid) -> Result<hermit_api::workspaces::ProjectUpload, WorkspaceError> {
     #[derive(serde::Deserialize)]
     struct Meta {
         path: String,
@@ -1735,8 +1733,7 @@ fn read_upload_state(
         }
         Err(e) => return Err(unavailable(format!("read upload meta: {e}"))),
     };
-    let meta: Meta =
-        serde_json::from_slice(&raw).map_err(|e| unavailable(format!("parse upload meta: {e}")))?;
+    let meta: Meta = serde_json::from_slice(&raw).map_err(|e| unavailable(format!("parse upload meta: {e}")))?;
     let offset = match std::fs::metadata(&part_path) {
         Ok(m) => m.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -2246,7 +2243,13 @@ mod tests {
 
         // Delete file and then delete project.
         s.delete_project_file(pid, "docs/brief.txt").await.unwrap();
-        assert!(!root.join("projects").join(pid.to_string()).join("docs/brief.txt").exists());
+        assert!(
+            !root
+                .join("projects")
+                .join(pid.to_string())
+                .join("docs/brief.txt")
+                .exists()
+        );
 
         s.delete_project(pid).await.unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -2336,10 +2339,7 @@ mod tests {
         let part1 = b"first-chunk-of-large-file-";
         let part2 = b"second-chunk-after-reconnect";
         let total = (part1.len() + part2.len()) as u64;
-        let created = s
-            .create_project_upload(src, "media/deck.bin", total)
-            .await
-            .unwrap();
+        let created = s.create_project_upload(src, "media/deck.bin", total).await.unwrap();
         assert_eq!(created.offset, 0);
         assert!(!created.completed);
 
@@ -2352,7 +2352,12 @@ mod tests {
 
         // In-flight .part must NEVER show up in project entries before completion.
         let entries = s.project_entries(src, "", None).await.unwrap();
-        assert!(!entries.entries.iter().any(|e| e.name.contains("media") || e.name.contains(".part")));
+        assert!(
+            !entries
+                .entries
+                .iter()
+                .any(|e| e.name.contains("media") || e.name.contains(".part"))
+        );
 
         // Wrong offset (e.g. stale retry) returns 409 offset_mismatch.
         let mismatch = s
@@ -2393,7 +2398,9 @@ mod tests {
             .create_project_upload(src, "huge.bin", hermit_api::workspaces::PROJECT_UPLOAD_MAX_BYTES + 1)
             .await
             .unwrap_err();
-        assert!(matches!(too_big, WorkspaceError::Api(ref e) if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE));
+        assert!(
+            matches!(too_big, WorkspaceError::Api(ref e) if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE)
+        );
 
         // 4. Zero-byte upload commits immediately.
         let empty = s.create_project_upload(src, "empty.txt", 0).await.unwrap();

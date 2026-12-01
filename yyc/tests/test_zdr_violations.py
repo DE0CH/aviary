@@ -54,7 +54,8 @@ def fake(zdr_models, bad_sha=None, tags=None, text_only=(), efforts=None):
 
 def models(root):
     e = json.load(open(os.path.join(root, "next", "egress", "egress.json")))
-    return {m["id"] for m in e["models"]} | {e["defaultModel"], e["smallModel"], e["titleModel"]} \
+    vx = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
+    return ({m["id"] for m in e["models"]} | {e["defaultModel"], e["smallModel"], e["titleModel"]}) - vx \
         | ({e["embedding"]["id"]} if e.get("embedding") else set()) \
         | ({e["transcription"]["id"]} if e.get("transcription") else set())
 
@@ -62,7 +63,7 @@ def models(root):
 def pins(root):
     e = json.load(open(os.path.join(root, "next", "egress", "egress.json")))
     t = e.get("transcription")
-    return {m["id"]: m.get("providers", []) for m in e["models"]} | ({t["id"]: t.get("providers", [])} if t else {})
+    return {m["id"]: m.get("providers", []) for m in e["models"] if m.get("upstream") != "vertex"} | ({t["id"]: t.get("providers", [])} if t else {})
 
 
 def edit(root, f):
@@ -136,6 +137,22 @@ class Seeded(unittest.TestCase):
         open(p, "w").write(open(p).read().replace("FORCED_PROVIDER", "PROVIDER"))
         fails = _run_in(root, fake(models(root)))
         self.assertTrue(any("FORCED_PROVIDER" in f for f in fails), fails)
+
+    def test_vertex_model_missing_config_or_pricing_or_bad_thinking(self):
+        root = tree()
+        edit(root, lambda e: e.pop("vertex", None))
+        fails = _run_in(root, fake(models(root), tags=pins(root)))
+        self.assertTrue(any("vertex config" in f for f in fails), fails)
+
+        root = tree()
+        edit(root, lambda e: next(m for m in e["models"] if m.get("upstream") == "vertex").pop("pricing", None))
+        fails = _run_in(root, fake(models(root), tags=pins(root)))
+        self.assertTrue(any("pricing" in f for f in fails), fails)
+
+        root = tree()
+        edit(root, lambda e: next(m for m in e["models"] if m.get("upstream") == "vertex").update(thinking=["none", "low", "high", "max"]))
+        fails = _run_in(root, fake(models(root), tags=pins(root)))
+        self.assertTrue(any("thinking level 'none'" in f for f in fails), fails)
 
 
 if __name__ == "__main__":

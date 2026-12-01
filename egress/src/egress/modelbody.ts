@@ -20,7 +20,7 @@ export class InvalidBody extends Error {}
 
 /** The top-level members held back and written last (every occurrence is dropped where it stood; the last wins, as
  * JSON.parse resolves duplicates). */
-const HELD = new Set(["model", "provider", "thinking", "reasoning", "output_config"]);
+const HELD = new Set(["model", "provider", "thinking", "reasoning", "reasoning_effort", "output_config"]);
 /** Bytes of held members at most: they are a model id and small option objects. */
 export const HELD_MAX = 1024 * 1024;
 /** Keys longer than this (in bytes, escapes included) are never decoded: none of the keys looked at comes close. */
@@ -31,7 +31,22 @@ const KEY_DECODE_MAX = 256;
 const START = 0, OBJ_FIRST = 1, KEY = 2, COLON = 3, VALUE = 4, ARR_FIRST = 5, AFTER = 6, STR = 7, ESC = 8, HEX = 9, UTF8 = 10;
 const N_MINUS = 11, N_ZERO = 12, N_INT = 13, N_DOT = 14, N_FRAC = 15, N_E = 16, N_ESIGN = 17, N_EXP = 18, LIT = 19, END = 20;
 // what the bytes being scanned are kept for
-const CAP_NONE = 0, CAP_KEY = 1, CAP_PASS = 2, CAP_HOLD = 3;
+const CAP_NONE = 0, CAP_KEY = 1, CAP_PASS = 2, CAP_HOLD = 3, CAP_SUB = 4;
+// what a CAP_SUB string inside `messages[*].content[*]` is being inspected/rewritten for (Vertex AI chat completions)
+const SUB_NONE = 0, SUB_MSG_KEY = 1, SUB_PART_KEY = 2, SUB_PART_TYPE = 3, SUB_INNER_KEY = 4, SUB_AUDIO_FMT = 5;
+/** Max length (encoded JSON bytes) of a nested multimodal key or enum value we inspect inside `messages`. */
+const SUB_MAX = 64;
+
+/** Vertex AI OpenAI-compatible `input_audio.format` accepts `mp3`, `wav`, or a full MIME type (other short extensions return 400). */
+const VERTEX_AUDIO_MIME: Readonly<Record<string, string>> = {
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  webm: "audio/webm",
+};
+const IMAGE_URL_JSON = Buffer.from('"image_url"');
+const URL_JSON = Buffer.from('"url"');
 
 const isWs = (c: number) => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
 const isDigit = (c: number) => c >= 0x30 && c <= 0x39;
@@ -42,7 +57,10 @@ const COMMA = Buffer.from(",");
 /** A model request body rewritten as it streams: push() takes the next bytes and gives back the bytes to send on
  * (views of the chunk, never copies of it), end() the closing bytes. The result is the body with FORCED_PROVIDER merged
  * into `provider`, the model's pinned providers from `plan` set as OpenRouter's `order` + `only` with no fallback (over
- * the caller's), and its thinking level applied in the words of the request's API (`api`). Both throw InvalidBody when the body is not exactly one valid JSON
+ * the caller's), and its thinking level applied in the words of the request's API (`api`). For Vertex AI chat completions,
+ * multimodal parts inside `messages[*].content[*]` are also adapted in-place (`video_url` / `file` -> `image_url`,
+ * `file.file_data` -> `url`, non-mp3/wav `input_audio.format` -> MIME type) without buffering base64 payloads. Both throw
+ * InvalidBody when the body is not exactly one valid JSON
  * object: strings are checked (escapes, no raw control characters, well-formed UTF-8 only: no overlong forms,
  * surrogates or code points past U+10FFFF), so no reader can disagree with this one about where a member ends. Nesting
  * depth costs one array entry per level, no stack. */
@@ -72,6 +90,19 @@ export class ModelBodyRewriter {
   #hasTools = false;
   #model: unknown = undefined;
   #modelSeen = false;
+  #forceVertex = false;
+  #vertex = false;
+  #messagesBeforeModel = false;
+  #messagesNext = false;
+  #inMessages = false;
+  #contentNext = false;
+  #inContent = false;
+  #partKey: string | null = null;
+  #subKind: "file" | "input_audio" | null = null;
+  #subKey: string | null = null;
+  #subMode = SUB_NONE;
+  #subParts: Buffer[] = [];
+  #subLen = 0;
 
   constructor(plan?: ModelPlan, api: ModelApi = "messages") {
     this.#plan = plan;
@@ -86,6 +117,58 @@ export class ModelBodyRewriter {
   /** Whether a complete `model` member has been read. */
   get modelSeen(): boolean {
     return this.#modelSeen;
+  }
+
+  /** Whether `messages` appeared before a Vertex AI `model` field, so buffered prefix chunks must be replayed with Vertex multimodal rewriting enabled. */
+  get needsVertexReplay(): boolean {
+    return this.#chat && this.#vertex && this.#messagesBeforeModel;
+  }
+
+  /** Resets scanner state so a buffered or spooled raw prefix can be replayed with `forceVertex` known from byte 0. */
+  reset(forceVertex: boolean): void {
+    this.#st = START;
+    this.#stack.length = 0;
+    this.#strIsKey = false;
+    this.#hexLeft = 0;
+    this.#u8need = 0;
+    this.#u8lo = 0x80;
+    this.#u8hi = 0xbf;
+    this.#lit = "";
+    this.#litPos = 0;
+    this.#cap = CAP_NONE;
+    this.#keyParts = [];
+    this.#keyLen = 0;
+    this.#holdKey = null;
+    this.#holdParts = [];
+    this.#heldBytes = 0;
+    this.#held.clear();
+    this.#any = false;
+    this.#toolsNext = false;
+    this.#toolsCheck = false;
+    this.#hasTools = false;
+    this.#model = undefined;
+    this.#modelSeen = false;
+    this.#forceVertex = forceVertex;
+    this.#vertex = forceVertex;
+    this.#messagesBeforeModel = false;
+    this.#messagesNext = false;
+    this.#inMessages = false;
+    this.#contentNext = false;
+    this.#inContent = false;
+    this.#partKey = null;
+    this.#subKind = null;
+    this.#subKey = null;
+    this.#subMode = SUB_NONE;
+    this.#subParts = [];
+    this.#subLen = 0;
+  }
+
+  /** Resets scanner state with Vertex multimodal rewriting forced on from byte 0, and replays the buffered raw prefix chunks. */
+  replayAsVertex(chunks: readonly Buffer[]): Buffer[] {
+    this.reset(true);
+    const out: Buffer[] = [];
+    for (const c of chunks) out.push(...this.push(c));
+    return out;
   }
 
   push(b: Buffer): Buffer[] {
@@ -113,8 +196,66 @@ export class ModelBodyRewriter {
           out.push(part);
           this.#cap = CAP_PASS;
         } else this.#keyParts.push(Buffer.from(part));
+      } else if (this.#cap === CAP_SUB) {
+        this.#subLen += part.length;
+        if (this.#subLen > SUB_MAX) {
+          if (this.#subMode === SUB_MSG_KEY) this.#contentNext = false;
+          else if (this.#subMode === SUB_PART_KEY) this.#partKey = null;
+          else if (this.#subMode === SUB_INNER_KEY) this.#subKey = null;
+          this.#subMode = SUB_NONE;
+          out.push(...this.#subParts, part);
+          this.#subParts = [];
+          this.#cap = CAP_PASS;
+        } else this.#subParts.push(Buffer.from(part));
       }
       from = end;
+    };
+    const startSub = (at: number, mode: number) => {
+      take(at);
+      this.#cap = CAP_SUB;
+      this.#subMode = mode;
+      this.#subParts = [];
+      this.#subLen = 0;
+      from = at;
+    };
+    const endSub = (end: number) => {
+      take(end);
+      if (this.#cap !== CAP_SUB) return; // overflowed > SUB_MAX, already flushed
+      const raw = Buffer.concat(this.#subParts);
+      this.#subParts = [];
+      const mode = this.#subMode;
+      this.#subMode = SUB_NONE;
+      this.#cap = CAP_PASS;
+      from = end;
+      const s = JSON.parse(raw.toString("utf8")) as string;
+      if (mode === SUB_MSG_KEY) {
+        this.#contentNext = s === "content";
+        out.push(raw);
+      } else if (mode === SUB_PART_KEY) {
+        this.#partKey = s;
+        out.push(s === "video_url" || s === "file" ? IMAGE_URL_JSON : raw);
+      } else if (mode === SUB_PART_TYPE) {
+        out.push(s === "video_url" || s === "file" ? IMAGE_URL_JSON : raw);
+      } else if (mode === SUB_INNER_KEY) {
+        this.#subKey = s;
+        out.push(this.#subKind === "file" && s === "file_data" ? URL_JSON : raw);
+      } else if (mode === SUB_AUDIO_FMT) {
+        const mime = VERTEX_AUDIO_MIME[s.toLowerCase()];
+        out.push(mime ? Buffer.from(JSON.stringify(mime)) : raw);
+      } else {
+        out.push(raw);
+      }
+    };
+    const popStack = () => {
+      const depth = stack.length;
+      stack.pop();
+      if (depth === 2) this.#inMessages = false;
+      if (depth <= 4) this.#inContent = false;
+      if (depth <= 5) this.#partKey = null;
+      if (depth <= 6) {
+        this.#subKind = null;
+        this.#subKey = null;
+      }
     };
     // a top-level key ended at `end`: decide what happens to its member
     const endKey = (end: number) => {
@@ -127,6 +268,8 @@ export class ModelBodyRewriter {
         this.#cap = CAP_NONE;
       } else {
         this.#toolsNext = key === "tools";
+        this.#messagesNext = this.#chat && key === "messages";
+        if (this.#messagesNext && !this.#modelSeen && !this.#forceVertex) this.#messagesBeforeModel = true;
         this.#passKey(out);
         this.#cap = CAP_PASS;
         from = end;
@@ -134,6 +277,8 @@ export class ModelBodyRewriter {
     };
     // a value ended at `end`; when it is a top-level member's, the member is complete
     const valueDone = (end: number) => {
+      if (stack.length === 5) this.#partKey = null;
+      else if (stack.length === 6) this.#subKey = null;
       if (stack.length !== 1) return;
       take(end);
       if (this.#cap === CAP_HOLD) {
@@ -143,6 +288,9 @@ export class ModelBodyRewriter {
         if (key === "model") {
           this.#model = JSON.parse(raw.toString("utf8"));
           this.#modelSeen = true;
+          if (!this.#forceVertex) {
+            this.#vertex = typeof this.#model === "string" && entryOf(this.#plan, this.#model)?.upstream === "vertex";
+          }
         }
         this.#holdKey = null;
         this.#holdParts = [];
@@ -170,8 +318,10 @@ export class ModelBodyRewriter {
           if (d === 0x22) {
             if (this.#strIsKey) {
               if (stack.length === 1) endKey(i);
+              else if (this.#cap === CAP_SUB) endSub(i);
               st = COLON;
             } else {
+              if (this.#cap === CAP_SUB) endSub(i);
               valueDone(i);
               st = AFTER;
             }
@@ -225,11 +375,15 @@ export class ModelBodyRewriter {
               this.#keyParts = [];
               this.#keyLen = 0;
               from = i;
+            } else if (this.#cap === CAP_PASS && this.#chat && this.#vertex && this.#inMessages) {
+              if (stack.length === 3) startSub(i, SUB_MSG_KEY);
+              else if (stack.length === 5 && this.#inContent) startSub(i, SUB_PART_KEY);
+              else if (stack.length === 6 && this.#subKind !== null) startSub(i, SUB_INNER_KEY);
             }
             st = STR;
             i++;
           } else if (c === 0x7d && st === OBJ_FIRST) {
-            stack.pop();
+            popStack();
             i++;
             if (stack.length) {
               valueDone(i);
@@ -256,7 +410,7 @@ export class ModelBodyRewriter {
               this.#toolsCheck = false;
             }
             if (c === 0x5d) {
-              stack.pop();
+              popStack();
               i++;
               valueDone(i);
               st = AFTER;
@@ -278,6 +432,23 @@ export class ModelBodyRewriter {
               this.#toolsNext = false;
               this.#hasTools = false;
               this.#toolsCheck = c === 0x5b;
+            }
+            if (this.#messagesNext) {
+              this.#messagesNext = false;
+              this.#inMessages = c === 0x5b;
+            }
+          } else if (this.#chat && this.#vertex && this.#inMessages) {
+            if (stack.length === 3 && this.#contentNext) {
+              this.#contentNext = false;
+              this.#inContent = c === 0x5b;
+            } else if (stack.length === 5 && this.#inContent) {
+              if (c === 0x22 && this.#partKey === "type" && this.#cap === CAP_PASS) {
+                startSub(i, SUB_PART_TYPE);
+              } else if (c === 0x7b) {
+                this.#subKind = this.#partKey === "file" ? "file" : this.#partKey === "input_audio" ? "input_audio" : null;
+              }
+            } else if (stack.length === 6 && this.#subKind === "input_audio" && this.#subKey === "format" && c === 0x22 && this.#cap === CAP_PASS) {
+              startSub(i, SUB_AUDIO_FMT);
             }
           }
           if (c === 0x7b) {
@@ -309,7 +480,7 @@ export class ModelBodyRewriter {
             st = top === 0x7d ? KEY : VALUE;
             i++;
           } else if (c === top) {
-            stack.pop();
+            popStack();
             i++;
             if (stack.length) valueDone(i);
             else st = END;
@@ -382,14 +553,30 @@ export class ModelBodyRewriter {
     const raw = (k: string) => this.#held.get(k);
     const value = (k: string): unknown => (raw(k) ? JSON.parse(raw(k)!.toString("utf8")) : undefined);
     const model = this.#model;
+    const entry = typeof model === "string" ? entryOf(this.#plan, model) : undefined;
+    if (entry?.upstream === "vertex") {
+      // Vertex AI OpenAI-compatible endpoint: rejects OpenRouter's `provider` and `reasoning` objects, and uses
+      // `reasoning_effort` directly (`low`, `medium`, `high`, `max`; `xhigh` from Qwen Code maps to `max`).
+      const wantRaw = askedChat(value("reasoning"), value("reasoning_effort"));
+      const want = wantRaw === "xhigh" && entry.levels?.includes("max") ? "max" : wantRaw;
+      const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, want) : undefined;
+      const parts: Buffer[] = [];
+      const mr = raw("model");
+      if (mr) parts.push(Buffer.from(`${this.#any ? "," : ""}"model":`), mr);
+      if (effort && effort !== "none") {
+        parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"reasoning_effort":${JSON.stringify(effort)}`));
+      }
+      parts.push(Buffer.from("}"));
+      return Buffer.concat(parts);
+    }
     const p = value("provider");
-    const pinned = typeof model === "string" ? entryOf(this.#plan, model)?.providers : undefined;
+    const pinned = entry?.providers;
     const provider = {
       ...(p && typeof p === "object" && !Array.isArray(p) ? p : {}),
       ...(pinned ? { order: pinned, only: pinned, allow_fallbacks: false } : {}),
       ...FORCED_PROVIDER,
     };
-    const keep = new Set(["model", "thinking", "reasoning", "output_config"]);
+    const keep = new Set(["model", "thinking", "reasoning", "reasoning_effort", "output_config"]);
     const add: Record<string, unknown> = { provider };
     const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, this.#chat ? asked(value("reasoning")) : askedOfMessages(value("thinking"), value("output_config"))) : undefined;
     if (effort && this.#chat) {
@@ -438,6 +625,11 @@ const isDisabled = (thinking: unknown): boolean => !!thinking && typeof thinking
 function asked(o: unknown): string | undefined {
   const effort = o && typeof o === "object" ? (o as { effort?: unknown }).effort : undefined;
   return typeof effort === "string" && ORDER.includes(effort) ? effort : undefined;
+}
+
+/** A chat completions caller's requested effort: either OpenRouter's `reasoning.effort` or OpenAI's `reasoning_effort`. */
+function askedChat(reasoning: unknown, reasoningEffort: unknown): string | undefined {
+  return asked(reasoning) ?? (typeof reasoningEffort === "string" && ORDER.includes(reasoningEffort) ? reasoningEffort : undefined);
 }
 
 /** The level a Messages request asks for: none when it has no `thinking` or a disabled one (Claude Code with thinking

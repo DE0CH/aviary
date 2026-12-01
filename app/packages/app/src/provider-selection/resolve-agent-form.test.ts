@@ -419,6 +419,24 @@ describe("resolveFormState", () => {
     expect(resolved.thinkingOptionId).toBe("xhigh");
   });
 
+  it("falls back to the provider's default model when the saved preferred model is no longer offered", () => {
+    const resolved = resolveFormState(
+      undefined,
+      {
+        provider: "codex",
+        providerPreferences: { codex: { model: "retired-model-id" } },
+      },
+      CODEX_MODELS,
+      INITIAL_USER_MODIFIED,
+      makeState({ provider: "codex" }).form,
+
+      codexProviderMap,
+    );
+
+    expect(resolved.model).toBe("gpt-5.3-codex");
+    expect(resolved.thinkingOptionId).toBe("xhigh");
+  });
+
   it("auto-selects the model's default thinking option when model is preferred but thinking is not", () => {
     const resolved = resolveFormState(
       undefined,
@@ -794,8 +812,8 @@ describe("resolveFormState", () => {
 
 it("keeps the explicit model when a refreshed catalogue no longer lists it", () => {
   const resolved = resolveFormState(
-    undefined,
-    { provider: "codex", providerPreferences: { codex: { model: "gpt-6-astra" } } },
+    { provider: "codex", model: "gpt-6-astra" },
+    null,
     CODEX_MODELS,
     INITIAL_USER_MODIFIED,
     makeState().form,
