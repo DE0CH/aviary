@@ -141,6 +141,9 @@ pub struct HealthReport {
     /// machine whose gateway predates it.
     #[serde(default)]
     pub state: String,
+    /// Open background tasks tracked by the supervisor (`0` from a supervisor that predates it).
+    #[serde(default)]
+    pub background_tasks: u32,
 }
 
 /// `POST /jarvis/health` answer.

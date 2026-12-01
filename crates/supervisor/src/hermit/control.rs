@@ -50,6 +50,7 @@ impl Control {
             boot_id: self.facts.boot_id.clone(),
             busy: s.state.is_busy(),
             state: s.state,
+            background_tasks: s.tasks,
         }
     }
 
