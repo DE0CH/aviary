@@ -288,8 +288,8 @@ pub fn write_qwen(
 /// - `~/.gemini/config/.agents/skills` populated with managed skills (and linked entries from `workspace/.claude/skills`
 ///   when `claude.project_settings` is true).
 ///
-/// Runs as `(uid, gid)` (the agent user `AGENT_UID:AGENT_GID` in production) so writes onto `JuiceFS`
-/// `--root-squash 1000:1000` under gVisor `directfs` do not trigger `fchown(fd, 0, 0) -> EPERM`.
+/// Runs as `(uid, gid)` (the agent user `AGENT_UID:AGENT_GID` in production) so writes onto a root-squashed home
+/// mount do not fail with `EPERM` when the sandbox runtime chowns newly created files to the caller's uid.
 ///
 /// # Errors
 /// The first write error.
@@ -416,7 +416,7 @@ fn write_skills(skills: &Path, files: &std::collections::BTreeMap<String, String
 
 /// Writes managed skills into `skills`, preserves or creates symlinks in `links` (when not shadowed by a managed
 /// skill), and removes any other entry. Keeping valid symlinks avoids deleting and recreating hundreds of project
-/// skill links on a network-backed home (`JuiceFS`) at every generation start.
+/// skill links on a network-backed home at every generation start.
 fn write_skills_with_links(
     skills: &Path,
     files: &std::collections::BTreeMap<String, String>,
@@ -760,7 +760,7 @@ mod tests {
         );
 
         // When running as root, verify write_antigravity switches the worker thread to AGENT_UID:AGENT_GID and
-        // creates files owned by the agent (matching production gVisor + JuiceFS --root-squash 1000:1000).
+        // creates files owned by the agent (required on root-squashed mounts).
         if uid == 0 {
             let agent_home = root.join("agent-home");
             std::fs::create_dir_all(&agent_home).unwrap();

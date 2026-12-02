@@ -177,13 +177,12 @@ fn reason(e: &std::io::Error) -> String {
     }
 }
 
-/// Runs `f` as the agent (`uid`/`gid`) on a dedicated thread when the process is root (changing only that thread's
-/// effective ids with raw `setresgid`/`setresuid` syscalls, because glibc's wrappers broadcast `SIGSETXID` to every
-/// thread and gVisor lacks `setfsuid`/`setfsgid` -> ENOSYS). When already unprivileged (e.g. unit tests), runs `f`
-/// directly.
+/// Runs `f` as the agent (`uid`/`gid`) on a dedicated thread when the caller's effective ids differ (changing only
+/// that thread's effective ids with raw `setresgid`/`setresuid` syscalls, because glibc's wrappers broadcast
+/// `SIGSETXID` to every thread and the sandbox runtime lacks `setfsuid`/`setfsgid` -> ENOSYS).
 ///
-/// Necessary on gVisor `directfs` + `JuiceFS` `--root-squash 1000:1000`: if uid 0 creates a file on `JuiceFS`, gVisor
-/// issues `fchown(fd, 0, 0)` which root-squash rejects with `EPERM`.
+/// Necessary on a root-squashed mount: if uid 0 creates a file there, the sandbox runtime issues `fchown(fd, 0, 0)`
+/// which root-squash rejects with `EPERM`.
 pub(crate) fn run_as_agent<T: Send>(
     uid: u32,
     gid: u32,
