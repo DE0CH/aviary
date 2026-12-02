@@ -60,9 +60,9 @@ use crate::hermit::activity::Activity;
 use crate::keeper::{self, ExitRecord, StdinOutcome};
 use crate::lifecycle::{Agent, AttachContext, BoxFuture, Lifecycle, RunStatus};
 use crate::limits::{
-    CANCEL_HOLD_WAIT, COMMAND_REQUEST_TIMEOUT, COMMAND_WAIT_MS, CRASH_LOOP_EXITS, CRASH_LOOP_PAUSE, CRASH_LOOP_WINDOW,
-    HEARTBEAT_EVERY, HOLD_SILENCE, INIT_WAIT, INTERRUPT_GRACE, KILL_AFTER_TERM, STDERR_TAIL, STDIN_CLOSE_GRACE,
-    STDOUT_ROTATE, SUPERSEDE_WAIT,
+    ACP_INIT_WAIT, CANCEL_HOLD_WAIT, COMMAND_REQUEST_TIMEOUT, COMMAND_WAIT_MS, CRASH_LOOP_EXITS, CRASH_LOOP_PAUSE,
+    CRASH_LOOP_WINDOW, HEARTBEAT_EVERY, HOLD_SILENCE, INIT_WAIT, INTERRUPT_GRACE, KILL_AFTER_TERM, STDERR_TAIL,
+    STDIN_CLOSE_GRACE, STDOUT_ROTATE, SUPERSEDE_WAIT,
 };
 use crate::model::Model;
 use crate::state::{Change, Delivered, EndingState, GenState, LastTurn, Persisted, RunPart, RunState};
@@ -2229,7 +2229,7 @@ impl Driver {
         Ok(())
     }
 
-    /// One ACP JSON-RPC request to generation `n` and its response (at most [`INIT_WAIT`]).
+    /// One ACP JSON-RPC request to generation `n` and its response (at most [`ACP_INIT_WAIT`]).
     async fn acp_call(&self, n: u32, request: impl FnOnce(u64) -> Vec<u8>) -> Result<Value, acp::AcpError> {
         let (tx, rx) = oneshot::channel();
         let (id, writer) = {
@@ -2250,7 +2250,7 @@ impl Driver {
             bytes: request(id),
             done: None,
         });
-        match self.cfg.clock.timeout(INIT_WAIT, rx).await {
+        match self.cfg.clock.timeout(ACP_INIT_WAIT, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(acp::AcpError {
                 code: -32000,
@@ -2260,7 +2260,10 @@ impl Driver {
                 lock(&self.st).acp_waiters.remove(&id);
                 Err(acp::AcpError {
                     code: -32000,
-                    message: "Antigravity did not answer an ACP request within 30 s".into(),
+                    message: format!(
+                        "Antigravity did not answer an ACP request within {} s",
+                        ACP_INIT_WAIT.as_secs()
+                    ),
                 })
             }
         }
@@ -2377,12 +2380,15 @@ impl Driver {
                 .parent()
                 .map_or_else(|| PathBuf::from(crate::boot::AGENT_HOME), std::path::Path::to_path_buf);
             let workspace = PathBuf::from(&self.cfg.launch.cwd);
+            let (uid, gid) = (self.cfg.launch.uid, self.cfg.launch.gid);
             let claude = descriptor.claude.clone();
             let extra = format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND);
-            tokio::task::spawn_blocking(move || managed::write_antigravity(&home, &workspace, &claude, &extra))
-                .await
-                .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
-                .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?;
+            tokio::task::spawn_blocking(move || {
+                managed::write_antigravity(&home, &workspace, uid, gid, &claude, &extra)
+            })
+            .await
+            .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
+            .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?;
         }
         let n = {
             let mut st = lock(&self.st);

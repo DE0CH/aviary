@@ -83,6 +83,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 // Claude Code (7; driven by WP-23)
 
 pub const INIT_WAIT: Duration = Duration::from_secs(30);
+/// Antigravity ACP request timeout (`initialize`, `session/new`, `session/load`, `session/set_model`): on a cold
+/// network-backed home, `agy` unpacks its builtin assets and initializes SQLite on first `session/new`.
+pub const ACP_INIT_WAIT: Duration = Duration::from_secs(60);
 /// An interrupt that has not ended the turn after this long becomes SIGTERM, then [`KILL_AFTER_TERM`], SIGKILL.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(15);
 /// A graceful generation end: close stdin, wait [`STDIN_CLOSE_GRACE`], SIGTERM the group, wait

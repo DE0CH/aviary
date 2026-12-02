@@ -81,12 +81,12 @@ ExecStartPre=/bin/mkdir -p /var/lib/sbx/jfs /var/cache/sbx-jfs
 # default route and hang until the TCP timeout (~2 min). The wait is for a route sandboxd itself adds (a burst host's
 # control_cidr, the hub's sandbox_cidr), not the kernel's connected route, which appears at `link up` before the route
 # to the control network. Up to 30 s, then mount anyway (a host without wg0 routes).
-ExecStartPre=/bin/sh -c 'for i in $(seq 60); do ip route show dev wg0 2>/dev/null | grep -qv "proto kernel" && exit 0; sleep 0.5; done; exit 0'
-ExecStart=/bin/sh -c 'exec /usr/local/bin/juicefs mount --no-usage-report --cache-dir /var/cache/sbx-jfs --cache-size 4096 --open-cache 0 --root-squash 1000:1000 "$META_URL" /var/lib/sbx/jfs'
+ExecStartPre=/bin/sh -c 'for i in $(seq 300); do ip route show dev wg0 2>/dev/null | grep -qv "proto kernel" && exit 0; sleep 0.1; done; exit 0'
+ExecStart=/bin/sh -c 'exec /usr/local/bin/juicefs mount --no-usage-report --cache-dir /var/cache/sbx-jfs --cache-size 4096 --max-uploads=64 --open-cache 0 --root-squash 1000:1000 "$META_URL" /var/lib/sbx/jfs'
 # started = mounted. No sandbox goes to a host before its mount is there: sandboxd reports it (GET /v1/host
 # jfsMounted), the scaler keeps the host booting (and an active one out of placement) while it is false, and a
 # sandbox create waits up to 30 s for it (crates/sandboxd/docs/HOST.md)
-ExecStartPost=/bin/sh -c 'for i in $(seq 240); do mountpoint -q /var/lib/sbx/jfs && exit 0; sleep 0.5; done; exit 1'
+ExecStartPost=/bin/sh -c 'for i in $(seq 1200); do mountpoint -q /var/lib/sbx/jfs && exit 0; sleep 0.1; done; exit 1'
 TimeoutStartSec=150
 ExecStop=/bin/umount -l /var/lib/sbx/jfs
 Restart=always
@@ -208,9 +208,9 @@ if [ "$ROLE" = burst ]; then
 # Writes /etc/sbx/host.json, /etc/sbx/wg.key and /etc/sbx/tls/* from this instance's user data (JSON from the scaler).
 set -euo pipefail
 [ -s /etc/sbx/host.json ] && exit 0
-tok=$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)
+tok=$(curl -fsS --max-time 2 --retry 30 --retry-all-errors --retry-delay 1 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)
 ud=$(mktemp); chmod 600 "$ud"
-curl -fsS -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/user-data > "$ud"
+curl -fsS --max-time 5 --retry 10 --retry-all-errors --retry-delay 1 -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/user-data > "$ud"
 # a burst host fetches images by digest from imageSource (the gateway: http://<its wgAddress>:<imagePort>); sandboxd
 # refuses a host.json without it at start, so it is checked here first, before the unit starts (docs/HOST.md)
 if ! jq -e '.host.imageSource | type == "string" and startswith("http")' "$ud" >/dev/null; then
@@ -232,8 +232,8 @@ EOF
   cat > /etc/systemd/system/sbx-userdata.service <<'EOF'
 [Unit]
 Description=sandboxd host configuration from EC2 user data
-After=network-online.target
-Wants=network-online.target
+# IMDSv2 (169.254.169.254) is link-local IPv4; do not wait for network-online.target / IPv6 SLAAC
+After=network.target
 Before=sandboxd.service
 ConditionPathExists=!/etc/sbx/host.json
 [Service]
@@ -255,11 +255,27 @@ systemctl start run-sbx-ckpt.mount
 if [ -n "$IMAGE" ]; then
   if [ "$ROLE" = hub ]; then export DOCKER_CONFIG=/etc/sbx/docker; fi
   if [ -n "${REGISTRY_AUTH_FILE:-}" ]; then d=$(mktemp -d); cp "$REGISTRY_AUTH_FILE" "$d/config.json"; export DOCKER_CONFIG=$d; fi
-  digest=$(crane digest "$IMAGE"); digest=${digest#sha256:}; dir=/var/lib/sbx/images/$digest
+  if [[ "$IMAGE" == *@sha256:* ]]; then
+    digest=${IMAGE##*@sha256:}
+  else
+    digest=$(crane digest "$IMAGE"); digest=${digest#sha256:}
+  fi
+  dir=/var/lib/sbx/images/$digest
   if [ ! -f "$dir/.done" ]; then
-    rm -rf "$dir"; mkdir -p "$dir/rootfs"
-    crane export "${IMAGE%%[:@]*}@sha256:$digest" - | tar -x -C "$dir/rootfs"
-    crane config "${IMAGE%%[:@]*}@sha256:$digest" > "$dir/config.json"; touch "$dir/.done"
+    rm -rf "$dir"; mkdir -p "$dir"
+    if [ -n "${IMAGE_URL:-}" ] && curl -fsS --max-time 1800 "$IMAGE_URL" | tar -I "zstd -d -T0" -x -C "$dir" && [ -f "$dir/.done" ]; then
+      :
+    else
+      for attempt in 1 2 3; do
+        rm -rf "$dir"; mkdir -p "$dir/rootfs"
+        if crane export "${IMAGE%%[:@]*}@sha256:$digest" - | tar -x -C "$dir/rootfs" \
+           && crane config "${IMAGE%%[:@]*}@sha256:$digest" > "$dir/config.json"; then
+          touch "$dir/.done"; break
+        fi
+        [ "$attempt" = 3 ] && exit 1
+        sleep $((10 * attempt))
+      done
+    fi
   fi
   [ -n "${REGISTRY_AUTH_FILE:-}" ] && rm -rf "$DOCKER_CONFIG"
   echo "image $digest ready"

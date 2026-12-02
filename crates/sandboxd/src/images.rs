@@ -261,7 +261,7 @@ fn unpack(cfg: &HostConfig, env: &[&str], d: &str, image_ref: Option<&str>) -> R
             pipeline(
                 &["curl", "-fsS", "--max-time", "1800", url.as_str()],
                 &[],
-                &["tar", "--zstd", "-x", "-C", tmp.as_str()],
+                &["tar", "-I", "zstd -d -T0", "-x", "-C", tmp.as_str()],
                 31 * 60_000,
             )?;
         }
