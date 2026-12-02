@@ -177,14 +177,24 @@ fn reason(e: &std::io::Error) -> String {
     }
 }
 
-/// Runs the filesystem call `f` as the agent (`uid`/`gid`) on a thread of its own and returns its result, or the
-/// errno it set, read on that thread right after it. The thread switches its effective ids with raw
-/// `setresgid`/`setresuid` system calls, which change only the calling thread (glibc's wrappers would change every
-/// thread of the process), keeping the saved id root's, and it ends with them. The sandbox runtime has no `setfsuid`/`setfsgid`
-/// (ENOSYS, measured in a sandbox 2026-11-06): the fsuid switch this replaces did nothing there, the call ran with the
-/// supervisor's ids, and the calls restoring the fsuid overwrote errno, so a turn with an upload failed "Function not
-/// implemented (os error 38)" whatever the call's own error was.
-fn as_agent(uid: u32, gid: u32, f: impl FnOnce() -> libc::c_int + Send) -> std::io::Result<libc::c_int> {
+/// Runs `f` as the agent (`uid`/`gid`) on a dedicated thread when the process is root (changing only that thread's
+/// effective ids with raw `setresgid`/`setresuid` syscalls, because glibc's wrappers broadcast `SIGSETXID` to every
+/// thread and gVisor lacks `setfsuid`/`setfsgid` -> ENOSYS). When already unprivileged (e.g. unit tests), runs `f`
+/// directly.
+///
+/// Necessary on gVisor `directfs` + `JuiceFS` `--root-squash 1000:1000`: if uid 0 creates a file on `JuiceFS`, gVisor
+/// issues `fchown(fd, 0, 0)` which root-squash rejects with `EPERM`.
+pub(crate) fn run_as_agent<T: Send>(
+    uid: u32,
+    gid: u32,
+    f: impl FnOnce() -> std::io::Result<T> + Send,
+) -> std::io::Result<T> {
+    // SAFETY: geteuid/getegid have no memory effects.
+    #[allow(unsafe_code)]
+    let need_switch = unsafe { libc::geteuid() != uid || libc::getegid() != gid };
+    if !need_switch {
+        return f();
+    }
     std::thread::scope(|s| {
         s.spawn(|| {
             let keep: libc::c_long = -1;
@@ -197,11 +207,18 @@ fn as_agent(uid: u32, gid: u32, f: impl FnOnce() -> libc::c_int + Send) -> std::
             if !switched {
                 return Err(errno());
             }
-            let r = f();
-            if r < 0 { Err(errno()) } else { Ok(r) }
+            f()
         })
         .join()
         .unwrap_or_else(|_| Err(std::io::Error::other("the agent's filesystem call panicked")))
+    })
+}
+
+/// Runs the raw libc call `f` as the agent (`uid`/`gid`) and converts a negative return into `last_os_error()`.
+fn as_agent(uid: u32, gid: u32, f: impl FnOnce() -> libc::c_int + Send) -> std::io::Result<libc::c_int> {
+    run_as_agent(uid, gid, || {
+        let r = f();
+        if r < 0 { Err(errno()) } else { Ok(r) }
     })
 }
 

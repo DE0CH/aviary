@@ -279,7 +279,7 @@ pub fn write_qwen(
     write_skills(&skills, &claude.managed_skills)
 }
 
-/// Writes Antigravity CLI's managed files under `home` (`~/.gemini/`):
+/// Writes Antigravity CLI's managed files under `home` (`~/.gemini/`) as the agent user (`AGENT_UID:AGENT_GID`):
 /// - `~/.gemini/GEMINI.md` with the managed instructions plus `extra_instructions` (`send-file`, `ask`);
 /// - `~/.gemini/antigravity-cli/cache/{onboarding.json,nux_state.json}` and `settings.json` (`trustedWorkspaces`)
 ///   so `agy` never stalls on onboarding or workspace trust;
@@ -288,9 +288,25 @@ pub fn write_qwen(
 /// - `~/.gemini/config/.agents/skills` populated with managed skills (and linked entries from `workspace/.claude/skills`
 ///   when `claude.project_settings` is true).
 ///
+/// Runs as `(uid, gid)` (the agent user `AGENT_UID:AGENT_GID` in production) so writes onto `JuiceFS`
+/// `--root-squash 1000:1000` under gVisor `directfs` do not trigger `fchown(fd, 0, 0) -> EPERM`.
+///
 /// # Errors
 /// The first write error.
 pub fn write_antigravity(
+    home: &Path,
+    workspace: &Path,
+    uid: u32,
+    gid: u32,
+    claude: &hermit_api::sandbox_surface::Claude,
+    extra_instructions: &str,
+) -> std::io::Result<()> {
+    crate::uploads::run_as_agent(uid, gid, || {
+        write_antigravity_inner(home, workspace, claude, extra_instructions)
+    })
+}
+
+fn write_antigravity_inner(
     home: &Path,
     workspace: &Path,
     claude: &hermit_api::sandbox_surface::Claude,
@@ -304,7 +320,6 @@ pub fn write_antigravity(
     let skills_dir = agents.join("skills");
     for d in [&gemini, &cli, &cache, &config, &agents, &skills_dir] {
         std::fs::create_dir_all(d)?;
-        chown_agent(d);
     }
     let mut rules = claude.managed_claude_md.clone();
     if !extra_instructions.is_empty() {
@@ -319,8 +334,7 @@ pub fn write_antigravity(
             rules.push('\n');
         }
     }
-    put(&gemini, "GEMINI.md", rules.as_bytes())?;
-    chown_agent(&gemini.join("GEMINI.md"));
+    put_if_changed(&gemini, "GEMINI.md", rules.as_bytes())?;
 
     let onboarding = cache.join("onboarding.json");
     let onboarding_ok = std::fs::read_to_string(&onboarding)
@@ -333,7 +347,6 @@ pub fn write_antigravity(
             "onboarding.json",
             b"{\"consumerOnboardingComplete\":true,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":true}\n",
         )?;
-        chown_agent(&onboarding);
     }
     let nux = cache.join("nux_state.json");
     let nux_ok = std::fs::read_to_string(&nux)
@@ -342,7 +355,6 @@ pub fn write_antigravity(
         .is_some_and(|v| v.get("dismissed").is_some_and(serde_json::Value::is_array));
     if !nux_ok {
         put(&cache, "nux_state.json", b"{\"dismissed\":[77]}\n")?;
-        chown_agent(&nux);
     }
     let settings_path = cli.join("settings.json");
     let mut obj = std::fs::read_to_string(&settings_path)
@@ -363,8 +375,7 @@ pub fn write_antigravity(
     let mut settings_text =
         serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(std::io::Error::other)?;
     settings_text.push('\n');
-    put(&cli, "settings.json", settings_text.as_bytes())?;
-    chown_agent(&settings_path);
+    put_if_changed(&cli, "settings.json", settings_text.as_bytes())?;
 
     // Link `~/.gemini/antigravity-cli/brain` into the FUSE mount so `transcript.jsonl` syncs to magpie.
     let fuse_brain = home.join(".harness/antigravity/brain");
@@ -378,28 +389,18 @@ pub fn write_antigravity(
         std::os::unix::fs::symlink(target, &brain_link)?;
     }
 
-    write_skills(&skills_dir, &claude.managed_skills)?;
-    for d in [&config, &agents, &skills_dir] {
-        chown_agent(d);
-    }
+    let mut project_links = std::collections::BTreeMap::new();
     if claude.project_settings {
         let project_skills = workspace.join(".claude/skills");
         if project_skills.is_dir() {
             for e in std::fs::read_dir(&project_skills)? {
                 let e = e?;
-                let name = e.file_name();
-                let dst = skills_dir.join(&name);
-                if dst.symlink_metadata().is_err() {
-                    let _ = std::os::unix::fs::symlink(e.path(), &dst);
-                }
+                project_links.insert(e.file_name(), e.path());
             }
         }
     }
+    write_skills_with_links(&skills_dir, &claude.managed_skills, &project_links)?;
     Ok(())
-}
-
-fn chown_agent(path: &Path) {
-    let _ = std::os::unix::fs::chown(path, Some(super::launch::AGENT_UID), Some(super::launch::AGENT_GID));
 }
 
 fn mkdir(dir: &Path) -> std::io::Result<()> {
@@ -410,6 +411,17 @@ fn mkdir(dir: &Path) -> std::io::Result<()> {
 /// `skills/<skill>/<file>` for every valid key (an invalid one is logged and skipped), then whatever else is there
 /// removed.
 fn write_skills(skills: &Path, files: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+    write_skills_with_links(skills, files, &std::collections::BTreeMap::new())
+}
+
+/// Writes managed skills into `skills`, preserves or creates symlinks in `links` (when not shadowed by a managed
+/// skill), and removes any other entry. Keeping valid symlinks avoids deleting and recreating hundreds of project
+/// skill links on a network-backed home (`JuiceFS`) at every generation start.
+fn write_skills_with_links(
+    skills: &Path,
+    files: &std::collections::BTreeMap<String, String>,
+    links: &std::collections::BTreeMap<std::ffi::OsString, std::path::PathBuf>,
+) -> std::io::Result<()> {
     if let Some(parent) = skills.parent() {
         mkdir(parent)?;
     }
@@ -424,25 +436,50 @@ fn write_skills(skills: &Path, files: &std::collections::BTreeMap<String, String
             continue;
         };
         let sdir = skills.join(skill);
+        if sdir.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            remove(&sdir)?;
+        }
         mkdir(&sdir)?;
-        put(&sdir, file, text.as_bytes())?;
+        put_if_changed(&sdir, file, text.as_bytes())?;
         keep.entry(skill).or_default().push(file);
     }
     for e in std::fs::read_dir(skills)? {
         let e = e?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(kept) = keep.get(name.as_str()) else {
-            remove(&e.path())?;
-            continue;
-        };
-        for f in std::fs::read_dir(e.path())? {
-            let f = f?;
-            if !kept.contains(&f.file_name().to_string_lossy().as_ref()) {
-                remove(&f.path())?;
+        let fname = e.file_name();
+        let name = fname.to_string_lossy();
+        if let Some(kept) = keep.get(name.as_ref()) {
+            for f in std::fs::read_dir(e.path())? {
+                let f = f?;
+                if !kept.contains(&f.file_name().to_string_lossy().as_ref()) {
+                    remove(&f.path())?;
+                }
             }
+            continue;
+        }
+        if let Some(want_target) = links.get(&fname)
+            && std::fs::read_link(e.path()).ok().as_deref() == Some(want_target.as_path())
+        {
+            continue;
+        }
+        remove(&e.path())?;
+    }
+    for (name, target) in links {
+        if keep.contains_key(name.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let dst = skills.join(name);
+        if dst.symlink_metadata().is_err() {
+            let _ = std::os::unix::fs::symlink(target, &dst);
         }
     }
     Ok(())
+}
+
+fn put_if_changed(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(dir.join(name)).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    put(dir, name, bytes)
 }
 
 fn remove(path: &Path) -> std::io::Result<()> {
@@ -660,6 +697,10 @@ mod tests {
 
     #[test]
     fn write_antigravity_sets_rules_trust_skills_and_brain_link() {
+        use std::os::unix::fs::MetadataExt as _;
+        // SAFETY: geteuid/getegid have no memory effects.
+        #[allow(unsafe_code)]
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         let root = std::env::temp_dir().join(format!("agy-managed-{}", uuid::Uuid::new_v4().simple()));
         let home = root.join("home");
         let ws = root.join("workspace");
@@ -672,7 +713,7 @@ mod tests {
         std::fs::write(cache.join("nux_state.json"), "{\"completed\":true}\n").unwrap();
         let mut c = claude("Frame.\n", &[("managed-one/SKILL.md", "m")]);
         c.project_settings = true;
-        write_antigravity(&home, &ws, &c, "Use ask.").unwrap();
+        write_antigravity(&home, &ws, uid, gid, &c, "Use ask.").unwrap();
         let gem = std::fs::read_to_string(home.join(".gemini/GEMINI.md")).unwrap();
         assert!(gem.contains("Frame.") && gem.contains("Use ask."));
         assert_eq!(
@@ -696,6 +737,60 @@ mod tests {
                 .is_file()
         );
         assert!(home.join(".gemini/config/.agents/skills/my-skill/SKILL.md").is_file());
+
+        // Calling write_antigravity again keeps unchanged project skill symlinks in place (same symlink inode)
+        // and removes project skills that disappeared from the workspace.
+        let link = home.join(".gemini/config/.agents/skills/my-skill");
+        let ino_before = std::fs::symlink_metadata(&link).unwrap().ino();
+        std::fs::create_dir_all(ws.join(".claude/skills/second-skill")).unwrap();
+        std::fs::write(ws.join(".claude/skills/second-skill/SKILL.md"), "hi2").unwrap();
+        write_antigravity(&home, &ws, uid, gid, &c, "Use ask.").unwrap();
+        assert_eq!(std::fs::symlink_metadata(&link).unwrap().ino(), ino_before);
+        assert!(
+            home.join(".gemini/config/.agents/skills/second-skill/SKILL.md")
+                .is_file()
+        );
+
+        std::fs::remove_dir_all(ws.join(".claude/skills/second-skill")).unwrap();
+        write_antigravity(&home, &ws, uid, gid, &c, "Use ask.").unwrap();
+        assert!(
+            home.join(".gemini/config/.agents/skills/second-skill")
+                .symlink_metadata()
+                .is_err()
+        );
+
+        // When running as root, verify write_antigravity switches the worker thread to AGENT_UID:AGENT_GID and
+        // creates files owned by the agent (matching production gVisor + JuiceFS --root-squash 1000:1000).
+        if uid == 0 {
+            let agent_home = root.join("agent-home");
+            std::fs::create_dir_all(&agent_home).unwrap();
+            std::os::unix::fs::chown(
+                &agent_home,
+                Some(super::super::launch::AGENT_UID),
+                Some(super::super::launch::AGENT_GID),
+            )
+            .unwrap();
+            write_antigravity(
+                &agent_home,
+                &ws,
+                super::super::launch::AGENT_UID,
+                super::super::launch::AGENT_GID,
+                &c,
+                "Use ask.",
+            )
+            .unwrap();
+            for p in [
+                agent_home.join(".gemini"),
+                agent_home.join(".gemini/GEMINI.md"),
+                agent_home.join(".gemini/antigravity-cli/settings.json"),
+                agent_home.join(".gemini/antigravity-cli/cache/onboarding.json"),
+                agent_home.join(".gemini/config/.agents/skills/managed-one/SKILL.md"),
+            ] {
+                let m = std::fs::symlink_metadata(&p).unwrap();
+                assert_eq!(m.uid(), super::super::launch::AGENT_UID, "{}", p.display());
+                assert_eq!(m.gid(), super::super::launch::AGENT_GID, "{}", p.display());
+            }
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

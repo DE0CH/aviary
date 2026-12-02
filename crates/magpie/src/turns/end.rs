@@ -127,6 +127,15 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
         .error
         .as_ref()
         .map(|e| e.detail.clone().unwrap_or_else(|| e.message.clone()));
+    if ending.outcome == TurnOutcome::Failed {
+        tracing::warn!(
+            conversation = %turn.conversation,
+            turn = %turn.id,
+            code = code.as_deref().unwrap_or(""),
+            detail = detail.as_deref().unwrap_or(""),
+            "turn failed"
+        );
+    }
     tx.execute(
         "update turns set state = $2, ended_at = now(), end_seq = $3, error_code = $4, error_detail = $5,
                 usage = coalesce($6, usage), duration_ms = coalesce(coalesce(parked_ms, 0) + $7, duration_ms, parked_ms), deadline = null,

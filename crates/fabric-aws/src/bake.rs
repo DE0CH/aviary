@@ -212,9 +212,9 @@ pub fn publish_image(aws: &dyn Aws, cfg: &Config, image: &str, ghcr: Option<&Ghc
         "--no-progress",
     ]);
     pipe(
-        as_root(&["tar", "--zstd", "-C", &tmp_s, "-cf", "-", "."]),
+        as_root(&["tar", "-I", "zstd -T0", "-C", &tmp_s, "-cf", "-", "."]),
         cp,
-        "tar --zstd | aws s3 cp",
+        "tar -I 'zstd -T0' | aws s3 cp",
     )?;
     // the unpacked files are root's: remove them as root before the TempDir goes
     let _ = as_root(&["rm", "-rf", &tmp_s]).status();
@@ -402,7 +402,10 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
             "--metadata-options",
             "HttpTokens=required,HttpPutResponseHopLimit=1",
             "--block-device-mappings",
-            "DeviceName=/dev/sda1,Ebs={VolumeSize=16,VolumeType=gp3,DeleteOnTermination=true}",
+            &format!(
+                "DeviceName=/dev/sda1,Ebs={{VolumeSize={},VolumeType=gp3,DeleteOnTermination=true}}",
+                plan::builder_disk_gib(cfg)
+            ),
             "--tag-specifications",
             &plan::tagspec(
                 cfg,
@@ -502,11 +505,16 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
         }
         "REGISTRY_AUTH_FILE=/tmp/ghcr.json".clone_into(&mut auth);
     }
+    let image_url_env = digest_of(&bake.image, bake.ghcr)
+        .ok()
+        .and_then(|d| plan::image_bucket_url(cfg, &d))
+        .map(|u| format!("IMAGE_URL={u}"))
+        .unwrap_or_default();
     ssh(
         &key,
         &ip,
         &format!(
-            "sudo GV={} {auth} bash sbx/host/setup.sh burst {}; rc=$?; rm -f /tmp/ghcr.json; exit $rc",
+            "sudo GV={} {auth} {image_url_env} bash sbx/host/setup.sh burst {}; rc=$?; rm -f /tmp/ghcr.json; exit $rc",
             bake.runsc, bake.image
         ),
         Duration::from_mins(45),

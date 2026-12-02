@@ -30,6 +30,22 @@ pub fn tag_set(cfg: &Config) -> Value {
     Value::Array(cfg.tags.iter().map(|(k, v)| json!({"Key": k, "Value": v})).collect())
 }
 
+/// The AMI builder's root volume size (GiB): capped at 32 GiB so large sandbox images (11+ GiB unpacked plus the base
+/// OS) never hit ENOSPC during bake, while staying at or below `cfg.disk_gib`.
+#[must_use]
+pub fn builder_disk_gib(cfg: &Config) -> u32 {
+    cfg.disk_gib.min(32)
+}
+
+/// The S3 URL of an image published to `fabric.aws.imageBucket`, reachable by the AMI builder through the subnet's S3
+/// gateway endpoint without credentials.
+#[must_use]
+pub fn image_bucket_url(cfg: &Config, digest: &str) -> Option<String> {
+    cfg.image_bucket
+        .as_deref()
+        .map(|b| format!("https://{b}.s3.{}.amazonaws.com/images/{digest}.tar.zst", cfg.region))
+}
+
 /// The launch template's data: the config's instance type, that AMI, the group, a public IPv4 and an IPv6 address in
 /// the config's subnet (one AZ: host-to-host traffic is free), `IMDSv2` with hop limit 1, no instance profile, no key
 /// pair, gp3 of `fabric.aws.diskGiB` deleted with the instance, terminate on shutdown.
@@ -256,5 +272,34 @@ mod tests {
         assert_eq!(repository("localhost:5000/a/b"), "localhost:5000/a/b");
         assert_eq!(pinned_digest("x@sha256:ab"), Some("ab"));
         assert_eq!(pinned_digest("x:t"), None);
+    }
+
+    #[test]
+    fn builder_disk_and_image_bucket_url() {
+        let mut cfg = Config::from_value(&json!({
+            "sandbox": {"image": "ghcr.io/x/s@sha256:aa"},
+            "fabric": {
+                "sandboxd": "aviary-0123456789ab",
+                "runsc": "r1",
+                "aws": {
+                    "region": "eu-central-1",
+                    "subnet": "subnet-1",
+                    "launchTemplate": "t",
+                    "diskGiB": 220,
+                    "imageBucket": "my-bucket",
+                    "tags": {"app": "t"}
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(builder_disk_gib(&cfg), 32);
+        assert_eq!(
+            image_bucket_url(&cfg, "abcd").as_deref(),
+            Some("https://my-bucket.s3.eu-central-1.amazonaws.com/images/abcd.tar.zst")
+        );
+        cfg.disk_gib = 20;
+        cfg.image_bucket = None;
+        assert_eq!(builder_disk_gib(&cfg), 20);
+        assert_eq!(image_bucket_url(&cfg, "abcd"), None);
     }
 }
