@@ -527,21 +527,26 @@ async fn vanished(
     for r in rows {
         let (id, name, host): (Uuid, String, String) = (r.try_get(0)?, r.try_get(1)?, r.try_get(2)?);
         let Some(info) = listed.get(&host) else { continue };
-        let gone = match info.sandbox(&name) {
-            None => Some("not listed by its host"),
-            Some(s) if s.alive == Some(false) => Some("its host lists it as not alive"),
-            Some(_) => None,
+        let (gone, oom_kills) = match info.sandbox(&name) {
+            None => (Some("not listed by its host"), 0),
+            Some(s) if s.alive == Some(false) => {
+                let oom = s.oom_kills.unwrap_or(0);
+                if oom > 0 {
+                    (Some("its host OOM-killed it"), oom)
+                } else {
+                    (Some("its host lists it as not alive"), 0)
+                }
+            }
+            Some(_) => (None, 0),
         };
         if let Some(why) = gone {
-            tracing::warn!(sandbox = %id, host = %host, why, "sandbox vanished");
-            hosts::event(
-                &core.pool,
-                "vanished",
-                Some(&host),
-                Some(id),
-                serde_json::json!({"why": why}),
-            )
-            .await;
+            tracing::warn!(sandbox = %id, host = %host, why, oom_kills, "sandbox vanished");
+            let detail = if oom_kills > 0 {
+                serde_json::json!({"why": why, "oom_kills": oom_kills})
+            } else {
+                serde_json::json!({"why": why})
+            };
+            hosts::event(&core.pool, "vanished", Some(&host), Some(id), detail).await;
             sandboxes::request(core, id, ReleaseReason::Vanished, true, Some(why.to_owned())).await?;
             out.push(id);
         }

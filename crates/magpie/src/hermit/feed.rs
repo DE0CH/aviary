@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::changes;
 use crate::error::{Error, Result};
 use crate::limits;
-use crate::turns::driver::{Driver, Gone, Seen, gone_verdict, lock_id, reacquire, record_sandbox};
+use crate::turns::driver::{Driver, Gone, Seen, frozen_from_event, gone_verdict, lock_id, reacquire, record_sandbox};
 use crate::turns::end::{self, Ending};
 use crate::turns::{active, start_turn_status};
 
@@ -137,12 +137,14 @@ pub async fn apply(tx: &Tx<'_>, ev: &SandboxEvent) -> Result<()> {
     let Some(c) = lock_id(tx, ev.conversation_id).await? else {
         return Ok(());
     };
+    let frozen = frozen_from_event(ev);
     record_sandbox(
         tx,
         ev.conversation_id,
         ev.sandbox_id,
         ev.state,
         ev.phase,
+        frozen.as_ref(),
         ev.version,
         Seen::Feed,
     )
@@ -227,7 +229,7 @@ pub async fn recover(d: &Driver) -> Result<()> {
         .query(
             "select c.id, c.person, array_remove(array[t.sandbox_id, c.lease_sandbox, c.hermit_sandbox], null)
              from conversations c left join turns t on t.id = c.active_turn
-             where c.active_turn is not null or c.lease_id is not null",
+             where c.active_turn is not null or c.lease_id is not null or c.hermit_state = 'frozen'",
             &[],
         )
         .await?;
@@ -261,6 +263,9 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     version: s.version,
                     busy: s.busy,
                     release: s.release.clone(),
+                    frozen_until: s.frozen_until,
+                    frozen_since: s.frozen_since,
+                    frozen_detail: s.frozen_detail.clone(),
                 });
                 evs
             }
@@ -325,5 +330,8 @@ fn synthetic_gone(conversation: Uuid, person: &str, sandbox: Uuid) -> SandboxEve
         version: 0,
         busy: false,
         release: None,
+        frozen_until: None,
+        frozen_since: None,
+        frozen_detail: None,
     }
 }

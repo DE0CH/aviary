@@ -175,6 +175,8 @@ async fn last_life(tx: &aviary_pg::Tx<'_>, turn: Uuid) -> Result<OffsetDateTime>
 enum Hermit {
     /// Gone, releasing, another sandbox, or none.
     Lost,
+    /// Suspended/frozen while waiting (silent by design; never failed by watchdog).
+    Frozen,
     /// Live, last active at.
     Alive(OffsetDateTime),
     /// No answer.
@@ -186,6 +188,7 @@ async fn ask_hermit(d: &Driver, conversation: Uuid, sandbox: Option<Uuid>) -> He
     match tokio::time::timeout(limits::HERMIT_READ_TIMEOUT, call).await {
         Ok(Ok(s)) if matches!(s.state, SandboxState::Gone | SandboxState::Releasing) => Hermit::Lost,
         Ok(Ok(s)) if sandbox.is_some_and(|id| id != s.id) => Hermit::Lost,
+        Ok(Ok(s)) if s.state == SandboxState::Frozen => Hermit::Frozen,
         Ok(Ok(s)) => Hermit::Alive(s.last_active_at.datetime()),
         Ok(Err(e)) if e.status() == Some(404) => Hermit::Lost,
         Ok(Err(e)) => {
@@ -335,6 +338,15 @@ async fn expire(d: &Driver, conversation: Uuid, turn_id: Uuid, claimed: OffsetDa
             Hermit::Lost => {
                 let e = err(DataCode::SandboxLost, "the sandbox is gone");
                 end::end(t, &c.person, &turn, Ending::failed(e)).await?;
+            }
+            Hermit::Frozen => {
+                t.execute(
+                    "update conversations set heartbeat_at = greatest(coalesce(heartbeat_at, '-infinity'::timestamptz), now())
+                     where id = $1",
+                    &[&conversation],
+                )
+                .await?;
+                more().await?;
             }
             Hermit::Alive(active) if now - *active <= limits::HERMIT_ALIVE_WITHIN => {
                 if now - silent_since > limits::SILENCE_MAX {

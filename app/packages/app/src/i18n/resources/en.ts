@@ -3179,6 +3179,7 @@ export const en = {
       background_one: "{{count}} background task running",
       background_other: "{{count}} background tasks running",
       scheduled: "Next wakeup {{time}}",
+      frozen: "Frozen in Time Machine",
     },
     emptyList: "Your conversations will show here.",
     signOut: "Sign out",
@@ -3220,6 +3221,15 @@ export const en = {
       title: "Preparing the workspace…",
       slow: "This can take a minute or two.",
       approval: "Waiting for your approval…",
+    },
+    timeMachine: {
+      title: "Waiting in Time Machine",
+      meta: "Frozen · 0 compute · Send a message anytime to wake",
+      thawsAt: "Thaws at {{time}} ({{remaining}})",
+      wakeNow: "Wake now",
+      waking: "Waking…",
+      wakeFailed: "Couldn't wake right now — try again in a moment.",
+      idlePlaceholder: "Conversation is frozen — send a message to wake",
     },
     shared: {
       loadFailed: "Couldn't open this conversation.",

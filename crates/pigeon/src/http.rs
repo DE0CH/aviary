@@ -396,6 +396,8 @@ enum ApiRoute {
     SessionTasks(String),
     /// `POST <sessions>/{id}/tasks/{taskId}/stop`: one of them stopped.
     SessionTaskStop(String, String),
+    /// `POST <sessions>/{id}/wake`: ask hermit to thaw a frozen sandbox.
+    SessionWake(String),
     Share(String),
     ShareFiles(String),
     ShareContinue(String),
@@ -480,6 +482,13 @@ impl ApiRoute {
                 && post
             {
                 return Self::SessionTaskStop(id.to_owned(), task.to_owned());
+            }
+            if let Some(id) = rest.strip_suffix("/wake")
+                && !id.is_empty()
+                && !id.contains('/')
+                && post
+            {
+                return Self::SessionWake(id.to_owned());
             }
             if let Some((id, message)) = rest.split_once("/pending/")
                 && !id.is_empty()
@@ -605,6 +614,7 @@ impl ApiRoute {
             Self::SessionPending(..) => "pending",
             Self::SessionTasks(_) => "tasks",
             Self::SessionTaskStop(..) => "task_stop",
+            Self::SessionWake(_) => "wake",
             Self::Share(_) => "share",
             Self::ShareFiles(_) => "share_files",
             Self::ShareContinue(_) => "share_continue",
@@ -813,6 +823,7 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::SessionPending(cid, message) => withdraw_pending(app, &id, &cid, &message).await,
         ApiRoute::SessionTasks(cid) => tasks(app, &id, &cid).await,
         ApiRoute::SessionTaskStop(cid, task) => stop_task(app, &id, &cid, &task).await,
+        ApiRoute::SessionWake(cid) => wake_session(app, &id, &cid).await,
         ApiRoute::Share(sid) => shares::share(app, &parts, &id, &sid).await,
         ApiRoute::ShareFiles(sid) => shares::share_files(app, &parts, &id, &sid, query.as_deref()).await,
         ApiRoute::ShareContinue(sid) => shares::continue_share(app, &parts, &id, &sid).await,
@@ -1093,6 +1104,34 @@ async fn stop_task(app: &App, id: &Identity, conversation: &str, task: &str) -> 
         Err(e) => {
             tracing::warn!(error = %e, "stop task: magpie failed");
             api_error(StatusCode::BAD_GATEWAY, "STOP_FAILED", "The task could not be stopped.")
+        }
+    }
+}
+
+/// `POST <sessions>/{id}/wake`: asks hermit to thaw a frozen sandbox (202 `{}`).
+async fn wake_session(app: &App, id: &Identity, conversation: &str) -> Response {
+    let not_found = || api_error(StatusCode::NOT_FOUND, "SESSION_NOT_FOUND", "Conversation not found.");
+    let Ok(cid) = Uuid::parse_str(conversation) else {
+        return not_found();
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return not_found();
+    };
+    match calls.wake_conversation(cid).await {
+        Ok(()) => json(StatusCode::ACCEPTED, &json!({})),
+        Err(e) if e.code() == Some(&ErrorCode::NotFound) => not_found(),
+        Err(e) if e.code() == Some(&ErrorCode::ViewAsReadOnly) => api_error(
+            StatusCode::FORBIDDEN,
+            "VIEW_AS_READ_ONLY",
+            crate::paseo::strings::VIEW_AS_READ_ONLY,
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "wake session: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "WAKE_FAILED",
+                "The conversation could not be woken.",
+            )
         }
     }
 }
@@ -1467,6 +1506,14 @@ mod tests {
         assert_eq!(
             r(Method::POST, &format!("{}c1/tasks/t9/stop", compat::SESSIONS)),
             ApiRoute::SessionTaskStop("c1".into(), "t9".into())
+        );
+        assert_eq!(
+            r(Method::POST, &format!("{}c1/wake", compat::SESSIONS)),
+            ApiRoute::SessionWake("c1".into())
+        );
+        assert_eq!(
+            r(Method::GET, &format!("{}c1/wake", compat::SESSIONS)),
+            ApiRoute::Unknown
         );
         for (m, p) in [
             (Method::POST, "c1/tasks"),

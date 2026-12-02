@@ -590,6 +590,9 @@ impl FakeHermit {
             version: s.version,
             busy: s.busy,
             release: s.release.clone(),
+            frozen_until: s.frozen_until,
+            frozen_since: s.frozen_since,
+            frozen_detail: s.frozen_detail.clone(),
         });
     }
 
@@ -709,6 +712,8 @@ impl FakeHermit {
             supervisor: None,
             release: None,
             frozen_until: None,
+            frozen_since: None,
+            frozen_detail: None,
         };
         Self::event(&mut m, &s);
         m.sandboxes.push(Sbx {

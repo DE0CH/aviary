@@ -140,6 +140,9 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
         version: u64::try_from(version).unwrap_or(0),
         busy: r.try_get("busy")?,
         release: release.and_then(|v| serde_json::from_value::<Release>(v).ok()),
+        frozen_until: None,
+        frozen_since: None,
+        frozen_detail: None,
     })
 }
 

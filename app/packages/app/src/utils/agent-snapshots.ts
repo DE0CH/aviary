@@ -6,7 +6,7 @@ import {
   type ActiveTurnIdentity,
   type TurnLiveness,
 } from "@/timeline/turn-liveness";
-import type { Agent } from "@/stores/session-store";
+import { normalizeFrozenState, type Agent } from "@/stores/session-store";
 
 function normalizeActiveTurn(
   snapshot: AgentSnapshotPayload,
@@ -121,6 +121,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     pendingPermissions: snapshot.pendingPermissions ?? [],
     pendingMessages: snapshot.pendingMessages,
     closed: snapshot.closed ?? null,
+    frozen: normalizeFrozenState(snapshot.frozen),
     persistence: snapshot.persistence ?? null,
     runtimeInfo: snapshot.runtimeInfo,
     lastUsage: snapshot.lastUsage,

@@ -101,6 +101,24 @@ pub struct Conversation {
     /// The project this conversation belongs to (set only at creation); absent for standalone conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid>,
+    /// Present while the conversation's sandbox is frozen (waiting in a suspended state); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<FrozenInfo>,
+}
+
+/// Metadata for a conversation whose sandbox is currently frozen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrozenInfo {
+    /// When the sandbox entered the frozen state, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    /// When the sandbox is scheduled to thaw, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    /// Human-readable description of what the frozen wait is watching for, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// A message sent while a turn ran, still waiting.

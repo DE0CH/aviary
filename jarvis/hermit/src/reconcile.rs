@@ -32,7 +32,7 @@ use time::OffsetDateTime;
 
 use crate::app::{App, RESUME_DEADLINE};
 use crate::db::{self, SandboxRow};
-use crate::jarvis::{APPROVAL, FROZEN, is_up};
+use crate::jarvis::{APPROVAL, FROZEN, Remote, is_up};
 
 /// How often the router is asked.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -60,18 +60,50 @@ pub async fn pass(app: &App) -> anyhow::Result<()> {
     if live.is_empty() && chats.is_empty() {
         return Ok(());
     }
-    let states: HashMap<String, String> = app
+    let remotes: HashMap<String, Remote> = app
         .jarvis
         .sessions()
         .await?
         .into_iter()
-        .map(|s| (s.id, s.state))
+        .map(|s| (s.id.clone(), s))
         .collect();
     let now = OffsetDateTime::now_utc();
     for row in live {
-        let state = states.get(&row.session_id).map(String::as_str);
+        let remote = remotes.get(&row.session_id);
+        let state = remote.map(|r| r.state.as_str());
         let (reason, message) = match verdict(&row, state, now) {
             Verdict::Keep => continue,
+            Verdict::Freeze => {
+                let (since, until, detail) = remote
+                    .map(Remote::frozen_meta)
+                    .unwrap_or((None, None, None));
+                let machine = row.machine.clone();
+                let changed = db::update(&app.pool, row.id, |r| {
+                    if r.state == SandboxState::Gone || r.machine != machine {
+                        return false;
+                    }
+                    db::set_frozen(r, since, until, detail.clone())
+                })
+                .await?;
+                if changed.is_some() {
+                    tracing::info!(sandbox = %row.id, session = %row.session_id, "sandbox frozen");
+                }
+                continue;
+            }
+            Verdict::Thaw => {
+                let machine = row.machine.clone();
+                let changed = db::update(&app.pool, row.id, |r| {
+                    if r.state != SandboxState::Frozen || r.machine != machine {
+                        return false;
+                    }
+                    db::clear_frozen(r)
+                })
+                .await?;
+                if changed.is_some() {
+                    tracing::info!(sandbox = %row.id, session = %row.session_id, "sandbox thawed");
+                }
+                continue;
+            }
             Verdict::Phase(phase) => {
                 let (id, from) = (row.id, row.phase);
                 db::update(&app.pool, id, |r| {
@@ -107,7 +139,7 @@ pub async fn pass(app: &App) -> anyhow::Result<()> {
         tracing::info!(sandbox = %row.id, session = %row.session_id, reason = reason.as_str(), "sandbox ended");
     }
     for (session, told) in chats {
-        let want = chat_of(states.get(&session.session_id).map(String::as_str));
+        let want = chat_of(remotes.get(&session.session_id).map(|r| r.state.as_str()));
         if want.name() == told {
             continue;
         }
@@ -165,6 +197,10 @@ pub async fn pass(app: &App) -> anyhow::Result<()> {
 pub enum Verdict {
     /// Nothing.
     Keep,
+    /// Its booted session is frozen in the time machine: record `frozen` and its wait metadata.
+    Freeze,
+    /// Its frozen session is up again: return to `ready`.
+    Thaw,
     /// Its start (no machine has booted it yet) is now in this phase.
     Phase(SandboxPhase),
     /// Its start asks the router to resume its paused session.
@@ -189,7 +225,14 @@ pub fn verdict(row: &SandboxRow, state: Option<&str>, now: OffsetDateTime) -> Ve
     if row.machine.is_some() {
         return match state {
             // a frozen session's machine is kept, supervisor and all: its sandbox lives on, frozen with it
-            Some(s) if is_up(s) || s == FROZEN => Verdict::Keep,
+            Some(FROZEN) => Verdict::Freeze,
+            Some(s) if is_up(s) => {
+                if row.state == SandboxState::Frozen {
+                    Verdict::Thaw
+                } else {
+                    Verdict::Keep
+                }
+            }
             Some("paused" | "pausing") => {
                 Verdict::End(ReleaseReason::Idle, "Jarvis 4 paused the session")
             }
@@ -336,10 +379,15 @@ mod tests {
     #[test]
     fn a_booted_sandbox_lives_while_its_session_is_up() {
         let now = OffsetDateTime::now_utc();
-        let booted = row(Some("m1"), SandboxPhase::Supervisor, now);
+        let mut booted = row(Some("m1"), SandboxPhase::Supervisor, now);
+        booted.state = SandboxState::Ready;
         assert_eq!(verdict(&booted, Some("started"), now), Verdict::Keep);
-        // a session in the time machine keeps its sandbox: it is frozen with the machine
-        assert_eq!(verdict(&booted, Some("frozen"), now), Verdict::Keep);
+        // a session in the time machine keeps its sandbox and records frozen state + metadata
+        assert_eq!(verdict(&booted, Some("frozen"), now), Verdict::Freeze);
+        let mut frozen = booted.clone();
+        frozen.state = SandboxState::Frozen;
+        assert_eq!(verdict(&frozen, Some("frozen"), now), Verdict::Freeze);
+        assert_eq!(verdict(&frozen, Some("started"), now), Verdict::Thaw);
         assert!(matches!(
             verdict(&booted, Some("paused"), now),
             Verdict::End(ReleaseReason::Idle, _)

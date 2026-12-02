@@ -142,6 +142,17 @@ impl Server for FixtureServer {
         self.answer_json("cancel_turn")
     }
 
+    async fn wake_conversation(&self, ctx: Ctx, id: Uuid) -> Result<(), ApiError> {
+        self.received(
+            "wake_conversation",
+            &ctx,
+            &json!({"id": id.to_string()}),
+            None,
+            Some(json!({})),
+        );
+        self.answer_unit("wake_conversation")
+    }
+
     async fn timeline(&self, ctx: Ctx, id: Uuid, query: TimelineQuery) -> Result<TimelinePage, ApiError> {
         self.received(
             "timeline",
@@ -1336,6 +1347,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .cancel_turn(param_uuid(&f, "id"))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
+        "wake_conversation" => c
+            .person(PERSON)
+            .wake_conversation(param_uuid(&f, "id"))
+            .await
+            .map(|()| Value::Null),
         "timeline" => c
             .person(PERSON)
             .timeline(param_uuid(&f, "id"), &query::<TimelineQuery>(&f))

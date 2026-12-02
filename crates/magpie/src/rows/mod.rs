@@ -241,9 +241,10 @@ async fn update_tool(
         if new_source {
             row.sources.push(ev.seq);
         }
-        if row.item.result != before.result {
+        let full_text = derive::result_full_text(body, meta, tool_use_id);
+        if row.item.result != before.result || full_text.is_some() {
             let reader = row.item.call_id.clone();
-            read_answers(tx, w, ev, &reader, &mut row.item).await?;
+            read_answers(tx, w, ev, &reader, &mut row.item, full_text.as_deref()).await?;
         }
         if row.item != before {
             w.update(tx, row.row_id, &row.item, &row.sources).await?;
@@ -320,17 +321,88 @@ async fn person_settled(
     if !row.sources.contains(&ev.seq) {
         row.sources.push(ev.seq);
     }
+    // Race guard (Rule 11): if a tool result carrying the marker landed in the transcript before AskResolved /
+    // WaitEnded arrived, mark it read retroactively on that tool row so the card does not stay stuck "unread".
+    let marker = card.marker.clone();
+    let opened_seq = row.sources.iter().copied().min().unwrap_or(0);
+    if !marker.is_empty() && card.read_by.is_none() {
+        let already = tx
+            .query(
+                "select seq, data, meta from events
+                 where conversation_id = $1 and seq > $2 and kind = 'cc.user'
+                 order by seq",
+                &[&w.conversation, &opened_seq],
+            )
+            .await?;
+        'scan: for er in already {
+            let eseq: i64 = er.get(0);
+            let edata: Value = er.get(1);
+            let emeta_val: Option<Value> = er.get(2);
+            let Ok(ebody) = body_of("cc.user", &edata) else {
+                continue;
+            };
+            let emeta = meta_of(emeta_val.as_ref());
+            let mut candidate_ids: Vec<String> = Vec::new();
+            if let Some(n) = &emeta.task_notification {
+                candidate_ids.push(n.tool_use_id.clone());
+            }
+            if let EventBody::CcUser(line) = &ebody {
+                for (tid, _) in derive::tool_results(line) {
+                    if !candidate_ids.contains(&tid) {
+                        candidate_ids.push(tid);
+                    }
+                }
+            }
+            for tid in candidate_ids {
+                let Some(text) = derive::result_full_text(&ebody, &emeta, &tid) else {
+                    continue;
+                };
+                if !derive::carries(&text, &marker) {
+                    continue;
+                }
+                let Some(mut reader_row) = tool_row(tx, w.conversation, &tid).await? else {
+                    continue;
+                };
+                if reader_row.item.person.is_some() {
+                    continue;
+                }
+                card.read_by = Some(tid);
+                if !row.sources.contains(&eseq) {
+                    row.sources.push(eseq);
+                }
+                let read_card = card.clone();
+                let list = reader_row.item.person_read.get_or_insert_with(Vec::new);
+                if !list.iter().any(|c| c.id == read_card.id) {
+                    list.push(read_card);
+                }
+                if !reader_row.sources.contains(&ev.seq) {
+                    reader_row.sources.push(ev.seq);
+                }
+                w.update(tx, reader_row.row_id, &reader_row.item, &reader_row.sources)
+                    .await?;
+                break 'scan;
+            }
+        }
+    }
     w.update(tx, row.row_id, &row.item, &row.sources).await
 }
 
 /// Rule 11: a tool result that carries the marker of an answer the AI has not read yet is where it read it: that
 /// call's row takes the card (`personRead`), and the card's own row says which call (`readBy`), so it shows there no
-/// longer. Only the result's preview is read (the markers are on the answer's own lines).
-async fn read_answers(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, reader: &str, item: &mut ToolItem) -> Result<()> {
+/// longer. Checks the full (untruncated) tool result text first, falling back to the stored preview.
+async fn read_answers(
+    tx: &Tx<'_>,
+    w: &mut Writer,
+    ev: &Stored,
+    reader: &str,
+    item: &mut ToolItem,
+    full_text: Option<&str>,
+) -> Result<()> {
     if item.person.is_some() {
         return Ok(());
     }
-    let Some(text) = item.result.as_ref().map(|r| r.text.clone()) else {
+    let preview = item.result.as_ref().map(|r| r.text.as_str());
+    let Some(text) = full_text.or(preview) else {
         return Ok(());
     };
     let unread = tx
@@ -348,7 +420,7 @@ async fn read_answers(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, reader: &str, it
         let mut person = tool_of(r.get(1))?;
         let mut sources: Vec<i64> = r.get(2);
         let Some(card) = person.person.as_mut() else { continue };
-        if !derive::carries(&text, &card.marker) {
+        if !derive::carries(text, &card.marker) {
             continue;
         }
         card.read_by = Some(reader.to_owned());

@@ -288,6 +288,7 @@ impl Model {
             next_schedule_at: None,
             waiting_on_person: false,
             pinned_at: None,
+            frozen: None,
         }
     }
 

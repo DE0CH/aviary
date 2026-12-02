@@ -884,6 +884,14 @@ export const AgentPendingMessageSchema = z.object({
 
 export type AgentPendingMessage = z.infer<typeof AgentPendingMessageSchema>;
 
+export const FrozenStateSchema = z.object({
+  since: z.string().nullable().optional(),
+  until: z.string().nullable().optional(),
+  detail: z.string().nullable().optional(),
+});
+
+export type FrozenStatePayload = z.infer<typeof FrozenStateSchema>;
+
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -907,6 +915,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   // YYC AI: set while the deployment has closed the conversation to messages (its session is paused elsewhere): the
   // sentence shown in the message box, which takes nothing meanwhile
   closed: z.string().nullable().optional(),
+  // Present while the conversation's sandbox is frozen (waiting suspended); absent or null otherwise.
+  frozen: FrozenStateSchema.nullable().optional(),
   persistence: AgentPersistenceHandleSchema.nullable(),
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
@@ -4192,6 +4202,7 @@ export const WorkspaceDescriptorPayloadSchema = z
     // after the reply ended, and when the soonest armed schedule fires next. Other daemons omit both.
     backgroundTasks: z.number().int().nonnegative().optional(),
     nextScheduleAt: z.string().nullable().optional(),
+    frozen: FrozenStateSchema.nullable().optional(),
     // Optional Aviary personal project UUID that owns this conversation. Other daemons omit it.
     aviaryProjectId: z.string().nullable().optional(),
     // Best-effort workspace status entry timestamp. Old daemons omit the

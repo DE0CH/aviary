@@ -133,6 +133,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             bucket={workspace.statusBucket}
             backgroundTasks={workspace.backgroundTasks ?? 0}
             nextScheduleAt={workspace.nextScheduleAt ?? null}
+            frozen={workspace.frozen ?? null}
             workspaceKind={workspace.workspaceKind}
             loading={isLoading}
             reserveIdleSpace={reserveIdleStatusIndicatorSpace}

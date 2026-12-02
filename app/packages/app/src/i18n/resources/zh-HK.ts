@@ -3125,6 +3125,7 @@ export const zhHK: TranslationResources = {
       background_one: "{{count}} 個背景工作執行中",
       background_other: "{{count}} 個背景工作執行中",
       scheduled: "下次排程 {{time}}",
+      frozen: "已在時間機器中凍結",
     },
     emptyList: "你的對話會在這裏顯示。",
     signOut: "登出",
@@ -3166,6 +3167,15 @@ export const zhHK: TranslationResources = {
       title: "正在準備工作環境…",
       slow: "可能需要一至兩分鐘，請稍候。",
       approval: "正在等待你的批准…",
+    },
+    timeMachine: {
+      title: "時間機器等待中",
+      meta: "已凍結 · 零運算 · 隨時傳訊即可喚醒",
+      thawsAt: "將於 {{time}} 喚醒（{{remaining}}）",
+      wakeNow: "立即喚醒",
+      waking: "正在喚醒…",
+      wakeFailed: "暫時未能喚醒，請稍後再試。",
+      idlePlaceholder: "對話已凍結 — 傳送訊息即可喚醒",
     },
     shared: {
       loadFailed: "未能開啟此對話。",

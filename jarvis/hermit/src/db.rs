@@ -167,7 +167,29 @@ fn json_of<T: serde::de::DeserializeOwned>(v: Option<Value>) -> Option<T> {
     v.and_then(|v| serde_json::from_value(v).ok())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FrozenMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
 impl SandboxRow {
+    fn frozen_meta(&self) -> FrozenMeta {
+        if self.state != SandboxState::Frozen {
+            return FrozenMeta::default();
+        }
+        self.boot
+            .get("_frozen")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
     fn of(r: &Row) -> Self {
         let version: i64 = r.get("version");
         Self {
@@ -196,6 +218,7 @@ impl SandboxRow {
     /// The contract's sandbox object.
     #[must_use]
     pub fn sandbox(&self) -> Sandbox {
+        let frozen = self.frozen_meta();
         Sandbox {
             id: self.id,
             conversation_id: self.conversation_id,
@@ -216,12 +239,14 @@ impl SandboxRow {
             image: self.image.clone(),
             supervisor: self.supervisor.clone(),
             release: self.release.clone(),
-            // a session's sandbox is never frozen here: Jarvis 4 pauses the session instead (hermit contract freeze: 501)
-            frozen_until: None,
+            frozen_until: frozen.until,
+            frozen_since: frozen.since,
+            frozen_detail: frozen.detail,
         }
     }
 
     fn event(&self, seq: u64, at: OffsetDateTime) -> SandboxEvent {
+        let frozen = self.frozen_meta();
         SandboxEvent {
             seq,
             at: Timestamp::from_datetime(at),
@@ -237,6 +262,9 @@ impl SandboxRow {
             version: self.version,
             busy: self.busy,
             release: self.release.clone(),
+            frozen_until: frozen.until,
+            frozen_since: frozen.since,
+            frozen_detail: frozen.detail,
         }
     }
 }
@@ -419,6 +447,47 @@ pub async fn start(
     .await
 }
 
+/// Marks `row` as frozen with time-machine metadata; returns whether state or metadata changed.
+pub fn set_frozen(
+    row: &mut SandboxRow,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+    detail: Option<String>,
+) -> bool {
+    let next = FrozenMeta {
+        since,
+        until,
+        detail,
+    };
+    if row.state == SandboxState::Frozen && row.frozen_meta() == next {
+        return false;
+    }
+    row.state = SandboxState::Frozen;
+    row.phase = None;
+    if !row.boot.is_object() {
+        row.boot = Value::Object(serde_json::Map::new());
+    }
+    if let Some(map) = row.boot.as_object_mut()
+        && let Ok(v) = serde_json::to_value(next)
+    {
+        map.insert("_frozen".to_owned(), v);
+    }
+    true
+}
+
+/// Clears frozen state on `row` back to `ready`; returns whether it changed.
+pub fn clear_frozen(row: &mut SandboxRow) -> bool {
+    if row.state != SandboxState::Frozen {
+        return false;
+    }
+    row.state = SandboxState::Ready;
+    row.last_active_at = OffsetDateTime::now_utc();
+    if let Some(map) = row.boot.as_object_mut() {
+        map.remove("_frozen");
+    }
+    true
+}
+
 /// Ends `row` as `reason` (no write).
 pub fn end(row: &mut SandboxRow, reason: ReleaseReason, message: &str) {
     let now = OffsetDateTime::now_utc();
@@ -427,6 +496,9 @@ pub fn end(row: &mut SandboxRow, reason: ReleaseReason, message: &str) {
     row.busy = false;
     row.released_at = Some(now);
     row.pending = None;
+    if let Some(map) = row.boot.as_object_mut() {
+        map.remove("_frozen");
+    }
     row.release = Some(Release {
         reason,
         note: None,

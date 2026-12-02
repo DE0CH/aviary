@@ -102,7 +102,7 @@ pub fn workspace_descriptor(c: &Conversation, v: &View<'_>) -> Value {
         "status": status, "statusEnteredAt": entered,
         "activityAt": c.updated_at, "createdAt": c.created_at, "lastUserMessageAt": last_user, "diffStat": null,
         "scripts": [], "project": project_placement(c, v),
-        "backgroundTasks": background_tasks(c), "nextScheduleAt": c.next_schedule_at,
+        "backgroundTasks": background_tasks(c), "nextScheduleAt": c.next_schedule_at, "frozen": c.frozen,
     });
     if let Some(pid) = c.project_id
         && let Some(map) = obj.as_object_mut()
@@ -226,6 +226,8 @@ pub fn agent_snapshot(c: &Conversation, v: &View<'_>) -> Value {
         "pendingMessages": queue,
         // the deployment closed the conversation to messages: the sentence the app shows in place of its message box
         "closed": c.closed,
+        // present while the conversation's sandbox is frozen (waiting suspended); null otherwise
+        "frozen": c.frozen,
         // the thinking level the person picked (none: the app shows the model's own)
         "thinkingOptionId": c.picked_thinking, "effectiveThinkingOptionId": c.picked_thinking,
         "runtimeInfo": {"provider": PROVIDER, "sessionId": c.claude_session_id, "model": running_model, "modeId": null},
@@ -1124,6 +1126,17 @@ mod tests {
         let turn = json!({"id": uuid::Uuid::nil(), "startedAt": "2026-11-17T04:00:00Z", "origin": "person"});
         let w = workspace_descriptor(&conv(held, turn, Value::Null), &view);
         assert_eq!((&w["status"], &w["backgroundTasks"]), (&json!("running"), &json!(0)));
+        assert_eq!(w["frozen"], Value::Null);
+        let mut frozen_conv = conv(json!({"state": "running", "background": []}), Value::Null, Value::Null);
+        frozen_conv.frozen = Some(magpie_api::conversations::FrozenInfo {
+            since: None,
+            until: None,
+            detail: Some("GitHub CI · owner/repo run #42".into()),
+        });
+        let fw = workspace_descriptor(&frozen_conv, &view);
+        let fa = agent_snapshot(&frozen_conv, &view);
+        assert_eq!(fw["frozen"]["detail"], json!("GitHub CI · owner/repo run #42"));
+        assert_eq!(fa["frozen"]["detail"], json!("GitHub CI · owner/repo run #42"));
     }
 
     /// A conversation waiting on the person (an open question of the `ask` command) is `needs_input` in the list,

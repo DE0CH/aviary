@@ -457,6 +457,10 @@ impl Server for Magpie {
         http::turns::cancel(self, ctx, id).await
     }
 
+    async fn wake_conversation(&self, ctx: Ctx, id: Uuid) -> Answer<()> {
+        http::turns::wake(self, ctx, id).await
+    }
+
     async fn answer_ask(&self, ctx: Ctx, id: Uuid, ask_id: String, body: AgentPermissionResponse) -> Answer<()> {
         http::turns::answer_ask(self, ctx, id, ask_id, body).await
     }

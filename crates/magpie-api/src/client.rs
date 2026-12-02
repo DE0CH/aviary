@@ -565,6 +565,12 @@ impl PersonCalls<'_> {
         self.send_json("cancel_turn", &[&id.to_string()], &Empty {}).await
     }
 
+    /// Asks hermit to thaw a frozen sandbox (202).
+    pub async fn wake_conversation(&self, id: Uuid) -> Result<(), ClientError> {
+        self.empty("wake_conversation", &[&id.to_string()], json(&Empty {})?)
+            .await
+    }
+
     /// M9.
     pub async fn timeline(&self, id: Uuid, q: &TimelineQuery) -> Result<TimelinePage, ClientError> {
         self.get("timeline", &[&id.to_string()], Some(q)).await

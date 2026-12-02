@@ -684,6 +684,44 @@ pub fn wait_card(p: &WaitPending, at: time::OffsetDateTime) -> PersonCard {
     }
 }
 
+/// Full (untruncated) text carried by a `tool_result` or `task_notification` event for `call_id`, so Rule 11 read
+/// markers past `RESULT_PREVIEW_CHARS` are still detected.
+#[must_use]
+pub fn result_full_text(body: &EventBody, meta: &EventMeta, call_id: &str) -> Option<String> {
+    let EventBody::CcUser(line) = body else {
+        return None;
+    };
+    if let Some(n) = &meta.task_notification
+        && n.tool_use_id == call_id
+    {
+        return n.summary.clone();
+    }
+    let mut parts = Vec::new();
+    for (id, block) in tool_results(line) {
+        if id != call_id {
+            continue;
+        }
+        match block.get("content") {
+            Some(Value::String(s)) => parts.push(s.clone()),
+            Some(Value::Array(a)) => {
+                for b in a {
+                    if block_type(b) == "text" {
+                        if let Some(s) = b.get("text").and_then(Value::as_str) {
+                            parts.push(s.to_owned());
+                        } else if let Some(bl) = b.get("text").and_then(blob)
+                            && let Some(p) = bl.preview
+                        {
+                            parts.push(p);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Rule 11: whether a tool result carries an answer into the AI's context: its marker is in the text. An empty
 /// marker is in no text.
 #[must_use]

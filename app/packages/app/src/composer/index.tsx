@@ -6,6 +6,7 @@ import {
 } from "@/loading/stages";
 import { ReplyDisplayLoadFailed } from "@/components/loading-frame";
 import { warmSandbox } from "@/yyc/warm";
+import { shouldShowTimeMachineCard } from "@/yyc/time-machine-text";
 import { uploadFraction, type UploadProgress } from "@/yyc/upload-progress";
 import {
   useComposerEditingSession,
@@ -2645,6 +2646,14 @@ function ComposerContentImpl({
   // nothing until it opens again
   const closedReason =
     useSessionStore((state) => state.sessions[serverId]?.agents.get(agentId)?.closed) ?? null;
+  const frozenState =
+    useSessionStore((state) => state.sessions[serverId]?.agents.get(agentId)?.frozen) ?? null;
+  const idleFrozenPlaceholder =
+    closedReason === null &&
+    frozenState !== null &&
+    !shouldShowTimeMachineCard(frozenState, isAgentRunning)
+      ? t("conversation.timeMachine.idlePlaceholder")
+      : null;
   // Send waits for the reply display (Deyao, 2026-10-29; loading/stages.ts): nothing goes out before its reply can
   // render. Every composer (new chat, conversation, setup) and so the early box's Enter, which goes through this gate.
   const replyDisplayReady = useReplyDisplayReady();
@@ -2755,7 +2764,7 @@ function ComposerContentImpl({
                   onPasteImages={handleNativePasteImages}
                   client={client}
                   isReadyForDictation={isDictationReady}
-                  placeholder={closedReason ?? messagePlaceholder}
+                  placeholder={closedReason ?? idleFrozenPlaceholder ?? messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
                   disabled={isSubmitLoading}

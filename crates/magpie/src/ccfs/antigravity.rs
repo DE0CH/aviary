@@ -8,7 +8,8 @@
 //! | `type: "USER_INPUT"` | `user`, `message.content[]` `text` block (unwrapping `<USER_REQUEST>…</USER_REQUEST>`) |
 //! | `type: "PLANNER_RESPONSE"` | `assistant`, `thinking`, `text` and `tool_use` blocks; `tool_calls[i]` gets id `agy-step-{step_index + 1 + i}`; `message.model` from `model`, `message.usage` from `input_tokens`/`output_tokens`/`cache_read_tokens` |
 //! | `type: "GENERIC"` | `user` with one `tool_result` block whose `tool_use_id` is `agy-step-{step_index}` |
-//! | `type: "SYSTEM_MESSAGE"` and anything else | nothing: internal |
+//! | `type: "SYSTEM_MESSAGE"` (background task completion `.../task-{N}`) | `user` with one `tool_result` block whose `tool_use_id` is `agy-step-{N}` |
+//! | other `SYSTEM_MESSAGE` and anything else | nothing: internal |
 
 use serde_json::{Map, Value, json};
 
@@ -58,6 +59,81 @@ fn decode_args(args: &Value) -> Value {
     Value::Object(out)
 }
 
+/// Extracts the originating step index `N` from a background task completion `SYSTEM_MESSAGE`
+/// (`sender=<conv>/task-<N>` or `Task id "<conv>/task-<N>"`).
+fn task_step_from_system(raw: &str) -> Option<u64> {
+    for needle in ["/task-", "task-"] {
+        let mut rest = raw;
+        while let Some(idx) = rest.find(needle) {
+            let after = &rest[idx + needle.len()..];
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty()
+                && let Ok(n) = digits.parse::<u64>()
+            {
+                let next = after.as_bytes().get(digits.len()).copied();
+                if next.is_none_or(|b| matches!(b, b' ' | b'"' | b'\'' | b'\n' | b'\r' | b',' | b')')) {
+                    return Some(n);
+                }
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
+fn fill_planner_response(line: &Value, step: u64, out: &mut Map<String, Value>) -> Option<()> {
+    let mut content = Vec::new();
+    if let Some(t) = line.get("thinking").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        content.push(json!({"type": "thinking", "thinking": t}));
+    }
+    if let Some(t) = line.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        content.push(json!({"type": "text", "text": t}));
+    }
+    if let Some(calls) = line.get("tool_calls").and_then(Value::as_array) {
+        for (i, tc) in calls.iter().enumerate() {
+            let Some(name) = tc.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let id = format!("agy-step-{}", step + 1 + i as u64);
+            let input = tc.get("args").map_or_else(|| json!({}), decode_args);
+            content.push(json!({
+                "type": "tool_use",
+                "id": id,
+                "name": name,
+                "input": input,
+            }));
+        }
+    }
+    if content.is_empty() {
+        return None;
+    }
+    let uuid = format!("agy-step-{step}");
+    let mut message = Map::new();
+    message.insert("id".into(), uuid.clone().into());
+    message.insert("role".into(), "assistant".into());
+    if let Some(model) = line.get("model") {
+        message.insert("model".into(), model.clone());
+    }
+    message.insert("content".into(), content.into());
+    let input_tokens = line.get("input_tokens").and_then(Value::as_u64);
+    let output_tokens = line.get("output_tokens").and_then(Value::as_u64);
+    let cache_read = line.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
+    if input_tokens.is_some() || output_tokens.is_some() {
+        message.insert(
+            "usage".into(),
+            json!({
+                "input_tokens": input_tokens.unwrap_or(0),
+                "output_tokens": output_tokens.unwrap_or(0),
+                "cache_read_input_tokens": cache_read,
+            }),
+        );
+    }
+    out.insert("type".into(), "assistant".into());
+    out.insert("uuid".into(), uuid.into());
+    out.insert("message".into(), message.into());
+    Some(())
+}
+
 /// The line in the common shape, or `None` when it is internal.
 #[must_use]
 pub fn normalise(line: &Value) -> Option<Value> {
@@ -80,57 +156,7 @@ pub fn normalise(line: &Value) -> Option<Value> {
                 json!({"role": "user", "content": [{"type": "text", "text": text}]}),
             );
         }
-        "PLANNER_RESPONSE" => {
-            let mut content = Vec::new();
-            if let Some(t) = line.get("thinking").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                content.push(json!({"type": "thinking", "thinking": t}));
-            }
-            if let Some(t) = line.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                content.push(json!({"type": "text", "text": t}));
-            }
-            if let Some(calls) = line.get("tool_calls").and_then(Value::as_array) {
-                for (i, tc) in calls.iter().enumerate() {
-                    let Some(name) = tc.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let id = format!("agy-step-{}", step + 1 + i as u64);
-                    let input = tc.get("args").map_or_else(|| json!({}), decode_args);
-                    content.push(json!({
-                        "type": "tool_use",
-                        "id": id,
-                        "name": name,
-                        "input": input,
-                    }));
-                }
-            }
-            if content.is_empty() {
-                return None;
-            }
-            let uuid = format!("agy-step-{step}");
-            let mut message = Map::new();
-            message.insert("id".into(), uuid.clone().into());
-            message.insert("role".into(), "assistant".into());
-            if let Some(model) = line.get("model") {
-                message.insert("model".into(), model.clone());
-            }
-            message.insert("content".into(), content.into());
-            let input_tokens = line.get("input_tokens").and_then(Value::as_u64);
-            let output_tokens = line.get("output_tokens").and_then(Value::as_u64);
-            let cache_read = line.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
-            if input_tokens.is_some() || output_tokens.is_some() {
-                message.insert(
-                    "usage".into(),
-                    json!({
-                        "input_tokens": input_tokens.unwrap_or(0),
-                        "output_tokens": output_tokens.unwrap_or(0),
-                        "cache_read_input_tokens": cache_read,
-                    }),
-                );
-            }
-            out.insert("type".into(), "assistant".into());
-            out.insert("uuid".into(), uuid.into());
-            out.insert("message".into(), message.into());
-        }
+        "PLANNER_RESPONSE" => fill_planner_response(line, step, &mut out)?,
         "GENERIC" => {
             let is_error = line.get("status").and_then(Value::as_str).is_some_and(|s| s == "ERROR");
             let mut content = Vec::new();
@@ -151,6 +177,33 @@ pub fn normalise(line: &Value) -> Option<Value> {
                         "type": "tool_result",
                         "tool_use_id": format!("agy-step-{step}"),
                         "content": content,
+                        "is_error": is_error,
+                    }],
+                }),
+            );
+        }
+        "SYSTEM_MESSAGE" => {
+            let raw = line.get("content").and_then(Value::as_str)?;
+            let task_step = task_step_from_system(raw)?;
+            let text = raw
+                .split_once("content=")
+                .map_or(raw, |(_, after)| after)
+                .trim_end_matches("</SYSTEM_MESSAGE>")
+                .trim();
+            if text.is_empty() {
+                return None;
+            }
+            let is_error = text.contains("Command exited with code ") && !text.contains("Command exited with code 0");
+            out.insert("type".into(), "user".into());
+            out.insert("uuid".into(), format!("agy-task-res-{step}").into());
+            out.insert(
+                "message".into(),
+                json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": format!("agy-step-{task_step}"),
+                        "content": [{"type": "text", "text": text}],
                         "is_error": is_error,
                     }],
                 }),
@@ -226,6 +279,28 @@ mod tests {
     fn system_messages_are_internal() {
         let line = json!({"step_index": 12, "type": "SYSTEM_MESSAGE", "content": "task done"});
         assert!(normalise(&line).is_none());
+    }
+
+    #[test]
+    fn system_message_background_task_completion_maps_to_tool_result() {
+        let line = json!({
+            "step_index": 224,
+            "type": "SYSTEM_MESSAGE",
+            "created_at": "2026-12-02T14:16:42Z",
+            "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T14:16:39Z sender=conv-1/task-218 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-1/task-218\" finished with result:\nCommand exited with code 0.\n\nCommand output:\n→ Yes (answer to q-1)\n</SYSTEM_MESSAGE>"
+        });
+        let n = normalise(&line).unwrap();
+        assert_eq!(n["type"], "user");
+        assert_eq!(n["uuid"], "agy-task-res-224");
+        assert_eq!(n["message"]["content"][0]["type"], "tool_result");
+        assert_eq!(n["message"]["content"][0]["tool_use_id"], "agy-step-218");
+        assert_eq!(n["message"]["content"][0]["is_error"], false);
+        assert!(
+            n["message"]["content"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("(answer to q-1)")
+        );
     }
 
     #[test]

@@ -179,8 +179,8 @@ impl Server for App {
                     "no sandbox for this conversation",
                 ));
             }
-            // hermit 3.6.3: hold until the version passes afterVersion or the state leaves `starting`
-            let done = row.state != SandboxState::Starting
+            // hermit 3.6.3: hold until the version passes afterVersion or the state leaves `starting` / `frozen`
+            let done = !matches!(row.state, SandboxState::Starting | SandboxState::Frozen)
                 || q.after_version.is_some_and(|v| row.version > v);
             if done || tokio::time::Instant::now() >= until {
                 return Ok(row.sandbox());
@@ -319,6 +319,9 @@ impl Server for App {
                     .map_or(ReleaseReason::Requested, |p| p.reason);
                 db::end(r, reason, "the supervisor finished its release");
                 return true;
+            }
+            if db::clear_frozen(r) {
+                changed = true;
             }
             if busy || r.busy != busy {
                 r.last_active_at = now;

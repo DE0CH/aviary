@@ -44,6 +44,7 @@ fn check_route(id: &str, f: &serde_json::Value) {
         "purge_conversation" => check::<NoQuery, NoBody, NoContent>(id, f),
         "send_turn" => check::<NoQuery, Json<SendRequest>, Json<SendResponse>>(id, f),
         "cancel_turn" => check::<NoQuery, Json<Empty>, Json<CancelResponse>>(id, f),
+        "wake_conversation" => check::<NoQuery, Json<Empty>, Json<Empty>>(id, f),
         "timeline" => check::<Json<TimelineQuery>, NoBody, Json<TimelinePage>>(id, f),
         "live" => check::<NoQuery, NoBody, OptionJson<LiveState>>(id, f),
         "prompts" => check::<NoQuery, NoBody, Json<PromptsResponse>>(id, f),

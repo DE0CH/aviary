@@ -116,6 +116,7 @@ impl HostSim {
                 alive: s.alive,
                 sending: s.sending,
                 scratch_used: s.scratch_used,
+                oom_kills: None,
             })
             .collect()
     }

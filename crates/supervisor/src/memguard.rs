@@ -15,9 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::limits::{
-    AGENT_CGROUP_RESERVE, KILL_COOLDOWN, MEM_FAST_PERCENT, MEM_RESERVE, MEM_SAMPLE, MEM_SAMPLE_FAST, MIN_VICTIM_RSS,
-};
+use crate::limits::{KILL_COOLDOWN, MEM_FAST_PERCENT, MEM_SAMPLE, MEM_SAMPLE_FAST, MIN_VICTIM_RSS, mem_reserve};
 
 /// A view of `/proc` (a fake tree in tests).
 #[derive(Clone, Debug)]
@@ -184,10 +182,11 @@ impl Guard {
             return (None, MEM_SAMPLE);
         };
         let u = mem.used();
-        let high = l.saturating_sub(MEM_RESERVE);
+        let high = l.saturating_sub(mem_reserve(l));
         if u >= high {
             let claude = host.claude_pid();
             if let Some(victim) = choose_victim(&self.proc.processes(), self.supervisor, claude) {
+                let victim_rss = victim.rss;
                 host.kill(victim.pid);
                 let kill = Kill {
                     claude: Some(victim.pid) == claude,
@@ -204,7 +203,14 @@ impl Guard {
                     "memory guard killed"
                 );
                 host.killed(&kill);
-                return (Some(kill), KILL_COOLDOWN);
+                // If freeing this victim alone is not enough to drop below the watermark (e.g. parallel build
+                // workers), re-sample quickly instead of sleeping through the full cooldown while the host OOMs.
+                let next = if u.saturating_sub(victim_rss) >= high {
+                    MEM_SAMPLE_FAST
+                } else {
+                    KILL_COOLDOWN
+                };
+                return (Some(kill), next);
             }
             tracing::warn!(used = u, limit = l, "memory guard found no victim");
         }
@@ -230,7 +236,7 @@ impl Guard {
 /// path to spawn Claude Code into, or `None` (logged once) when the runtime has no writable cgroup.
 #[must_use]
 pub fn agent_cgroup(sys_cgroup: &Path, limit: u64) -> Option<PathBuf> {
-    let max = limit.saturating_sub(AGENT_CGROUP_RESERVE).to_string();
+    let max = limit.saturating_sub(mem_reserve(limit)).to_string();
     let attempt = || -> std::io::Result<PathBuf> {
         if sys_cgroup.join("cgroup.controllers").exists() {
             let dir = sys_cgroup.join("agent");
@@ -447,5 +453,35 @@ mod tests {
         );
         assert_eq!(agent_cgroup(&base.join("none"), 1024 * MIB), None);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn large_sandbox_scales_reserve_and_rechecks_fast_on_burst() {
+        let p = FakeProc::new();
+        p.process(1, "supervisor-keep", 2 * MIB);
+        p.process(40, "supervisor", 30 * MIB);
+        p.process(812, "claude", 400 * MIB);
+        p.process(901, "rustc", 300 * MIB);
+        p.process(902, "rustc", 280 * MIB);
+        let seven_gib = 7 * 1024 * MIB;
+        // 12% of 7 GiB is ~860 MiB: 600 MiB free is already inside the reserve, well before the old 128 MiB mark.
+        p.meminfo(seven_gib, 600 * MIB);
+        let host = Host {
+            claude: Some(812),
+            ..Host::default()
+        };
+        let g = Guard::new(Proc::new(&p.root), seven_gib, 40);
+        let (kill, wait) = g.tick(&host);
+        let kill = kill.unwrap();
+        assert_eq!((kill.victim.pid, kill.claude), (901, false));
+        // used (~6568 MiB) - 300 MiB = ~6268 MiB, below ~6308 MiB watermark → normal cooldown
+        assert_eq!(wait, KILL_COOLDOWN);
+
+        // When even after killing the biggest victim usage stays over the watermark, re-sample fast instead of
+        // sleeping 2 s while sibling build workers blow past the host limit.
+        p.meminfo(seven_gib, 200 * MIB);
+        let (kill2, wait2) = g.tick(&host);
+        assert_eq!(kill2.unwrap().victim.pid, 901);
+        assert_eq!(wait2, MEM_SAMPLE_FAST);
     }
 }

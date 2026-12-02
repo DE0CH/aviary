@@ -26,14 +26,14 @@ use aviary_pg::{Pool, Tx};
 use hermit_api::client::ClientError;
 use hermit_api::error::codes;
 use hermit_api::sandbox::{
-    PutSandbox, PutSandboxRequest, Release, ReleaseCode, Sandbox, SandboxPhase as HermitPhase, SandboxQuery,
-    SandboxState,
+    PutSandbox, PutSandboxRequest, Release, ReleaseCode, Sandbox, SandboxEvent, SandboxPhase as HermitPhase,
+    SandboxQuery, SandboxState,
 };
-use magpie_api::Empty;
 use magpie_api::changes::ChangeBody;
-use magpie_api::conversations::{SandboxPhase, SandboxWaiting};
+use magpie_api::conversations::{FrozenInfo, SandboxPhase, SandboxWaiting};
 use magpie_api::errors::{DataCode, ErrorInfo};
 use magpie_api::events::EventBody;
+use magpie_api::{Empty, Timestamp};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -142,6 +142,26 @@ pub enum Seen {
     Answer,
 }
 
+/// Builds frozen metadata from a hermit sandbox snapshot when its state is `frozen`.
+#[must_use]
+pub fn frozen_from_sandbox(s: &Sandbox) -> Option<FrozenInfo> {
+    (s.state == SandboxState::Frozen).then(|| FrozenInfo {
+        since: s.frozen_since.map(|t| Timestamp(t.datetime())),
+        until: s.frozen_until.map(|t| Timestamp(t.datetime())),
+        detail: s.frozen_detail.clone(),
+    })
+}
+
+/// Builds frozen metadata from a hermit sandbox feed event when its state is `frozen`.
+#[must_use]
+pub fn frozen_from_event(ev: &SandboxEvent) -> Option<FrozenInfo> {
+    (ev.state == SandboxState::Frozen).then(|| FrozenInfo {
+        since: ev.frozen_since.map(|t| Timestamp(t.datetime())),
+        until: ev.frozen_until.map(|t| Timestamp(t.datetime())),
+        detail: ev.frozen_detail.clone(),
+    })
+}
+
 /// Records hermit's view of the conversation's sandbox when it is newer than the one recorded (magpie 8.7): the same
 /// sandbox at a higher version; another sandbox that is live, only from the feed ([`Seen`]) or when nothing is
 /// recorded. A `gone` of a sandbox other than the recorded one changes nothing (a replacement may already be
@@ -149,12 +169,14 @@ pub enum Seen {
 ///
 /// # Errors
 /// When a statement fails.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_sandbox(
     tx: &Tx<'_>,
     conversation: Uuid,
     sandbox: Uuid,
     state: SandboxState,
     phase: Option<HermitPhase>,
+    frozen: Option<&FrozenInfo>,
     version: u64,
     seen: Seen,
 ) -> Result<()> {
@@ -162,15 +184,20 @@ pub async fn record_sandbox(
     let phase = phase
         .filter(|_| state == SandboxState::Starting)
         .map(HermitPhase::as_str);
+    let frozen_json = if state == SandboxState::Frozen {
+        frozen.and_then(|f| serde_json::to_value(f).ok())
+    } else {
+        None
+    };
     let row = tx
         .query_opt(
-            "with old as (select hermit_state, hermit_phase from conversations where id = $1)
-             update conversations c set hermit_sandbox = $2, hermit_state = $3, hermit_version = $4, hermit_phase = $6
+            "with old as (select hermit_state, hermit_phase, frozen_info from conversations where id = $1)
+             update conversations c set hermit_sandbox = $2, hermit_state = $3, hermit_version = $4, hermit_phase = $6, frozen_info = $7
              from old
              where c.id = $1
                and ((c.hermit_sandbox is distinct from $2 and $3 <> 'gone' and ($5 or c.hermit_sandbox is null))
                     or (c.hermit_sandbox = $2 and coalesce(c.hermit_version, -1) < $4))
-             returning old.hermit_state, old.hermit_phase, c.sandbox_phase, c.person",
+             returning old.hermit_state, old.hermit_phase, old.frozen_info, c.sandbox_phase, c.person",
             &[
                 &conversation,
                 &sandbox,
@@ -178,17 +205,23 @@ pub async fn record_sandbox(
                 &version,
                 &(seen == Seen::Feed),
                 &phase,
+                &frozen_json,
             ],
         )
         .await?;
-    // the chip shows what the start waits for: a change of it while the chip shows is pushed
+    // the chip shows what the start waits for: a change of it while the chip shows is pushed; a change in frozen
+    // state or metadata pushes an upsert so clients show or clear the time-machine card immediately
     if let Some(r) = row {
-        let before = waiting_for(r.get(0), r.get(1));
+        let old_state: Option<String> = r.get(0);
+        let old_phase: Option<String> = r.get(1);
+        let old_frozen: Option<serde_json::Value> = r.get(2);
+        let shown = r.get::<_, Option<String>>(3).as_deref() == Some("preparing");
+        let person: String = r.get(4);
+        let before = waiting_for(old_state.as_deref(), old_phase.as_deref());
         let after = waiting_for(Some(state.as_str()), phase);
-        let shown = r.get::<_, Option<String>>(2).as_deref() == Some("preparing");
+        let mut upserted = false;
         // a sandbox past starting ends the chip itself (ready, or gone)
         if before != after && shown && state == SandboxState::Starting {
-            let person: String = r.get(3);
             changes::emit(
                 tx,
                 &person,
@@ -199,6 +232,12 @@ pub async fn record_sandbox(
                 },
             )
             .await?;
+            changes::upserted(tx, &person, conversation).await?;
+            upserted = true;
+        }
+        let frozen_changed = (old_state.as_deref() == Some("frozen")) != (state == SandboxState::Frozen)
+            || (state == SandboxState::Frozen && old_frozen != frozen_json);
+        if frozen_changed && !upserted {
             changes::upserted(tx, &person, conversation).await?;
         }
     }
@@ -655,7 +694,18 @@ async fn step_starting(d: &Driver, conversation: Uuid, turn: Uuid, s: &Sandbox) 
     waiting_step!(d, conversation, turn, |t, _c, tr| {
         t.execute("update turns set sandbox_id = $2 where id = $1", &[&tr.id, &s.id])
             .await?;
-        record_sandbox(t, conversation, s.id, s.state, s.phase, s.version, Seen::Answer).await?;
+        let frozen = frozen_from_sandbox(s);
+        record_sandbox(
+            t,
+            conversation,
+            s.id,
+            s.state,
+            s.phase,
+            frozen.as_ref(),
+            s.version,
+            Seen::Answer,
+        )
+        .await?;
         if s.phase == Some(HermitPhase::Approval) {
             t.execute(
                 "update turns set deadline = greatest(deadline, now() + make_interval(secs => $2)) where id = $1",
@@ -689,7 +739,18 @@ pub async fn mark_ready(tx: &Tx<'_>, c: &Conv, turn: &Turn, s: &Sandbox) -> Resu
         &[&turn.id, &s.id, &secs(limits::START_ACK_TIMEOUT)],
     )
     .await?;
-    record_sandbox(tx, turn.conversation, s.id, s.state, s.phase, s.version, Seen::Answer).await?;
+    let frozen = frozen_from_sandbox(s);
+    record_sandbox(
+        tx,
+        turn.conversation,
+        s.id,
+        s.state,
+        s.phase,
+        frozen.as_ref(),
+        s.version,
+        Seen::Answer,
+    )
+    .await?;
     if c.sandbox_phase.as_deref() == Some("preparing") {
         events::append(
             tx,
@@ -725,7 +786,18 @@ async fn step_gone(d: &Driver, conversation: Uuid, turn: Uuid, s: &Sandbox) -> R
     let again = &again_flag;
     waiting_step!(d, conversation, turn, |t, c, tr| {
         again.store(false, std::sync::atomic::Ordering::Relaxed);
-        record_sandbox(t, conversation, s.id, s.state, s.phase, s.version, Seen::Answer).await?;
+        let frozen = frozen_from_sandbox(s);
+        record_sandbox(
+            t,
+            conversation,
+            s.id,
+            s.state,
+            s.phase,
+            frozen.as_ref(),
+            s.version,
+            Seen::Answer,
+        )
+        .await?;
         let (_, acked) = start_turn_status(t, &tr).await?;
         match gone_verdict(&tr, acked, c.deleted, s.release.as_ref()) {
             Gone::Fail(e) => end::end(t, &c.person, &tr, Ending::failed(e)).await?,

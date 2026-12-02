@@ -1,4 +1,5 @@
 import { SandboxPreparingChip } from "@/yyc/sandbox-chip";
+import { TimeMachineCard } from "@/yyc/time-machine-card";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -1620,6 +1621,7 @@ function ActiveAgentComposer({
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       <SandboxPreparingChip serverId={serverId} agentId={agentId} />
+      <TimeMachineCard serverId={serverId} agentId={agentId} />
       <AgentTaskList tasks={tasks} />
       <Composer
         agentId={agentId}

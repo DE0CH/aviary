@@ -469,6 +469,10 @@ pub struct Listed {
     /// spec 13.10 `movable`). Absent from a sandboxd that does not report it, and for a receive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch_used: Option<u64>,
+    /// Cumulative `oom_kill` count from the sandbox's host cgroup `memory.events` when non-zero. Absent when zero
+    /// or from a sandboxd that does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u64>,
 }
 
 /// `GET /v1/sandboxes`.

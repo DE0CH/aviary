@@ -94,16 +94,29 @@ fn phase_of(o: TurnOutcome) -> TurnPhase {
 
 /// Keeps the window Claude Code ran the conversation's model at (the supervisor's usage names it as
 /// `contextWindow`): what the conversation's `context_tokens` is a share of in the app's context meter.
+/// Also backfills `context_tokens` from `usage` when the transcript has not yet reported assistant token usage.
 async fn keep_context_window(tx: &Tx<'_>, conversation: Uuid, usage: Option<&Value>) -> Result<()> {
-    if let Some(window) = usage
+    let window = usage
         .and_then(|u| u.get("contextWindow"))
         .and_then(Value::as_u64)
         .and_then(|w| i32::try_from(w).ok())
-        .filter(|w| *w > 0)
-    {
+        .filter(|w| *w > 0);
+    let used = usage.and_then(|u| {
+        let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let total = n("inputTokens")
+            .saturating_add(n("cacheReadInputTokens"))
+            .saturating_add(n("cacheCreationInputTokens"));
+        i32::try_from(total).ok().filter(|t| *t > 0)
+    });
+    if window.is_some() || used.is_some() {
         tx.execute(
-            "update conversations set context_window = $2 where id = $1 and context_window is distinct from $2",
-            &[&conversation, &window],
+            "update conversations
+             set context_window = coalesce($2, context_window),
+                 context_tokens = coalesce(context_tokens, $3)
+             where id = $1
+               and (context_window is distinct from coalesce($2, context_window)
+                    or context_tokens is distinct from coalesce(context_tokens, $3))",
+            &[&conversation, &window, &used],
         )
         .await?;
     }

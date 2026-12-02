@@ -3313,7 +3313,7 @@ async fn a_drivers_answer_never_records_another_sandbox_over_the_feeds() {
         let pool = w.pool().clone();
         async move {
             aviary_pg::tx!(&pool, |t| -> magpie::error::Result<()> {
-                record_sandbox(t, conv, sandbox, state, None, version, seen).await
+                record_sandbox(t, conv, sandbox, state, None, None, version, seen).await
             })
             .await
             .unwrap();

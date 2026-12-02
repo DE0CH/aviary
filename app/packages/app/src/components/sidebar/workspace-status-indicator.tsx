@@ -4,7 +4,7 @@
 // row's hooks (lessons/116: a browser test that reaches the host runtime breaks Vite's dependency scan).
 import { View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Clock, Folder, FolderGit2, Monitor } from "lucide-react-native";
+import { Clock, Folder, FolderGit2, Monitor, Snowflake } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { densityIconBox, SIDEBAR_ROW_LINE_HEIGHT } from "@/styles/density";
@@ -24,7 +24,9 @@ import { DensityIcon } from "@/components/ui/density-icon";
 const TITLE_LINE_HEIGHT = SIDEBAR_ROW_LINE_HEIGHT;
 
 const ThemedClock = withUnistyles(Clock);
+const ThemedSnowflake = withUnistyles(Snowflake);
 const scheduledColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const frozenColorMapping = (theme: Theme) => ({ color: theme.colors.statusDotRunning });
 
 /** The next wakeup's time as the list's label says it: the time today, the weekday and time on another day. */
 export function formatNextWakeup(at: Date, language: string, now: Date = new Date()): string {
@@ -40,6 +42,7 @@ export function WorkspaceStatusIndicator({
   bucket,
   backgroundTasks = 0,
   nextScheduleAt = null,
+  frozen = null,
   workspaceKind,
   loading = false,
   reserveIdleSpace = true,
@@ -49,6 +52,8 @@ export function WorkspaceStatusIndicator({
   backgroundTasks?: number;
   /** When the soonest armed schedule fires next. */
   nextScheduleAt?: Date | null;
+  /** Present while the conversation's sandbox is frozen (waiting suspended). */
+  frozen?: SidebarWorkspaceEntry["frozen"];
   workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
   loading?: boolean;
   reserveIdleSpace?: boolean;
@@ -62,6 +67,18 @@ export function WorkspaceStatusIndicator({
     return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-loading">
         <StatusRing />
+      </View>
+    );
+  }
+
+  if (frozen && bucket !== "needs_input" && bucket !== "attention") {
+    return (
+      <View
+        style={styles.workspaceStatusDot}
+        testID="workspace-status-indicator-frozen"
+        accessibilityLabel={t("conversation.listMarks.frozen")}
+      >
+        <ThemedSnowflake size={STATUS_INDICATOR_ALERT_SIZE} uniProps={frozenColorMapping} />
       </View>
     );
   }

@@ -410,20 +410,36 @@ fn parse_session_update(update: &Value) -> Option<AcpEvent> {
 
 /// Converts a `session/prompt` JSON-RPC response into the driver's [`ResultMsg`].
 #[must_use]
-pub fn result_msg(res: &Result<Value, AcpError>, context_window: Option<u64>) -> ResultMsg {
+pub fn result_msg(res: &Result<Value, AcpError>, context_window: Option<u64>, context_used: Option<u64>) -> ResultMsg {
     match res {
         Ok(v) => {
             let stop_reason = v.get("stopReason").and_then(Value::as_str).map(str::to_owned);
-            let usage = v.get("usage").map(|u| {
-                let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-                magpie_api::sandbox::Usage {
-                    input_tokens: n("inputTokens"),
-                    output_tokens: n("outputTokens"),
-                    cache_read_input_tokens: n("cachedReadTokens"),
-                    cache_creation_input_tokens: n("cachedWriteTokens"),
-                    context_window,
-                }
-            });
+            let usage = v
+                .get("usage")
+                .map(|u| {
+                    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let input_tokens = n("inputTokens");
+                    magpie_api::sandbox::Usage {
+                        input_tokens: if input_tokens > 0 {
+                            input_tokens
+                        } else {
+                            context_used.unwrap_or(0)
+                        },
+                        output_tokens: n("outputTokens"),
+                        cache_read_input_tokens: n("cachedReadTokens"),
+                        cache_creation_input_tokens: n("cachedWriteTokens"),
+                        context_window,
+                    }
+                })
+                .or_else(|| {
+                    context_window.map(|cw| magpie_api::sandbox::Usage {
+                        input_tokens: context_used.unwrap_or(0),
+                        output_tokens: 0,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                        context_window: Some(cw),
+                    })
+                });
             ResultMsg {
                 subtype: "success".into(),
                 is_error: false,
@@ -438,7 +454,13 @@ pub fn result_msg(res: &Result<Value, AcpError>, context_window: Option<u64>) ->
             is_error: true,
             result: Some(e.message.clone()),
             stop_reason: None,
-            usage: None,
+            usage: context_window.map(|cw| magpie_api::sandbox::Usage {
+                input_tokens: context_used.unwrap_or(0),
+                output_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                context_window: Some(cw),
+            }),
             duration_ms: None,
         },
     }
@@ -663,7 +685,14 @@ mod tests {
         let AcpEvent::Response { id: 4, result: Ok(v) } = resp else {
             panic!("expected ok response")
         };
-        let r = result_msg(&Ok(v), Some(1_048_576));
+        let r = result_msg(&Ok(v), Some(1_048_576), Some(500));
+        assert_eq!(r.usage.unwrap().context_window, Some(1_048_576));
+
+        // When session/prompt omits "usage", context_window and context_used from usage_update still flow through.
+        let r2 = result_msg(&Ok(json!({"stopReason": "end_turn"})), Some(1_048_576), Some(12_345));
+        let u2 = r2.usage.unwrap();
+        assert_eq!(u2.context_window, Some(1_048_576));
+        assert_eq!(u2.input_tokens, 12_345);
         assert!(!r.is_error);
         assert_eq!(r.stop_reason.as_deref(), Some("end_turn"));
         let u = r.usage.unwrap();

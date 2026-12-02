@@ -241,6 +241,8 @@ struct AcpState {
     in_text: bool,
     /// Context window size reported by `usage_update`.
     context_window: Option<u64>,
+    /// Context tokens used reported by `usage_update`.
+    context_used: Option<u64>,
 }
 
 /// A live generation.
@@ -1193,7 +1195,19 @@ impl Driver {
     /// filesystem writes already in flight are answered first.
     #[allow(clippy::needless_pass_by_value)] // an outcome is consumed by the turn's end
     fn end_turn_now(&self, st: &mut St, fx: &mut Vec<Fx>, outcome: Outcome, wait: bool, exit_code: Option<i32>) {
-        let Some(turn) = st.turn.take() else { return };
+        let Some(mut turn) = st.turn.take() else { return };
+        if turn.usage.is_none()
+            && let Some(g) = st.live.as_ref()
+            && let Some(cw) = g.acp.context_window
+        {
+            turn.usage = Some(magpie_api::sandbox::Usage {
+                input_tokens: g.acp.context_used.unwrap_or(0),
+                output_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                context_window: Some(cw),
+            });
+        }
         // only a harness whose transcript lines carry its stdout's uuids can be waited for by them
         let wait = wait
             && st
@@ -1546,7 +1560,7 @@ impl Driver {
                     let _ = w.send(result);
                     return false;
                 }
-                let (is_active, context_window, close_seq) = {
+                let (is_active, context_window, context_used, close_seq) = {
                     let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
                         return false;
                     };
@@ -1561,7 +1575,7 @@ impl Driver {
                     g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
                     let close = g.acp.in_text.then_some(g.acp.live_seq);
                     g.acp.in_text = false;
-                    (true, g.acp.context_window, close)
+                    (true, g.acp.context_window, g.acp.context_used, close)
                 };
                 if !is_active {
                     return false;
@@ -1593,7 +1607,7 @@ impl Driver {
                     }));
                 }
                 st.tracker.clear();
-                let r = acp::result_msg(&result, context_window);
+                let r = acp::result_msg(&result, context_window, context_used);
                 if st.turn.is_some() {
                     self.on_result(st, fx, &r);
                 } else {
@@ -1755,13 +1769,16 @@ impl Driver {
                 }
                 false
             }
-            AcpEvent::Usage { size, .. } => {
+            AcpEvent::Usage { used, size } => {
                 let arm = {
                     let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
                         return false;
                     };
                     if size > 0 {
                         g.acp.context_window = Some(size);
+                    }
+                    if used > 0 {
+                        g.acp.context_used = Some(used);
                     }
                     (st.turn.is_some()
                         && st.turn.as_ref().is_some_and(|t| t.interrupt_sent.is_none())

@@ -86,6 +86,8 @@ pub const CREATION: &str = "/v1/creations/{idempotencyKey}";
 pub const TURNS: &str = "/v1/conversations/{id}/turns";
 /// `POST` cancel (M8).
 pub const CANCEL: &str = "/v1/conversations/{id}/cancel";
+/// `POST` wake a frozen sandbox.
+pub const CONVERSATION_WAKE: &str = "/v1/conversations/{id}/wake";
 /// `GET` timeline (M9).
 pub const TIMELINE: &str = "/v1/conversations/{id}/timeline";
 /// `GET` live state.
@@ -361,6 +363,7 @@ pub const ROUTES: &[Route] = &[
     person("purge_conversation", "M6", Delete, CONVERSATION, &[204]),
     person("send_turn", "M7", Post, TURNS, &[202, 200]),
     person("cancel_turn", "M8", Post, CANCEL, &[202]),
+    pigeon_extra("wake_conversation", Post, CONVERSATION_WAKE, &[202]),
     person("timeline", "M9", Get, TIMELINE, &[200]),
     pigeon_extra("live", Get, LIVE, &[200, 204]),
     person("prompts", "M10", Get, PROMPTS, &[200]),
@@ -680,7 +683,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 115);
+        assert_eq!(ROUTES.len(), 116);
     }
 
     #[test]

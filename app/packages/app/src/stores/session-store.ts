@@ -70,6 +70,29 @@ export interface AgentRuntimeInfo {
   extra?: Record<string, unknown>;
 }
 
+/** Metadata for a conversation whose sandbox is currently frozen. */
+export interface FrozenState {
+  since: Date | null;
+  until: Date | null;
+  detail: string | null;
+}
+
+export function normalizeFrozenState(
+  raw?: { since?: string | null; until?: string | null; detail?: string | null } | null,
+): FrozenState | null {
+  if (!raw) return null;
+  const parseDate = (v?: string | null): Date | null => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  return {
+    since: parseDate(raw.since),
+    until: parseDate(raw.until),
+    detail: raw.detail?.trim() || null,
+  };
+}
+
 export interface Agent {
   serverId: string;
   id: string;
@@ -88,6 +111,8 @@ export interface Agent {
   pendingMessages?: AgentPendingMessage[];
   /** Why the conversation takes no message now (the deployment closed it); the message box shows it. */
   closed?: string | null;
+  /** Present while the conversation's sandbox is frozen (waiting suspended); null otherwise. */
+  frozen?: FrozenState | null;
   persistence: AgentPersistenceHandle | null;
   runtimeInfo?: AgentRuntimeInfo;
   lastUsage?: AgentUsage;
@@ -132,6 +157,8 @@ export interface WorkspaceDescriptor {
   backgroundTasks?: number;
   /** When the soonest armed schedule fires next (the list's clock); null when none. */
   nextScheduleAt?: Date | null;
+  /** Present while the conversation's sandbox is frozen (waiting suspended); null otherwise. */
+  frozen?: FrozenState | null;
   /** Aviary personal project UUID that owns this conversation; null for standalone chats. */
   aviaryProjectId?: string | null;
   archivingAt: string | null;
@@ -180,6 +207,7 @@ export function normalizeWorkspaceDescriptor(
     statusEnteredAt,
     backgroundTasks: payload.backgroundTasks ?? 0,
     nextScheduleAt: payload.nextScheduleAt ? new Date(payload.nextScheduleAt) : null,
+    frozen: normalizeFrozenState(payload.frozen),
     aviaryProjectId: payload.aviaryProjectId ?? null,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,

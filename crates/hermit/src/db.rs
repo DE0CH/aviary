@@ -389,6 +389,8 @@ impl SandboxRow {
             } else {
                 None
             },
+            frozen_since: None,
+            frozen_detail: None,
         }
     }
 

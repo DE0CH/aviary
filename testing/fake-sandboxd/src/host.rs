@@ -331,6 +331,7 @@ fn listed(p: &Pod) -> Option<Listed> {
         alive: Some(phase == "Running" && running),
         sending: false,
         scratch_used: Some(0),
+        oom_kills: None,
     })
 }
 

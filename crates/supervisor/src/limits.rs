@@ -8,8 +8,19 @@ const MIB: u64 = 1024 * 1024;
 
 // memory (5.3, 5.4)
 
-/// The high watermark below the limit: the guard kills at `L - MEM_RESERVE`.
+/// The minimum high-watermark reserve below the limit: the guard kills at `L - mem_reserve(L)`.
 pub const MEM_RESERVE: u64 = 128 * MIB;
+/// Percentage of `L` reserved above the kill watermark so host-side container/sentry overhead and allocation
+/// bursts do not trigger a host memcg OOM kill of the whole sandbox before the user-space guard acts.
+pub const MEM_RESERVE_PERCENT: u64 = 12;
+
+/// The reserve kept below `limit` for the memory guard and the agent cgroup: at least [`MEM_RESERVE`] and at
+/// least [`MEM_RESERVE_PERCENT`] % of `limit`.
+#[must_use]
+pub const fn mem_reserve(limit: u64) -> u64 {
+    let pct = limit.saturating_mul(MEM_RESERVE_PERCENT) / 100;
+    if pct > MEM_RESERVE { pct } else { MEM_RESERVE }
+}
 /// The guard's sampling interval.
 pub const MEM_SAMPLE: Duration = Duration::from_millis(500);
 /// The sampling interval above [`MEM_FAST_FRACTION`] of the limit.

@@ -71,6 +71,9 @@ pub struct InfoSandbox {
     pub alive: Option<bool>,
     /// Bytes in use on its scratch filesystem; `None`: not reported (a receive, an older sandboxd).
     pub scratch_used: Option<u64>,
+    /// Cumulative host cgroup `oom_kill` count when non-zero; `None` when zero or unreported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u64>,
     pub created_at: String,
 }
 
@@ -131,6 +134,7 @@ impl HostInfo {
                     cpu_usage: s.cpu_usage,
                     alive: s.alive,
                     scratch_used: s.scratch_used,
+                    oom_kills: s.oom_kills,
                     created_at: s.created_at.clone(),
                 })
                 .collect(),

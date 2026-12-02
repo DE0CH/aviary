@@ -257,6 +257,12 @@ pub struct Sandbox {
     /// While `frozen` with an `until`: when it thaws by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_until: Option<Timestamp>,
+    /// While `frozen`: when the freeze started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_since: Option<Timestamp>,
+    /// While `frozen`: short human-readable description of what it waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_detail: Option<String>,
 }
 
 /// `POST /v1/conversations/{cid}/sandbox/freeze` body: freeze it, until `until` when given (it thaws then by itself;
@@ -452,6 +458,15 @@ pub struct SandboxEvent {
     pub version: u64,
     pub busy: bool,
     pub release: Option<Release>,
+    /// While `frozen` with an `until`: when it thaws by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_until: Option<Timestamp>,
+    /// While `frozen`: when the freeze started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_since: Option<Timestamp>,
+    /// While `frozen`: short human-readable description of what it waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_detail: Option<String>,
 }
 
 #[cfg(test)]

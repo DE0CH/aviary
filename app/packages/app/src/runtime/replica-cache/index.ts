@@ -221,6 +221,12 @@ const StoredProjectPlacementSchema = z.strictObject({
   checkout: StoredProjectCheckoutSchema,
 });
 
+const StoredFrozenStateSchema = z.strictObject({
+  since: IsoDateSchema.nullable().optional(),
+  until: IsoDateSchema.nullable().optional(),
+  detail: z.string().nullable().optional(),
+});
+
 const StoredAgentSnapshotSchema = z.strictObject({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -251,6 +257,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  frozen: StoredFrozenStateSchema.nullable().optional(),
 });
 
 const StoredAgentSchema = z.strictObject({
@@ -324,6 +331,7 @@ const StoredWorkspaceSchema = z.strictObject({
   // Optional because entries written before the chat's marks existed have none (as labels above).
   backgroundTasks: z.number().int().nonnegative().optional(),
   nextScheduleAt: IsoDateSchema.nullable().optional(),
+  frozen: StoredFrozenStateSchema.nullable().optional(),
   aviaryProjectId: z.string().nullable().optional(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
@@ -605,6 +613,17 @@ function deserializeBuiltinTimelineItem(
   }
 }
 
+function serializeFrozenState(
+  frozen: Agent["frozen"],
+): z.infer<typeof StoredFrozenStateSchema> | null {
+  if (!frozen) return null;
+  return {
+    since: frozen.since?.toISOString() ?? null,
+    until: frozen.until?.toISOString() ?? null,
+    detail: frozen.detail ?? null,
+  };
+}
+
 function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {
   return agent.projectPlacement ?? null;
 }
@@ -669,6 +688,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    frozen: serializeFrozenState(agent.frozen),
   };
   return {
     snapshot,
@@ -725,6 +745,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     backgroundTasks: workspace.backgroundTasks,
     nextScheduleAt: workspace.nextScheduleAt?.toISOString() ?? null,
+    frozen: serializeFrozenState(workspace.frozen),
     aviaryProjectId: workspace.aviaryProjectId ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,

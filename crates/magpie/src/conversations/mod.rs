@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use aviary_pg::Row;
 use magpie_api::Timestamp;
 use magpie_api::conversations::{
-    Ask, BackgroundTask, Conversation, LastTurn, Origin, OriginKind, RunInfo, RunState, SandboxPhase, TitleSource,
-    TurnRef,
+    Ask, BackgroundTask, Conversation, FrozenInfo, LastTurn, Origin, OriginKind, RunInfo, RunState, SandboxPhase,
+    TitleSource, TurnRef,
 };
 use magpie_api::errors::{DataCode, ErrorCode, ErrorInfo};
 use magpie_api::events::AskPending;
@@ -119,7 +119,7 @@ pub async fn person_row(db: &impl Db, person: &str) -> Result<PersonRow> {
 
 /// The columns of [`conversation_from_row`], over `conversations c` with its active and last turn.
 pub const SELECT: &str = "select c.id, c.title, c.name_source, c.created_at, c.activity_at, c.last_user_message_at,
-    c.deleted_at, c.provider_session_id, c.run_state, c.background, c.sandbox_phase, c.hermit_state, c.hermit_phase, c.model, c.context_tokens, c.context_window,
+    c.deleted_at, c.provider_session_id, c.run_state, c.background, c.sandbox_phase, c.hermit_state, c.hermit_phase, c.frozen_info, c.model, c.context_tokens, c.context_window,
     c.origin, c.person, c.picked_model, c.picked_thinking, c.picked_harness, c.closed_reason, c.waiting_on_person, c.pinned_at, c.project_id,
     t.id as t_id, t.created_at as t_at, t.origin as t_origin, t.model as t_model,
     l.id as l_id, l.state as l_state, l.ended_at as l_ended, l.created_at as l_created, l.error_code as l_code,
@@ -152,6 +152,29 @@ fn run_state(s: &str) -> RunState {
     }
 }
 
+fn last_turn_from_row(row: &Row) -> Option<LastTurn> {
+    let id = row.get::<_, Option<Uuid>>("l_id")?;
+    let state: String = row.get("l_state");
+    let outcome = match state.as_str() {
+        "failed" => TurnOutcome::Failed,
+        "canceled" => TurnOutcome::Canceled,
+        _ => TurnOutcome::Completed,
+    };
+    let ended: Option<OffsetDateTime> = row.get("l_ended");
+    let error = row.get::<_, Option<String>>("l_code").map(|code| {
+        ErrorInfo::new(
+            DataCode::from_wire(&code),
+            row.get::<_, Option<String>>("l_detail").unwrap_or_default(),
+        )
+    });
+    Some(LastTurn {
+        id,
+        outcome,
+        ended_at: ts(ended.unwrap_or_else(|| row.get("l_created"))),
+        error,
+    })
+}
+
 /// A Conversation from a row of [`SELECT`] (asks empty: [`attach_asks`] adds them).
 ///
 /// # Errors
@@ -173,30 +196,7 @@ pub fn conversation_from_row(row: &Row) -> Result<Conversation> {
         ask_wait_ms: 0,
         model: row.get("t_model"),
     });
-    let last_turn = match row.get::<_, Option<Uuid>>("l_id") {
-        None => None,
-        Some(id) => {
-            let state: String = row.get("l_state");
-            let outcome = match state.as_str() {
-                "failed" => TurnOutcome::Failed,
-                "canceled" => TurnOutcome::Canceled,
-                _ => TurnOutcome::Completed,
-            };
-            let ended: Option<OffsetDateTime> = row.get("l_ended");
-            let error = row.get::<_, Option<String>>("l_code").map(|code| {
-                ErrorInfo::new(
-                    DataCode::from_wire(&code),
-                    row.get::<_, Option<String>>("l_detail").unwrap_or_default(),
-                )
-            });
-            Some(LastTurn {
-                id,
-                outcome,
-                ended_at: ts(ended.unwrap_or_else(|| row.get("l_created"))),
-                error,
-            })
-        }
-    };
+    let last_turn = last_turn_from_row(row);
     let background: Value = row.get("background");
     let background: Vec<BackgroundTask> = serde_json::from_value(background).unwrap_or_default();
     let origin: Value = row.get("origin");
@@ -209,8 +209,18 @@ pub fn conversation_from_row(row: &Row) -> Result<Conversation> {
         Some("ready") => Some(SandboxPhase::Ready),
         _ => None,
     };
+    let hermit_state: Option<String> = row.get("hermit_state");
     let sandbox_waiting = if sandbox == Some(SandboxPhase::Preparing) {
-        crate::turns::driver::waiting_for(row.get("hermit_state"), row.get("hermit_phase"))
+        crate::turns::driver::waiting_for(hermit_state.as_deref(), row.get("hermit_phase"))
+    } else {
+        None
+    };
+    let frozen = if hermit_state.as_deref() == Some("frozen") {
+        Some(
+            row.get::<_, Option<Value>>("frozen_info")
+                .and_then(|v| serde_json::from_value::<FrozenInfo>(v).ok())
+                .unwrap_or_default(),
+        )
     } else {
         None
     };
@@ -250,6 +260,7 @@ pub fn conversation_from_row(row: &Row) -> Result<Conversation> {
         waiting_on_person: row.get("waiting_on_person"),
         pinned_at: row.get::<_, Option<OffsetDateTime>>("pinned_at").map(ts),
         project_id: row.get("project_id"),
+        frozen,
     })
 }
 

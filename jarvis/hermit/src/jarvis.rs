@@ -50,13 +50,81 @@ pub struct Verified {
     pub state: String,
 }
 
+/// Optional GitHub CI condition on a frozen session (`GET /api/remotes?harness=aviary`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubWait {
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub run_id: Option<u64>,
+    #[serde(default)]
+    pub sha: String,
+}
+
+/// Time machine metadata reported for a frozen session (`GET /api/remotes?harness=aviary`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeMachine {
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub github: Option<GithubWait>,
+}
+
 /// One session of `GET /api/remotes?harness=aviary`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Remote {
     pub id: String,
     pub state: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub time_machine: Option<TimeMachine>,
+}
+
+impl Remote {
+    /// Parses frozen wait metadata (`since`, `until`, human-readable detail) when `state == FROZEN`.
+    #[must_use]
+    pub fn frozen_meta(
+        &self,
+    ) -> (
+        Option<hermit_api::Timestamp>,
+        Option<hermit_api::Timestamp>,
+        Option<String>,
+    ) {
+        let Some(tm) = self.time_machine.as_ref() else {
+            return (None, None, None);
+        };
+        let parse_ts = |s: &Option<String>| {
+            s.as_deref()
+                .filter(|x| !x.is_empty())
+                .and_then(|x| {
+                    time::OffsetDateTime::parse(x, &time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .map(hermit_api::Timestamp::from_datetime)
+        };
+        let since = parse_ts(&tm.since);
+        let until = parse_ts(&tm.until);
+        let detail = tm.github.as_ref().and_then(|g| {
+            if g.repo.is_empty() {
+                return None;
+            }
+            if let Some(id) = g.run_id {
+                Some(format!("{} run #{id}", g.repo))
+            } else if !g.sha.is_empty() {
+                let short = &g.sha[..g.sha.len().min(7)];
+                Some(format!("{} @{short}", g.repo))
+            } else {
+                Some(g.repo.clone())
+            }
+        });
+        (since, until, detail)
+    }
 }
 
 /// `GET /api/remotes?harness=aviary`.

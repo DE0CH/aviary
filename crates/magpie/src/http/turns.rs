@@ -32,8 +32,70 @@ pub async fn send(app: &Magpie, ctx: Ctx, id: Uuid, body: SendRequest) -> Answer
                 .inspect_err(|e| unknown_upload(app, e))?;
             if let Some(turn) = sent.new_turn() {
                 driver::spawn(Driver::of(app), turn);
+            } else {
+                // a mid-turn message into a frozen sandbox wakes it so it can take the message right away
+                spawn_wake_if_frozen(app, &person.email, id).await;
             }
             Ok(sent.answer)
+        }
+        .await,
+    )
+}
+
+async fn spawn_wake_if_frozen(app: &Magpie, person: &str, id: Uuid) {
+    let row = match app.pool.get().await {
+        Ok(c) => c
+            .query_opt(
+                "select project_id, hermit_state from conversations where id = $1",
+                &[&id],
+            )
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let Some(row) = row else {
+        return;
+    };
+    if row.get::<_, Option<String>>(1).as_deref() != Some("frozen") {
+        return;
+    }
+    spawn_put_sandbox(app, person, id, row.get::<_, Option<Uuid>>(0));
+}
+
+fn spawn_put_sandbox(app: &Magpie, person: &str, id: Uuid, project_id: Option<Uuid>) {
+    let (hermit, req) = (
+        app.hermit.clone(),
+        PutSandboxRequest {
+            person: person.to_owned(),
+            project_id,
+        },
+    );
+    tokio::spawn(async move {
+        if let Err(e) = hermit.put_sandbox(id, &req).await {
+            tracing::info!(conversation = %id, error = %e, "the sandbox wake request failed");
+        }
+    });
+}
+
+/// Asks hermit to thaw a frozen sandbox for this conversation.
+pub async fn wake(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<()> {
+    answer(
+        async {
+            let person = Person::from_ctx(&ctx)?;
+            person.refuse_view_as()?;
+            let row = app
+                .pool
+                .get()
+                .await?
+                .query_opt(
+                    "select project_id from conversations where id = $1 and person = $2 and deleted_at is null",
+                    &[&id, &person.email],
+                )
+                .await?
+                .ok_or_else(crate::error::Error::not_found)?;
+            spawn_put_sandbox(app, &person.email, id, row.get::<_, Option<Uuid>>(0));
+            Ok(())
         }
         .await,
     )
@@ -51,7 +113,11 @@ pub async fn cancel(app: &Magpie, ctx: Ctx, id: Uuid) -> Answer<CancelResponse> 
     answer(
         async {
             let person = Person::from_ctx(&ctx)?;
-            cancel::cancel(&app.pool, &person, id).await
+            let res = cancel::cancel(&app.pool, &person, id).await?;
+            if res.turn_id.is_some() {
+                spawn_wake_if_frozen(app, &person.email, id).await;
+            }
+            Ok(res)
         }
         .await,
     )

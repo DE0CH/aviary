@@ -50,6 +50,8 @@ pub struct Entry {
     /// its cgroup holds a process (`populated 1` in `cgroup.events`, read by the 10 s sampler; hermit spec 13.2
     /// item 6); true until the first sample
     alive: bool,
+    /// cumulative `oom_kill` count from the sandbox's cgroup `memory.events` (preserved if the cgroup goes away)
+    oom_kills: u64,
     /// a send's checkpoint stopped it here (the final scratch delta and the hand-over follow): listed `alive:false`
     /// from that moment, not after the next sample, so hermit never reads a stopped source as still running it
     stopped: bool,
@@ -247,12 +249,26 @@ impl Sandboxes {
             let mut t = self.table();
             let sl = &mut t[lk.idx];
             let keep = if sl.used {
-                (sl.entry.cpu_at, sl.entry.cpu_usec, sl.entry.cpu_rate, sl.entry.cpu_have, sl.entry.alive)
+                (
+                    sl.entry.cpu_at,
+                    sl.entry.cpu_usec,
+                    sl.entry.cpu_rate,
+                    sl.entry.cpu_have,
+                    sl.entry.alive,
+                    sl.entry.oom_kills,
+                )
             } else {
-                (0, 0, 0.0, false, true)
+                (0, 0, 0.0, false, true, 0)
             };
             sl.entry = *e;
-            (sl.entry.cpu_at, sl.entry.cpu_usec, sl.entry.cpu_rate, sl.entry.cpu_have, sl.entry.alive) = keep;
+            (
+                sl.entry.cpu_at,
+                sl.entry.cpu_usec,
+                sl.entry.cpu_rate,
+                sl.entry.cpu_have,
+                sl.entry.alive,
+                sl.entry.oom_kills,
+            ) = keep;
             sl.used = true;
         }
         let mut b = Buf::new(buf);
@@ -332,6 +348,7 @@ impl Sandboxes {
             cpu_rate: 0.0,
             cpu_have: false,
             alive: true,
+            oom_kills: 0,
             stopped: false,
             sending: false,
             orphan: false,
@@ -472,11 +489,28 @@ impl Sandboxes {
                     None
                 }
             };
+            let was_alive = sl.entry.alive;
+            let mev = paths::sbx_cgroup(sl.entry.spec.name.as_str(), "memory.events");
+            let mut mb = [0u8; 256];
+            if let Ok(t) = read_file(mev.as_str(), &mut mb)
+                && let Ok(text) = core::str::from_utf8(t)
+            {
+                let kills = parse_oom_kills(text);
+                if kills > sl.entry.oom_kills {
+                    sl.entry.oom_kills = kills;
+                }
+            }
             if let Some(p) = populated {
                 sl.entry.alive = p || sl.entry.state != RUNNING;
             }
             if sl.entry.stopped {
                 sl.entry.alive = false;
+            }
+            if was_alive && !sl.entry.alive && !sl.entry.stopped {
+                Log::error("sandbox cgroup no longer populated")
+                    .s("sandbox", sl.entry.spec.name.as_str())
+                    .n("oomKills", sl.entry.oom_kills)
+                    .emit();
             }
             if sl.entry.orphan && !checkpoint_running(sl.entry.spec.name.as_str()) {
                 Log::info("the cut-short send's checkpoint ended").s("sandbox", sl.entry.spec.name.as_str()).emit();
@@ -525,6 +559,9 @@ impl Sandboxes {
         }
         if let Some(u) = scratch.filter(|_| e.state == RUNNING) {
             w.ku64("scratchUsed", u);
+        }
+        if e.oom_kills > 0 {
+            w.ku64("oomKills", e.oom_kills);
         }
         w.end();
     }
@@ -698,6 +735,7 @@ impl Sandboxes {
                 cpu_rate: 0.0,
                 cpu_have: false,
                 alive: true,
+                oom_kills: 0,
                 stopped: false,
                 paused: false,
                 sending: false,
@@ -1043,6 +1081,7 @@ impl Sandboxes {
                 cpu_rate: 0.0,
                 cpu_have: false,
                 alive: true,
+                oom_kills: 0,
                 stopped: false,
                 paused: false,
                 sending: false,
@@ -1113,6 +1152,7 @@ impl Sandboxes {
                 cpu_rate: 0.0,
                 cpu_have: false,
                 alive: true,
+                oom_kills: 0,
                 stopped: false,
                 paused: false,
                 sending: false,
@@ -1808,6 +1848,11 @@ fn scratch_used(name: &str) -> Option<u64> {
     Some(st.f_blocks.saturating_sub(st.f_bfree).saturating_mul(st.f_frsize))
 }
 
+/// Parses `oom_kill <N>` from a cgroup v2 `memory.events` file.
+fn parse_oom_kills(text: &str) -> u64 {
+    text.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
 /// What a list says of `alive`: a receive is alive (hermit judges a migration from both hosts); a running sandbox
 /// while its cgroup holds a process and no send has stopped it.
 fn listed_alive(e: &Entry) -> bool {
@@ -1869,6 +1914,29 @@ mod tests {
         assert_eq!((l.sending, l.alive), (true, Some(false)), "stopped by its checkpoint, the send still runs");
         e.state = RECEIVING;
         assert_eq!(listed(&e, scratch).scratch_used, None);
+    }
+
+    #[test]
+    fn oom_kills_parsed_and_listed_only_when_nonzero() {
+        assert_eq!(parse_oom_kills("low 0\nhigh 0\nmax 1\noom 1\noom_kill 2\n"), 2);
+        assert_eq!(parse_oom_kills("low 0\noom 0\noom_kill 0\n"), 0);
+        assert_eq!(parse_oom_kills(""), 0);
+
+        let st = br#"{"spec":{"name":"sbx-oom1","ip":"10.98.250.24","image":"a18f79b442fee2d4bae0fc5da3b2d892f015af58446c3c4363863991b8d76eb5","env":{},"cpu":1,"memory":536870912},"state":"running","createdAt":"2026-11-02T02:13:58.974Z"}"#;
+        let mut e = Sandboxes::parse_state(st, "10.98.0.0/16").ok().unwrap();
+        let listed = |e: &Entry| -> sandboxd_api::Listed {
+            let mut out = [0u8; 1024];
+            let mut b = Buf::new(&mut out);
+            Sandboxes::write_listed(&mut W::new(&mut b), e, None);
+            assert!(!b.full);
+            let n = b.len;
+            serde_json::from_slice(&out[..n]).unwrap()
+        };
+        assert_eq!(listed(&e).oom_kills, None);
+        e.oom_kills = 1;
+        e.alive = false;
+        let l = listed(&e);
+        assert_eq!((l.alive, l.oom_kills), (Some(false), Some(1)));
     }
 
     /// A sandboxd restarted mid-send finds the earlier send's checkpoint by its command line.
