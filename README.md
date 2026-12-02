@@ -1,6 +1,6 @@
 # aviary
 
-pigeon, magpie, hermit and the sandbox supervisor: an AI chat runtime with Claude Code in per-conversation sandboxes.
+pigeon, magpie, hermit and the sandbox supervisor: an AI chat runtime with agent harnesses (Antigravity, Qwen Code, Claude Code) in per-conversation sandboxes.
 
 This repository holds everything YYC AI and Jarvis chat run, and each deployment's own configuration, so a push to
 main is the deploy ([docs/DEPLOY.md](docs/DEPLOY.md)): `crates/`, `images/`, `fabric/` (aviary), `app/` (the Paseo
@@ -13,7 +13,7 @@ part's checks on it are green; main deploys Jarvis chat, then YYC AI.
 | pigeon | `crates/pigeon` | the app-facing front end: speaks the Paseo app protocol, signs people in, streams conversations |
 | magpie | `crates/magpie` | the store of record: conversations, events, turns, files and uploads (Postgres + a bucket) |
 | hermit | `crates/hermit` | sandbox lifecycle behind the hermit contract; this crate is one deployment's implementation |
-| supervisor | `crates/supervisor` | runs inside each sandbox: drives Claude Code, carries its transcript to magpie |
+| supervisor | `crates/supervisor` | runs inside each sandbox: drives the conversation's agent harness, carries its transcript to magpie |
 | herald | `crates/herald` | Telegram notification channels a conversation creates and posts to ([its README](crates/herald/README.md)) |
 
 Shared crates: `aviary-core` (the service runtime), `aviary-pg` (Postgres), and the contract crates `magpie-api`,

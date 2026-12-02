@@ -8,7 +8,10 @@ import type {
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
+import {
+  extractTaskEntriesFromToolCall,
+  isAntigravityStepsTool,
+} from "../utils/tool-call-parsers";
 
 /**
  * Simple hash function for deterministic ID generation
@@ -827,7 +830,7 @@ export interface TodoEntry {
   text: string;
   completed: boolean;
   id?: string;
-  status?: "pending" | "in_progress" | "completed";
+  status?: "pending" | "in_progress" | "completed" | "skipped" | "failed";
   activeForm?: string;
 }
 
@@ -844,6 +847,8 @@ export interface TodoListItem {
   provider: AgentProvider;
   items: TodoEntry[];
   activity: TaskActivity;
+  /** When true (e.g. Antigravity `update_steps`), shown in the docked composer strip without repeating inline badges. */
+  hideInline?: boolean;
 }
 
 export type StreamUpdateSource = "live" | "canonical";
@@ -1315,7 +1320,9 @@ function appendTodoList(
   items: TodoEntry[],
   timestamp: Date,
   timelineCursor?: TimelinePosition,
+  options?: { hideInline?: boolean },
 ): StreamItem[] {
+  const hideInline = options?.hideInline === true;
   const normalizedItems = items.map((item) => ({
     text: item.text,
     completed: item.completed,
@@ -1330,6 +1337,37 @@ function appendTodoList(
   const previous = state[previousIndex];
   const previousItems = previous?.kind === "todo_list" ? previous.items : [];
   const activities = deriveTaskActivities(previousItems, normalizedItems);
+
+  if (hideInline) {
+    const activity = activities[activities.length - 1] ?? {
+      type: "created" as const,
+      count: normalizedItems.length,
+    };
+    if (previous?.kind === "todo_list" && previous.hideInline) {
+      const next = [...state];
+      next[previousIndex] = {
+        ...previous,
+        ...(timelineCursor ? { timelineCursor } : {}),
+        items: normalizedItems,
+        activity,
+        timestamp,
+      };
+      return next;
+    }
+    const next = [...state];
+    const idSeed = `${provider}:steps:${JSON.stringify(normalizedItems)}`;
+    next.push({
+      kind: "todo_list",
+      id: createUniqueTimelineId(next, "todo", idSeed, timestamp),
+      ...(timelineCursor ? { timelineCursor } : {}),
+      timestamp,
+      provider,
+      items: normalizedItems,
+      activity,
+      hideInline: true,
+    });
+    return next;
+  }
 
   if (activities.length === 0) {
     if (!previous || previous.kind !== "todo_list") return state;
@@ -1381,7 +1419,10 @@ function appendTodoList(
 
 function taskStatus(task: TodoEntry): NonNullable<TodoEntry["status"]> {
   if (task.completed || task.status === "completed") return "completed";
-  return task.status === "in_progress" ? "in_progress" : "pending";
+  if (task.status === "in_progress" || task.status === "skipped" || task.status === "failed") {
+    return task.status;
+  }
+  return "pending";
 }
 
 function taskKey(task: TodoEntry, index: number): string {
@@ -1441,7 +1482,7 @@ function reduceTimelineToolCall(
     return appendTodoList(
       state,
       event.provider,
-      tasks.map((entry) => ({ text: entry.text, completed: entry.completed })),
+      tasks.map((entry) => ({ text: entry.text, status: entry.status, completed: entry.completed })),
       timestamp,
       timelineCursor,
     );
@@ -1461,9 +1502,10 @@ function reduceTimelineToolCall(
     return appendTodoList(
       state,
       event.provider,
-      tasks.map((entry) => ({ text: entry.text, completed: entry.completed })),
+      tasks.map((entry) => ({ text: entry.text, status: entry.status, completed: entry.completed })),
       timestamp,
       timelineCursor,
+      { hideInline: isAntigravityStepsTool(item.name) },
     );
   }
 

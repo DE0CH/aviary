@@ -259,7 +259,7 @@ export function parseUnifiedDiff(diffText?: string): DiffLine[] {
 
 // ---- Task Extraction (cross-provider) ----
 
-export type TaskStatus = "pending" | "in_progress" | "completed";
+export type TaskStatus = "pending" | "in_progress" | "completed" | "skipped" | "failed";
 
 export interface TaskEntry {
   text: string;
@@ -267,7 +267,33 @@ export interface TaskEntry {
   completed: boolean;
 }
 
-const TaskStatusSchema = z.enum(["pending", "in_progress", "completed"]);
+const TaskStatusSchema = z.enum(["pending", "in_progress", "completed", "skipped", "failed"]);
+
+const AntigravityStepStatusSchema = z
+  .enum(["pending", "in_progress", "done", "completed", "skipped", "failed"])
+  .transform((status): TaskStatus => (status === "done" ? "completed" : status));
+
+const AntigravityStepItemSchema = z.object({
+  title: z.string(),
+  status: AntigravityStepStatusSchema.catch("pending"),
+});
+
+const AntigravityUpdateStepsSchema = z.object({
+  steps: z.union([
+    z.array(AntigravityStepItemSchema),
+    z.string().transform((raw, ctx) => {
+      try {
+        const parsed = JSON.parse(raw);
+        const result = z.array(AntigravityStepItemSchema).safeParse(parsed);
+        if (result.success) return result.data;
+      } catch {
+        // handled below
+      }
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid JSON steps array" });
+      return z.NEVER;
+    }),
+  ]),
+});
 
 const ClaudeTodoWriteSchema = z.object({
   todos: z.array(
@@ -295,6 +321,10 @@ function normalizeToolName(toolName: string): string {
     .toLowerCase();
 }
 
+export function isAntigravityStepsTool(toolName: string): boolean {
+  return normalizeToolName(toolName) === "update_steps";
+}
+
 export function extractTaskEntriesFromToolCall(
   toolName: string,
   input: unknown,
@@ -304,6 +334,20 @@ export function extractTaskEntriesFromToolCall(
   // Claude's plan mode uses ExitPlanMode for the approval prompt; it is not a task list.
   if (normalized === "exitplanmode") {
     return null;
+  }
+
+  if (normalized === "update_steps") {
+    const parsed = AntigravityUpdateStepsSchema.safeParse(input);
+    if (!parsed.success) {
+      return null;
+    }
+    return parsed.data.steps
+      .map((step) => ({
+        text: step.title.trim(),
+        status: step.status,
+        completed: step.status === "completed",
+      }))
+      .filter((entry) => entry.text.length > 0);
   }
 
   if (normalized === "todowrite" || normalized === "todo_write") {

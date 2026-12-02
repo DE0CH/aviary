@@ -82,7 +82,6 @@ async fn main() -> anyhow::Result<()> {
         settings: jarvis_aviary::settings::Settings::load(&env.settings)?,
         fabric: jarvis_aviary::fabric::FabricHermit::from_env(),
         chat_schedules: std::sync::Mutex::default(),
-        listing: tokio::sync::Mutex::default(),
     }));
     let menu_app = app.clone();
     let openrouter_key = env.openrouter_key.clone();
@@ -123,8 +122,7 @@ async fn main() -> anyhow::Result<()> {
             let app = menu_app.clone();
             async move {
                 if ok {
-                    // each Claude model once per Claude account ("Opus 5.5 · chendeyao-uk"; settings.rs for_accounts)
-                    let menu = app.settings.for_accounts(&app.menu_accounts().await).models_route();
+                    let menu = app.settings.models_route();
                     axum::response::IntoResponse::into_response(axum::Json(menu))
                 } else {
                     axum::response::IntoResponse::into_response((

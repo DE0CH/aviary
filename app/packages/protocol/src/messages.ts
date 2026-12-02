@@ -746,7 +746,9 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
         text: z.string(),
         completed: z.boolean(),
         id: z.string().optional(),
-        status: z.enum(["pending", "in_progress", "completed"]).optional(),
+        status: z
+          .enum(["pending", "in_progress", "completed", "skipped", "failed"])
+          .optional(),
         activeForm: z.string().optional(),
       }),
     ),

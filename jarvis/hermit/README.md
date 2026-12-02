@@ -15,10 +15,9 @@ chat.deyaochen.com (Access "Jarvis 4 chat", Deyao)                     jarvis/de
                  │   └── chat-gw.deyaochen.com (Access "Jarvis 4 chat gateway", token aviary-gateway)
 Jarvis 4 session machine (harness aviary)                                     │
   aviary-gateway 127.0.0.1:3128 ──── magpie/hermit, boot, health, deliveries ─┘
-      ├─ model ─▶ api.anthropic.com with the session's current Claude login (a Claude model)
-      │          openrouter.ai with OPENROUTER_API (an OpenRouter model: GLM 5.3)
-      └─ internet (CONNECT, absolute-form HTTP)
-  aviary's sandbox image (aviary-sandbox): supervisor-keeper (PID 1) ─▶ supervisor ─▶ Claude Code in /workspace
+      ├─ model ─▶ openrouter.ai with OPENROUTER_API (OpenRouter models: DeepSeek V4.1 Flash, GLM 5.3, titles, embeddings)
+      └─ internet (CONNECT, absolute-form HTTP; Antigravity calls Google directly)
+  aviary's sandbox image (aviary-sandbox): supervisor-keeper (PID 1) ─▶ supervisor ─▶ Antigravity / Claude Code (OpenRouter) in /workspace
 ```
 
 ## Decisions (Deyao, 2026-11-11)
@@ -46,37 +45,15 @@ Jarvis 4 session machine (harness aviary)                                     �
   (`SESSION_MODEL`) is only where its conversation starts: hermit-jarvis creates the conversation with it
   (`central.rs` `session_model`), every `start_turn` carries the conversation's model, and the supervisor switches
   the running Claude Code to it in place (`set_model`). The machine's models route is the menu as it is, default
-  included. Today: the Claude models on the
-  session's Claude subscription account, and GLM 5.3 on OpenRouter (Deyao, 2026-11-12). aviary-gateway routes each
-  Messages call by its `model`: an id with a `/` (`z-ai/glm-5.3`) goes to OpenRouter's Messages API
-  (`https://openrouter.ai/api/v1/messages`) with `OPENROUTER_API` (store `openrouter`, which the harness's policy
-  brings; the key stays with the gateway), everything else (Claude Code's small model and the title call included) to
-  Anthropic. For OpenRouter the gateway rewrites the body (`machine.rs` `for_openrouter`): `provider.order` = the
-  model's hosts (its `openrouter.providers` in the settings: z.ai's own fp8 host first, OpenRouter's others as the
-  fallback),
-  `output_config.effort` → `reasoning.effort`, and a `thinking: {type: "disabled"}` is dropped (GLM 5.3's hosts answer
-  it 400 "Reasoning is mandatory for this endpoint", so its `thinking` in the settings has no "none"). OpenRouter has no `count_tokens`
-  (404; Claude Code estimates). Every model runs at a 1M context window (the models route's `contextTokens`,
-  `src/settings.rs` `DEFAULT_CONTEXT_TOKENS`; Deyao, 2026-11-16: most models have it now); a model whose window
-  is smaller names its own (`contextTokens` in the settings). The supervisor sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
-  to it, which Claude Code takes only for a model id it does not recognise (a `claude-` one from 2.1.324 on; a
-  model it recognises runs at Claude Code's own window for it). The window a conversation really has is the one
-  Claude Code states (a `result`'s `modelUsage[<id>].contextWindow`, kept by magpie as the conversation's
-  `contextWindow`): it compacts there.
-  Anthropic takes a subscription login's call only when its system prompt begins with Claude Code's identity line,
-  so aviary-gateway puts that line first on a call that is not Claude Code's own (the supervisor's title call:
-  `machine.rs` `with_identity`).
-- The Claude account is picked in the same menu (Deyao, 2026-11-18; docs/DECISIONS.md 274): each Claude model once per
-  Claude account the router has signed in (`GET /api/remotes` `accounts`, the default first), id
-  `claude-opus-5-5+chendeyao-uk`, label "Opus 5.5 · chendeyao-uk" (`src/settings.rs` `for_accounts`, `split_account`).
-  pigeon's menu (:8082) re-reads the accounts every minute; a machine's boot gets them with its session's account
-  first (its default) and that account's name (`BootReply.account`), but only when its gateway says it switches
-  accounts (`BootRequest.accounts`; an older one gets the file's menu). A new conversation starts on the session's
-  model on the session's account. The gateway (`src/machine.rs` `take_account`, `settle_account`) sends Anthropic the
-  model alone; an account the session isn't known to be on (60 s) it asks of hermit (`POST /jarvis/account`), which
-  switches the session through the router (`POST /api/remotes/{id}/account`) only when the conversation's pick in
-  magpie names that account, and the call waits until the machine has the account's login. A plain id (the small
-  model, the title, a conversation's pick from before) runs on whatever account the session has.
+  included. Today: Gemini 4 Neon on Antigravity (default), plus DeepSeek V4.1 Flash and GLM 5.3 on OpenRouter.
+  `aviary-gateway` routes OpenRouter Messages calls (`maker/model`) and embeddings (`POST /v1/embeddings`) to
+  OpenRouter's API (`https://openrouter.ai/api`) with `OPENROUTER_API` (store `openrouter`, which the harness's policy
+  brings; the key stays with the gateway); Antigravity models call Google directly. For OpenRouter the gateway rewrites
+  the body (`machine.rs` `for_openrouter`): `provider.order` = the model's hosts (its `openrouter.providers` in the
+  settings), `output_config.effort` → `reasoning.effort`, small-model side calls disable thinking, and a
+  `thinking: {type: "disabled"}` is dropped for models without `none`. Every model runs at a 1M context window (the
+  models route's `contextTokens`, `src/settings.rs` `DEFAULT_CONTEXT_TOKENS`); a model whose window is smaller names its
+  own (`contextTokens` in the settings).
 - The conversation search (Deyao, 2026-11-17): the settings' `embedding` (`{"id", "queryInstruction"}`; OpenRouter's
   `qwen/qwen3-embedding-8b`) is the models route's embedding model. Each session's supervisor embeds its own
   conversation's messages through the machine's gateway, which sends `POST /v1/embeddings` to OpenRouter's embeddings

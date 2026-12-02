@@ -394,6 +394,11 @@ export const en = {
       title: "Tasks",
       empty: "No tasks yet.",
       tasksProgress: "{{completed}}/{{total}} tasks",
+      allCompleted: "All steps completed",
+      status: {
+        skipped: "Skipped",
+        failed: "Failed",
+      },
       activity: {
         created: "Created {{count}} tasks",
         added: "Added",

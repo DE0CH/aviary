@@ -32,4 +32,28 @@ describe("tool-call-parsers", () => {
     expect(tasks?.map((task) => task.text)).toEqual(["Task 1", "Task 2"]);
     expect(tasks?.map((task) => task.completed)).toEqual([false, true]);
   });
+
+  it("extracts Antigravity update_steps entries from arrays and JSON-encoded strings", () => {
+    const fromArray = extractTaskEntriesFromToolCall("update_steps", {
+      steps: [
+        { title: "Step 1", status: "done" },
+        { title: "Step 2", status: "in_progress" },
+        { title: "Step 3", status: "skipped" },
+        { title: "Step 4", status: "failed" },
+        { title: "Step 5", status: "pending" },
+      ],
+    });
+    expect(fromArray).toEqual([
+      { text: "Step 1", status: "completed", completed: true },
+      { text: "Step 2", status: "in_progress", completed: false },
+      { text: "Step 3", status: "skipped", completed: false },
+      { text: "Step 4", status: "failed", completed: false },
+      { text: "Step 5", status: "pending", completed: false },
+    ]);
+
+    const fromJson = extractTaskEntriesFromToolCall("update_steps", {
+      steps: JSON.stringify([{ title: "Encoded step", status: "done" }]),
+    });
+    expect(fromJson).toEqual([{ text: "Encoded step", status: "completed", completed: true }]);
+  });
 });

@@ -99,7 +99,7 @@ const TodoEntrySchema = z.strictObject({
   text: z.string(),
   completed: z.boolean(),
   id: z.string().optional(),
-  status: z.enum(["pending", "in_progress", "completed"]).optional(),
+  status: z.enum(["pending", "in_progress", "completed", "skipped", "failed"]).optional(),
   activeForm: z.string().optional(),
 });
 
@@ -138,6 +138,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     provider: AgentProviderSchema,
     items: z.array(TodoEntrySchema),
     activity: TaskActivitySchema,
+    hideInline: z.boolean().optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -469,6 +470,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         provider: item.provider,
         items: item.items,
         activity: item.activity,
+        ...(item.hideInline ? { hideInline: true } : {}),
       };
     case "notification":
       return {
@@ -559,6 +561,7 @@ function deserializeBuiltinTimelineItem(
         provider: item.provider,
         items: item.items,
         activity: item.activity,
+        ...(item.hideInline ? { hideInline: true } : {}),
       };
     case "notification":
       return {

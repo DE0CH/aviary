@@ -33,7 +33,7 @@ fn check_settings_passes_a_file_hermit_starts_on_and_fails_one_it_refuses() {
     let (ok, said) = check(&v.to_string());
     assert!(!ok, "a model with no level of its own passed: {said}");
     assert!(
-        said.contains("claude-opus-5-5") && said.contains("reasoning"),
+        said.contains("gemini-4-neon") && said.contains("reasoning"),
         "{said}"
     );
 }

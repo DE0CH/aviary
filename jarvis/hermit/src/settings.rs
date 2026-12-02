@@ -19,7 +19,7 @@ pub const DEFAULT_CONTEXT_TOKENS: u64 = 1_000_000;
 pub struct Settings {
     /// What the chat calls itself, and its language.
     pub product: Product,
-    /// Claude Code's small model and the title model (a Claude model: it runs on the session's Claude login).
+    /// Small model and title model (on OpenRouter, routed through `aviary-gateway`).
     pub small_model: String,
     /// The models a conversation's menu offers, the default first. A session starts on the model picked in the
     /// Jarvis 4 app.
@@ -75,8 +75,8 @@ pub struct Product {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Model {
-    /// The id Claude Code sends. One with a `/` (`maker/model`) is OpenRouter's; any other runs on the session's
-    /// Claude login.
+    /// The model id. One with a `/` (`maker/model`) runs on OpenRouter through `aviary-gateway`; a model with
+    /// `harness: "antigravity"` runs on Antigravity directly.
     pub id: String,
     pub label: String,
     /// The thinking levels a person may choose, lowest first (`none` = thinking off, then Claude Code's effort
@@ -257,73 +257,6 @@ impl Settings {
     }
 }
 
-/// Between a Claude model's id and the Claude account it runs on, in the chat's menu (`claude-opus-5-5+chendeyao-uk`):
-/// one entry per model and account (Deyao, 2026-11-18: "Opus 5.5 · chendeyao000 or Opus 5.5 · chendeyao-uk" in the
-/// model menu). Claude Code takes such an id as the model it starts with (2.1.325 sends the same body for it as for
-/// `claude-opus-5-5`, but for the id), and the machine's gateway takes the account off before Anthropic sees it
-/// (machine.rs). Not `@`: that is a version in Vertex's model ids. An account's name never has a `+`
-/// (the router's `claude-[a-z0-9]+(-[a-z0-9]+)*` stores).
-pub const ACCOUNT_SEP: char = '+';
-
-/// A menu id's model and the Claude account it names (`None`: a plain id, which runs on whatever account the session
-/// is on). OpenRouter's ids never name one.
-#[must_use]
-pub fn split_account(id: &str) -> (&str, Option<&str>) {
-    if openrouter(id) {
-        return (id, None);
-    }
-    match id.rsplit_once(ACCOUNT_SEP) {
-        Some((model, account)) if !model.is_empty() && account_name(account) => {
-            (model, Some(account))
-        }
-        _ => (id, None),
-    }
-}
-
-/// Whether `s` can be an account's name: the router's store name without `claude-`.
-#[must_use]
-pub fn account_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 41
-        && s.split('-').all(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-}
-
-impl Settings {
-    /// The menu with each Claude model once per account, in the order given (the first account's entries come first
-    /// of each model's, so the first model on the first account is the default): `claude-opus-5-5+chendeyao000`,
-    /// labelled "Opus 5.5 · chendeyao000". OpenRouter's models are as they were. No accounts: the menu as the file has
-    /// it (the router not read yet), whose plain ids run on the session's own account.
-    #[must_use]
-    pub fn for_accounts(&self, accounts: &[String]) -> Self {
-        if accounts.is_empty() {
-            return self.clone();
-        }
-        let mut out = self.clone();
-        out.models = self
-            .models
-            .iter()
-            .flat_map(|m| {
-                if openrouter(&m.id) || m.harness.as_deref().is_some_and(|h| h != "claude") {
-                    return vec![m.clone()];
-                }
-                accounts
-                    .iter()
-                    .map(|a| Model {
-                        id: format!("{}{ACCOUNT_SEP}{a}", m.id),
-                        label: format!("{} · {a}", m.label),
-                        ..m.clone()
-                    })
-                    .collect()
-            })
-            .collect();
-        out
-    }
-}
-
 /// Whether `s` can be a URL's scheme (RFC 3986).
 fn url_scheme(s: &str) -> bool {
     let mut chars = s.chars();
@@ -331,7 +264,7 @@ fn url_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// Whether a model id is OpenRouter's (`maker/model`); a Claude id has no `/`.
+/// Whether a model id is OpenRouter's (`maker/model`).
 #[must_use]
 pub fn openrouter(model: &str) -> bool {
     model.contains('/')
@@ -353,10 +286,10 @@ mod tests {
         );
         let route = s.models_route();
         assert_eq!(
-            route.default, "claude-opus-5-5",
+            route.default, "gemini-4-neon",
             "the first model is the default"
         );
-        assert_eq!(route.small, "claude-haiku-5-5");
+        assert_eq!(route.small, "deepseek/deepseek-v4.1-flash-1017");
         assert_eq!(route.models.len(), 3);
         let glm = route
             .models
@@ -390,19 +323,22 @@ mod tests {
         assert_eq!(
             levels,
             [
-                ("claude-opus-5-5", Some("high")),
-                ("claude-fable-5-2", Some("medium")),
+                ("gemini-4-neon", Some("high")),
+                ("deepseek/deepseek-v4.1-flash-1017", Some("medium")),
                 ("z-ai/glm-5.3", Some("low"))
             ]
         );
         assert_eq!(route.context_of("z-ai/glm-5.3"), 1_000_000);
         // the default is 1M (Deyao, 2026-11-16): a model with a smaller window names it
-        assert_eq!(route.context_of("claude-fable-5-2"), 1_000_000);
+        assert_eq!(
+            route.context_of("deepseek/deepseek-v4.1-flash-1017"),
+            1_000_000
+        );
         let mut small = s.clone();
         small.models[0].context_tokens = Some(200_000);
-        assert_eq!(small.models_route().context_of("claude-opus-5-5"), 200_000);
+        assert_eq!(small.models_route().context_of("gemini-4-neon"), 200_000);
         // what a machine's gateway gets in the boot reply is the same settings, less the sign-in (pigeon's), with
-        // the levels beside them (a session on an older image refuses a model member it does not know)
+        // the levels and harnesses beside them (a session on an older image refuses a model member it does not know)
         let sent = serde_json::to_value(&s).unwrap();
         assert!(
             sent["models"]
@@ -420,7 +356,9 @@ mod tests {
         assert!(sent.get("embedding").is_none(), "{sent}");
         let again: Settings = serde_json::from_value(sent).unwrap();
         assert_eq!(
-            again.with_reasoning(&s.reasoning()),
+            again
+                .with_reasoning(&s.reasoning())
+                .with_harnesses(&s.harnesses()),
             Settings {
                 sign_in: SignIn::default(),
                 embedding: None,
@@ -440,7 +378,7 @@ mod tests {
         assert!(bad(&|v| v["models"] = serde_json::json!([])).contains("models is empty"));
         assert!(bad(&|v| v["product"]["name"] = serde_json::json!(" ")).contains("product.name"));
         assert!(
-            bad(&|v| v["models"][1]["id"] = serde_json::json!("claude-opus-5-5"))
+            bad(&|v| v["models"][1]["id"] = serde_json::json!("gemini-4-neon"))
                 .contains("listed twice")
         );
         assert!(
@@ -452,7 +390,8 @@ mod tests {
             v["models"][1].as_object_mut().unwrap().remove("reasoning");
         });
         assert!(
-            missing.contains("claude-fable-5-2") && missing.contains("no `reasoning`"),
+            missing.contains("deepseek/deepseek-v4.1-flash-1017")
+                && missing.contains("no `reasoning`"),
             "{missing}"
         );
         assert!(
@@ -490,74 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn each_claude_model_is_offered_once_per_account() {
-        let s = Settings::parse(FILE).unwrap();
-        let accounts = vec!["chendeyao000".to_owned(), "chendeyao-uk".to_owned()];
-        let menu = s.for_accounts(&accounts).models_route();
-        let ids: Vec<(&str, &str)> = menu
-            .models
-            .iter()
-            .map(|m| (m.id.as_str(), m.label.as_str()))
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                ("claude-opus-5-5+chendeyao000", "Opus 5.5 · chendeyao000"),
-                ("claude-opus-5-5+chendeyao-uk", "Opus 5.5 · chendeyao-uk"),
-                ("claude-fable-5-2+chendeyao000", "Fable 5.2 · chendeyao000"),
-                ("claude-fable-5-2+chendeyao-uk", "Fable 5.2 · chendeyao-uk"),
-                ("z-ai/glm-5.3", "GLM 5.3"),
-            ]
-        );
-        assert_eq!(
-            menu.default, "claude-opus-5-5+chendeyao000",
-            "the first model on the first account"
-        );
-        assert_eq!(
-            menu.small, "claude-haiku-5-5",
-            "the small model runs on the account the session is on"
-        );
-        // each entry keeps its model's own level and thinking row
-        let expanded = s.for_accounts(&accounts);
-        assert_eq!(
-            expanded
-                .reasoning()
-                .get("claude-fable-5-2+chendeyao-uk")
-                .map(String::as_str),
-            Some("medium")
-        );
-        assert_eq!(menu.models[1].thinking, menu.models[0].thinking);
-        // the router not read yet: the file's menu, whose plain ids run on the session's own account
-        assert_eq!(s.for_accounts(&[]), s);
-        // and what a machine's gateway gets back from the boot reply parses as settings
-        let sent = serde_json::to_string(&expanded).unwrap();
-        let back: Settings = serde_json::from_str(&sent).unwrap();
-        assert_eq!(back.models.len(), 5);
-    }
-
-    #[test]
-    fn a_menu_id_names_its_model_and_account() {
-        assert_eq!(
-            split_account("claude-opus-5-5+chendeyao-uk"),
-            ("claude-opus-5-5", Some("chendeyao-uk"))
-        );
-        assert_eq!(split_account("claude-opus-5-5"), ("claude-opus-5-5", None));
-        // OpenRouter's ids never name an account, whatever they hold
-        assert_eq!(split_account("z-ai/glm-5.3+x"), ("z-ai/glm-5.3+x", None));
-        // nothing that cannot be an account's name
-        for id in [
-            "claude-opus-5-5+",
-            "+uk",
-            "claude-opus-5-5+UK",
-            "claude-opus-5-5+a--b",
-            "claude-opus-5-5+a b",
-        ] {
-            assert_eq!(split_account(id), (id, None), "{id}");
-        }
-    }
-
-    #[test]
-    fn deploy_settings_uses_antigravity_and_skips_claude_account_expansion() {
+    fn deploy_settings_uses_antigravity_and_openrouter() {
         let deploy = include_str!("../../deploy/settings.json");
         let s = Settings::parse(deploy).unwrap();
         let ids: Vec<&str> = s.models.iter().map(|m| m.id.as_str()).collect();
@@ -572,9 +444,7 @@ mod tests {
         assert_eq!(s.models[0].harness.as_deref(), Some("antigravity"));
         assert_eq!(s.models[1].harness, None);
         assert_eq!(s.models[2].harness, None);
-        let expanded = s.for_accounts(&["chendeyao000".into(), "chendeyao-uk".into()]);
-        assert_eq!(expanded.models.len(), 3);
-        let route = expanded.models_route();
+        let route = s.models_route();
         assert_eq!(route.default, "gemini-4-neon");
         assert_eq!(
             route.models[0].harness,
@@ -589,12 +459,12 @@ mod tests {
             gateway_api::models::Harness::Claude
         );
         // round-trip through BootReply (harness carried out-of-band, never in settings JSON)
-        let sent = serde_json::to_string(&expanded).unwrap();
+        let sent = serde_json::to_string(&s).unwrap();
         assert!(!sent.contains("antigravity"));
         let back: Settings = serde_json::from_str(&sent).unwrap();
         let restored = back
-            .with_reasoning(&expanded.reasoning())
-            .with_harnesses(&expanded.harnesses());
+            .with_reasoning(&s.reasoning())
+            .with_harnesses(&s.harnesses());
         let restored_route = restored.models_route();
         assert_eq!(
             restored_route.models[0].harness,

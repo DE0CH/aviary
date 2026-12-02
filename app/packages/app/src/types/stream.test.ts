@@ -1477,6 +1477,54 @@ describe("stream reducer canonical tool calls", () => {
     assert.strictEqual(todos.items[0]?.text, "Task 1");
   });
 
+  it("reduces Antigravity update_steps into a single hideInline todo_list preserving all statuses", () => {
+    const state = hydrateStreamState([
+      {
+        event: canonicalToolTimeline({
+          provider: "claude",
+          callId: "agy-step-1",
+          name: "update_steps",
+          status: "completed",
+          input: {
+            steps: [
+              { title: "Step 1", status: "in_progress" },
+              { title: "Step 2", status: "pending" },
+            ],
+          },
+        }),
+        timestamp: new Date("2025-01-01T11:00:00Z"),
+      },
+      {
+        event: canonicalToolTimeline({
+          provider: "claude",
+          callId: "agy-step-2",
+          name: "update_steps",
+          status: "completed",
+          input: {
+            steps: [
+              { title: "Step 1", status: "done" },
+              { title: "Step 2", status: "skipped" },
+              { title: "Step 3", status: "failed" },
+            ],
+          },
+        }),
+        timestamp: new Date("2025-01-01T11:01:00Z"),
+      },
+    ]);
+
+    assert.strictEqual(state.filter(isAgentToolCallItem).length, 0);
+    const todoLists = state.filter(
+      (item): item is Extract<StreamItem, { kind: "todo_list" }> => item.kind === "todo_list",
+    );
+    assert.strictEqual(todoLists.length, 1);
+    assert.strictEqual(todoLists[0]?.hideInline, true);
+    assert.deepStrictEqual(todoLists[0]?.items, [
+      { text: "Step 1", completed: true, status: "completed" },
+      { text: "Step 2", completed: false, status: "skipped" },
+      { text: "Step 3", completed: false, status: "failed" },
+    ]);
+  });
+
   it.each(["TaskCreate", "TaskUpdate", "TaskList"])(
     "suppresses Claude %s bookkeeping tool calls",
     (name) => {

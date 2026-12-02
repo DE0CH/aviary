@@ -23,17 +23,8 @@ async fn main() -> anyhow::Result<()> {
         access_id: env::required("AVIARY_GW_ACCESS_ID"),
         access_secret: env::required("AVIARY_GW_ACCESS_SECRET"),
         session: env::required("SESSION_ID"),
-        credentials: PathBuf::from(env::required("HOME")).join(".claude/.credentials.json"),
         boot_file: PathBuf::from(env::required("AVIARY_BOOT_FILE")),
         image: env::required("AVIARY_IMAGE"),
-        // the e2e's stand-in model (a key of its `aviary-gw` store); Anthropic otherwise
-        model_url: std::env::var("AVIARY_MODEL_URL")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .map_or_else(
-                || machine::ANTHROPIC.to_owned(),
-                |v| v.trim_end_matches('/').to_owned(),
-            ),
         // the e2e's stand-in for OpenRouter; OpenRouter otherwise
         openrouter_url: std::env::var("AVIARY_OPENROUTER_URL")
             .ok()

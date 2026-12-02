@@ -75,6 +75,20 @@ turndown.addRule("gfmStrikethrough", {
   filter: ["del", "s"],
   replacement: (content) => `~~${content}~~`,
 });
+turndown.addRule("latexMath", {
+  filter: (node) =>
+    node.nodeType === 1 &&
+    (node as Element).getAttribute("role") === "math" &&
+    Boolean((node as Element).getAttribute("aria-label")),
+  replacement: (_content, node) => {
+    const el = node as HTMLElement;
+    const latex = (el.getAttribute("aria-label") ?? "").trim();
+    if (!latex) return "";
+    const isDisplay =
+      el.style?.display === "block" || Boolean(el.querySelector('math[display="block"]'));
+    return isDisplay ? `\n\n$$\n${latex}\n$$\n\n` : `$${latex}$`;
+  },
+});
 turndown.addRule("compactListItem", {
   filter: "li",
   replacement: (content, node, options) => {

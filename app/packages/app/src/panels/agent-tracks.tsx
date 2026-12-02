@@ -2,7 +2,6 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { memo, useCallback, type ReactElement } from "react";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
-import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
@@ -128,7 +127,6 @@ export const AgentTracks = memo(function AgentTracks({
   return (
     <ComposerTrackBar>
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
-      <AgentTaskList tasks={tasks} />
       <SubagentsTrack
         serverId={serverId}
         rows={subagentRows}
@@ -158,20 +156,18 @@ export const AgentTracks = memo(function AgentTracks({
 export function hasAgentTracks({
   parentAgentId,
   subagentRows,
-  tasks,
   archiveFinishedStatus,
   hasPluginComposerPills = false,
 }: {
   parentAgentId: string | null;
   subagentRows: readonly SubagentRow[];
-  tasks: readonly TodoEntry[] | undefined;
+  tasks?: readonly TodoEntry[] | undefined;
   archiveFinishedStatus: ArchiveFinishedStatus;
   hasPluginComposerPills?: boolean;
 }): boolean {
   return (
     parentAgentId !== null ||
     subagentRows.length > 0 ||
-    Boolean(tasks?.length) ||
     archiveFinishedStatus.kind !== "idle" ||
     hasPluginComposerPills
   );

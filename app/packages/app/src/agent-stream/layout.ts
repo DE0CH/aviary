@@ -339,19 +339,37 @@ function layoutSegmentItem(
 // kind and id don't change when only its text grows.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
 
+function isVisibleStreamItem(item: StreamItem): boolean {
+  return !(item.kind === "todo_list" && item.hideInline);
+}
+
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
-  const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
-  const hasAuxiliaryFooter = input.isTurnActive || auxiliaryTurnFooter !== null;
-  const historyBoundaryIndex = input.strategy.getHistoryLiveBoundaryIndex(input.history);
-  const liveHeadBoundaryIndex = input.strategy.getLiveHeadHistoryBoundaryIndex(input.liveHead);
+  const visibleHistory = input.history.some((item) => !isVisibleStreamItem(item))
+    ? input.history.filter(isVisibleStreamItem)
+    : input.history;
+  const visibleLiveHead = input.liveHead.some((item) => !isVisibleStreamItem(item))
+    ? input.liveHead.filter(isVisibleStreamItem)
+    : input.liveHead;
+  const normalizedInput =
+    visibleHistory === input.history && visibleLiveHead === input.liveHead
+      ? input
+      : { ...input, history: visibleHistory, liveHead: visibleLiveHead };
+  const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(normalizedInput);
+  const hasAuxiliaryFooter = normalizedInput.isTurnActive || auxiliaryTurnFooter !== null;
+  const historyBoundaryIndex = normalizedInput.strategy.getHistoryLiveBoundaryIndex(
+    normalizedInput.history,
+  );
+  const liveHeadBoundaryIndex = normalizedInput.strategy.getLiveHeadHistoryBoundaryIndex(
+    normalizedInput.liveHead,
+  );
   const historyBoundaryItem =
-    historyBoundaryIndex === null ? null : (input.history[historyBoundaryIndex] ?? null);
+    historyBoundaryIndex === null ? null : (normalizedInput.history[historyBoundaryIndex] ?? null);
   const liveHeadBoundaryItem =
-    liveHeadBoundaryIndex === null ? null : (input.liveHead[liveHeadBoundaryIndex] ?? null);
-  const frameOrder = input.strategy.getFrameChildOrder();
+    liveHeadBoundaryIndex === null ? null : (normalizedInput.liveHead[liveHeadBoundaryIndex] ?? null);
+  const frameOrder = normalizedInput.strategy.getFrameChildOrder();
 
   let history: StreamLayoutItem[];
-  if (input.history.length > 0) {
+  if (normalizedInput.history.length > 0) {
     // The cache key encodes every input that can change history layout. The boundary turn ID
     // is membership, so changing it must not reuse a layout from the adjacent turn.
     const historyCacheKey = [
@@ -363,19 +381,19 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
       auxiliaryTurnFooter?.itemId ?? "null",
       hasAuxiliaryFooter ? "footer" : "no-footer",
     ].join(":");
-    let byKey = historyLayoutCache.get(input.history);
+    let byKey = historyLayoutCache.get(normalizedInput.history);
     if (!byKey) {
       byKey = new Map();
-      historyLayoutCache.set(input.history, byKey);
+      historyLayoutCache.set(normalizedInput.history, byKey);
     }
     const cached = byKey.get(historyCacheKey);
     if (cached) {
       history = cached;
     } else {
       history = layoutSegment({
-        strategy: input.strategy,
-        items: input.history,
-        timingByAssistantId: input.timingByAssistantId,
+        strategy: normalizedInput.strategy,
+        items: normalizedInput.history,
+        timingByAssistantId: normalizedInput.timingByAssistantId,
         auxiliaryTurnFooter,
         hasAuxiliaryFooter,
         frameOrder,
@@ -393,18 +411,18 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
   }
 
   const liveHead = layoutSegment({
-    strategy: input.strategy,
-    items: input.liveHead,
-    timingByAssistantId: input.timingByAssistantId,
+    strategy: normalizedInput.strategy,
+    items: normalizedInput.liveHead,
+    timingByAssistantId: normalizedInput.timingByAssistantId,
     auxiliaryTurnFooter,
     hasAuxiliaryFooter,
     frameOrder,
     boundaryIndex: liveHeadBoundaryIndex,
     boundaryAboveItem: historyBoundaryItem,
     boundaryBelowItem: null,
-    boundaryAboveItems: input.history,
+    boundaryAboveItems: normalizedInput.history,
     boundaryAboveIndex: historyBoundaryIndex,
-    phase: input.isTurnActive ? "streaming" : "complete",
+    phase: normalizedInput.isTurnActive ? "streaming" : "complete",
   });
 
   return {

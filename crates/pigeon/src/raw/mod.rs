@@ -21,6 +21,7 @@
 //! - The way in is the app's own "Raw transcript" chip in a view-as tab's header, which opens
 //!   `/raw/<id>?back=<the page>`.
 
+pub mod antigravity;
 pub mod cells;
 pub mod qwen;
 
@@ -69,6 +70,11 @@ fn conversation_id(s: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(s.strip_prefix("wks_").unwrap_or(s)).ok()
 }
 
+/// Whether a main transcript path is Antigravity's (under `antigravity/`; magpie's `ccfs::antigravity::is_antigravity`).
+fn is_antigravity(path: Option<&str>) -> bool {
+    path.is_some_and(|p| p.starts_with("antigravity/"))
+}
+
 /// Whether a main transcript path is Qwen Code's (under its home `qwen/`; magpie's `ccfs::qwen::is_qwen`).
 fn is_qwen(path: Option<&str>) -> bool {
     path.is_some_and(|p| p.starts_with("qwen/"))
@@ -76,7 +82,13 @@ fn is_qwen(path: Option<&str>) -> bool {
 
 /// The cells of a page of transcript lines, read in the shape of the harness that wrote them.
 fn shown(path: Option<&str>, lines: &[TranscriptLine]) -> Vec<cells::Cell> {
-    let of_line = if is_qwen(path) { qwen::of_line } else { cells::of_line };
+    let of_line = if is_antigravity(path) {
+        antigravity::of_line
+    } else if is_qwen(path) {
+        qwen::of_line
+    } else {
+        cells::of_line
+    };
     lines.iter().flat_map(|l| of_line(l.ord, &l.line)).collect()
 }
 

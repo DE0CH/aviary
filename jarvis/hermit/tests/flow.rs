@@ -138,7 +138,7 @@ async fn a_session_boots_turns_pauses_and_resumes() {
                     let jr = jr3.clone();
                     async move {
                         let state = jr.state.lock().unwrap().clone();
-                        Json(json!({"sessions": [{"id": "s1", "state": state, "model": "aviary/claude-opus-5-5"}]}))
+                        Json(json!({"sessions": [{"id": "s1", "state": state, "model": "aviary/gemini-4-neon"}]}))
                     }
                 }),
             )
@@ -193,7 +193,6 @@ async fn a_session_boots_turns_pauses_and_resumes() {
         settings: jarvis_aviary::settings::Settings::parse(include_str!("settings.json")).unwrap(),
         fabric: None,
         chat_schedules: std::sync::Mutex::default(),
-        listing: tokio::sync::Mutex::default(),
     }));
     let hermit_router = hermit_api::server::router(Arc::new(app.clone()));
     tokio::spawn(async move { axum::serve(hermit_l, hermit_router).await.unwrap() });
@@ -212,7 +211,7 @@ async fn a_session_boots_turns_pauses_and_resumes() {
                 cpus: 4,
                 env: [
                     ("SESSION_ID".into(), "s1".into()),
-                    ("SESSION_MODEL".into(), "aviary/claude-opus-5-5".into()),
+                    ("SESSION_MODEL".into(), "aviary/gemini-4-neon".into()),
                     ("SESSION_LABEL".into(), "chat.deyaochen.com error".into()),
                     ("SECRET_THING".into(), "never".into()),
                     (
@@ -222,7 +221,6 @@ async fn a_session_boots_turns_pauses_and_resumes() {
                 ]
                 .into_iter()
                 .collect(),
-                accounts: true,
             })
             .unwrap();
             c.post(format!("{gw}/jarvis/boot"))
@@ -243,7 +241,7 @@ async fn a_session_boots_turns_pauses_and_resumes() {
     // the conversation starts on the model the session was made on (the chat showed its menu's default, whatever
     // the machine ran, until someone picked there)
     let made = magpie.fake.script().calls_to("hermit_create_conversation");
-    assert_eq!(made[0].body.as_ref().unwrap()["model"], "claude-opus-5-5");
+    assert_eq!(made[0].body.as_ref().unwrap()["model"], "gemini-4-neon");
     // and under the name the session was given on the New session page (the chat showed a generated title)
     assert_eq!(
         made[0].body.as_ref().unwrap()["title"],
@@ -679,7 +677,6 @@ async fn hermit_jarvis(router_url: &str, magpie_url: &str) -> (App, String, Stri
         settings: jarvis_aviary::settings::Settings::parse(include_str!("settings.json")).unwrap(),
         fabric: None,
         chat_schedules: std::sync::Mutex::default(),
-        listing: tokio::sync::Mutex::default(),
     }));
     let hermit_router = hermit_api::server::router(Arc::new(app.clone()));
     tokio::spawn(async move { axum::serve(hermit_l, hermit_router).await.unwrap() });
@@ -719,7 +716,7 @@ async fn a_conversation_begun_in_the_chat_proposes_its_session() {
                     let jr = jr2.clone();
                     async move {
                         let sessions: Vec<Value> = jr.sessions.lock().unwrap().iter()
-                            .map(|(id, state)| json!({"id": id, "state": state, "model": "aviary/claude-opus-5-5"}))
+                            .map(|(id, state)| json!({"id": id, "state": state, "model": "aviary/gemini-4-neon"}))
                             .collect();
                         Json(json!({"sessions": sessions}))
                     }
@@ -852,7 +849,6 @@ async fn a_conversation_begun_in_the_chat_proposes_its_session() {
         env: [("SESSION_ID".into(), session.clone())]
             .into_iter()
             .collect(),
-        accounts: false,
     })
     .unwrap();
     let r = c

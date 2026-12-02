@@ -8,12 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { theme } = vi.hoisted(() => ({
   theme: {
     spacing: { 2: 8 },
-    fontSize: { sm: 13 },
+    fontSize: { sm: 13, base: 14 },
+    fontWeight: { medium: "500" },
+    borderRadius: { sm: 4 },
     colors: {
       foreground: "#foreground",
       foregroundMuted: "#muted",
       foregroundExtraMuted: "#extra-muted",
+      surface2: "#surface2",
       statusDotRunning: "#running",
+      statusSuccess: "#success",
+      statusDanger: "#danger",
+      statusDangerTint: "#danger-tint",
     },
   },
 }));
@@ -21,8 +27,12 @@ const { theme } = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   View: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) =>
     React.createElement("div", props, children),
-  Text: ({ children, style }: React.PropsWithChildren<{ style?: Record<string, unknown>[] }>) => {
-    const resolvedStyle = Object.assign({}, ...(style ?? []).filter(Boolean));
+  Text: ({
+    children,
+    style,
+  }: React.PropsWithChildren<{ style?: Record<string, unknown> | Record<string, unknown>[] }>) => {
+    const list = Array.isArray(style) ? style : style ? [style] : [];
+    const resolvedStyle = Object.assign({}, ...list.filter(Boolean));
     return React.createElement(
       "span",
       {
@@ -32,6 +42,17 @@ vi.mock("react-native", () => ({
       children,
     );
   },
+}));
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string) =>
+      key === "message.todo.status.skipped"
+        ? "Skipped"
+        : key === "message.todo.status.failed"
+          ? "Failed"
+          : key,
+  }),
 }));
 
 vi.mock("react-native-unistyles", () => ({
@@ -53,6 +74,8 @@ vi.mock("lucide-react-native", () => {
     Circle: createIcon("Circle"),
     CircleCheck: createIcon("CircleCheck"),
     CircleDot: createIcon("CircleDot"),
+    CircleMinus: createIcon("CircleMinus"),
+    CircleX: createIcon("CircleX"),
   };
 });
 
@@ -69,6 +92,8 @@ const runningTask = {
   status: "in_progress",
 } as const;
 const completedTask = { text: "Finished", completed: true, status: "completed" } as const;
+const skippedTask = { text: "Skipped step", completed: false, status: "skipped" } as const;
+const failedTask = { text: "Failed step", completed: false, status: "failed" } as const;
 
 describe("TaskListRow", () => {
   let container: HTMLElement;
@@ -104,14 +129,26 @@ describe("TaskListRow", () => {
     expect(container.querySelector("[data-color]")?.getAttribute("data-color")).toBe("#foreground");
   });
 
-  it("extra-mutes completed tasks with a circle check", () => {
+  it("renders completed tasks with a success circle check and strikethrough text", () => {
     act(() => root.render(<TaskListRow task={completedTask} />));
 
     expect(container.querySelector('[data-icon="CircleCheck"]')?.getAttribute("color")).toBe(
-      "#extra-muted",
+      "#success",
     );
     const text = container.querySelector("[data-color]");
     expect(text?.getAttribute("data-color")).toBe("#extra-muted");
     expect(text?.getAttribute("data-decoration")).toBe("line-through");
+  });
+
+  it("renders skipped and failed Antigravity steps with distinct icons and tags", () => {
+    act(() => root.render(<TaskListRow task={skippedTask} />));
+    expect(container.querySelector('[data-icon="CircleMinus"]')?.getAttribute("color")).toBe(
+      "#extra-muted",
+    );
+    expect(container.textContent).toContain("Skipped");
+
+    act(() => root.render(<TaskListRow task={failedTask} />));
+    expect(container.querySelector('[data-icon="CircleX"]')?.getAttribute("color")).toBe("#danger");
+    expect(container.textContent).toContain("Failed");
   });
 });

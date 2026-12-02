@@ -103,6 +103,15 @@ export function createMarkdownStyles(
       inlineImage: { size: paragraph.lineHeight },
       image: { ...block, height: 320, resizeMode: "contain", borderRadius: 8 },
       thematicBreak: { ...block, color: theme.colors.border, height: 1 },
+      inlineMath: { color: paragraph.color },
+      math: {
+        ...block,
+        fontSize: Math.round(fontSize * 1.1),
+        color: paragraph.color,
+        backgroundColor: theme.colors.surface1,
+        padding: 12,
+        textAlign: "center",
+      },
     },
   };
 }

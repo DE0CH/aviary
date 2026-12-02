@@ -396,6 +396,11 @@ export const zhHK: TranslationResources = {
       title: "任務",
       empty: "還沒有任務。",
       tasksProgress: "{{completed}}/{{total}} 項任務",
+      allCompleted: "所有步驟已完成",
+      status: {
+        skipped: "已略過",
+        failed: "失敗",
+      },
       activity: {
         created: "已建立 {{count}} 項任務",
         added: "已新增",

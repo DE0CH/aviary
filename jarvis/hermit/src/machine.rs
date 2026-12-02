@@ -4,17 +4,11 @@
 //!
 //! - `http://magpie/…`, `http://hermit/…` (absolute form): to `<gateway URL>/magpie/…` / `/hermit/…` with the token
 //!   and the Access service token.
-//! - `http://model/…`: `GET /v1/aviary/models` from the session's model; `POST /v1/messages[/count_tokens]` by the
-//!   body's `model`. A Claude model: to Anthropic with the session's CURRENT Claude login, read from
-//!   `~/.claude/.credentials.json` per request (as api-proxy.js does: the router refreshes it, an account switch takes
-//!   effect at the next request) and the OAuth beta that Claude Code sends only with its own OAuth login (the
-//!   supervisor gives it a placeholder API token). A model id naming a Claude account (`claude-opus-5-5+chendeyao-uk`,
-//!   the chat's menu: settings.rs `split_account`) goes to Anthropic as the model alone, on that account: when the
-//!   session is not known to be on it, hermit switches it (`POST /jarvis/account`) and the call waits until the
-//!   machine has the account's login ([`settle_account`]). An OpenRouter model (`maker/model`, app.rs): to OpenRouter's
-//!   Messages API with `OPENROUTER_API` (store `openrouter`), the body as [`for_openrouter`] makes it.
-//!   `POST /v1/embeddings` (the conversation search's vectors, which the supervisor makes): to OpenRouter's
-//!   embeddings API with the same key, the body as it came.
+//! - `http://model/…`: `GET /v1/aviary/models` from the deployment's settings; `POST /v1/messages[/count_tokens]` for
+//!   OpenRouter models (`maker/model`) to OpenRouter's Messages API with `OPENROUTER_API` (store `openrouter`), the
+//!   body as [`for_openrouter`] makes it; `POST /v1/embeddings` (the conversation search's vectors, which the
+//!   supervisor makes) to OpenRouter's embeddings API with the same key, the body as it came. Antigravity models call
+//!   Google directly outside `http://model/…`.
 //! - `http://tools/…`: none in Jarvis 4 (404).
 //! - anything else, and `CONNECT host:port`: the internet, directly (a session machine's egress is open).
 //! - origin-form `POST /jarvis/deliver` (from harness-send on this machine): Jarvis's prompt into the conversation.
@@ -42,20 +36,14 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::wire::{
-    self, AccountReply, AccountRequest, BootReply, BootRequest, HealthReport, TOKEN_HEADER,
-};
+use crate::wire::{self, BootReply, BootRequest, HealthReport, TOKEN_HEADER};
 
 type Body = BoxBody<Bytes, std::io::Error>;
 
 /// The proxy's address.
 pub const LISTEN: &str = "127.0.0.1:3128";
-/// Anthropic's API.
-pub const ANTHROPIC: &str = "https://api.anthropic.com";
 /// OpenRouter's API (its Messages API is `/v1/messages` under it).
 pub const OPENROUTER: &str = "https://openrouter.ai/api";
-/// The beta Claude Code adds for an OAuth (subscription) login.
-pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 
 /// What the gateway was started with.
 #[derive(Clone, Debug)]
@@ -65,13 +53,10 @@ pub struct Config {
     pub access_id: String,
     pub access_secret: String,
     pub session: String,
-    pub credentials: PathBuf,
     /// Where the supervisor's boot environment goes (mode 600).
     pub boot_file: PathBuf,
     pub image: String,
     pub env: BTreeMap<String, String>,
-    /// Where model calls go: [`ANTHROPIC`], or `AVIARY_MODEL_URL` (the e2e's stand-in model, rust/e2e-kernel E2E_HARNESS=aviary).
-    pub model_url: String,
     /// Where an OpenRouter model's calls go: [`OPENROUTER`], or `AVIARY_OPENROUTER_URL` (the e2e's stand-in).
     pub openrouter_url: String,
     /// `OPENROUTER_API` (store `openrouter`); without it an OpenRouter model's call is refused.
@@ -88,24 +73,6 @@ struct State {
     health: std::sync::Mutex<Option<HealthReport>>,
     /// The conversation's title as hermit last said it (for the shim: the session's card in the Jarvis 4 app).
     title: std::sync::Mutex<Option<String>>,
-    /// The Claude account the session was last found on, and when ([`settle_account`]); one switch at a time.
-    account: tokio::sync::Mutex<Option<(String, std::time::Instant)>>,
-}
-
-/// How long the account a session was found on stands before a model call naming it asks hermit again. The chat's
-/// pick owns a conversation's account as it owns its model (Deyao, 2026-11-16): a switch made elsewhere (the Jarvis 4
-/// app's More → Switch Claude account) is undone by the next call after this.
-const ACCOUNT_SETTLED: Duration = Duration::from_secs(60);
-/// How long a switched session's machine may take to have the new account's login (the router answers the machine's
-/// long poll at once: seconds).
-const ACCOUNT_LOGIN_WAIT: Duration = Duration::from_secs(120);
-
-/// Anthropic's error shape, which Claude Code shows (4xx) or retries (529).
-fn api_error(status: u16, kind: &str, message: &str) -> Response<Body> {
-    full(
-        StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-        json!({"type": "error", "error": {"type": kind, "message": message}}),
-    )
 }
 
 fn full(status: StatusCode, body: serde_json::Value) -> Response<Body> {
@@ -181,8 +148,6 @@ async fn boot(cfg: &Config, http: &reqwest::Client) -> BootReply {
             .filter(|(k, _)| wire::BOOT_ENV_NAMES.contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
-        // a model's id may name a Claude account (model() takes it off and switches to it)
-        accounts: true,
     };
     let body = serde_json::to_vec(&req).unwrap_or_default();
     let mut wait = Duration::from_secs(1);
@@ -266,8 +231,6 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     write_private(&cfg.boot_file, boot_env(&b).as_bytes())?;
     let state = Arc::new(State {
         settings: settings_of(&b),
-        // the account the session had at the boot: a call naming it needs no switch
-        account: tokio::sync::Mutex::new(b.account.clone().map(|a| (a, std::time::Instant::now()))),
         cfg,
         boot: b,
         http,
@@ -464,15 +427,6 @@ async fn to_central(state: &State, name: &str, pq: &str, req: Request<Incoming>)
     relay(r.send().await).await
 }
 
-/// The session's Claude login (`claudeAiOauth.accessToken`), read fresh.
-fn claude_token(path: &std::path::Path) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    v.get("claudeAiOauth")?
-        .get("accessToken")?
-        .as_str()
-        .map(str::to_owned)
-}
-
 async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body> {
     let method = req.method().clone();
     if !gateway_api::FixedName::Model.allows(method.as_str(), pq) {
@@ -500,166 +454,11 @@ async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body
     if model_of(&body).is_some_and(|m| crate::settings::openrouter(&m)) {
         return openrouter(state, method, pq, &parts.headers, &body).await;
     }
-    let (body, account) = take_account(body);
-    if let Some(account) = account
-        && let Err(r) = settle_account(state, &account).await
-    {
-        return r;
-    }
-    let Some(token) = claude_token(&state.cfg.credentials) else {
-        return refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "no Claude login on this machine",
-        );
-    };
-    // a call that is not Claude Code's own (the supervisor's title call) gets Claude Code's first system line, without
-    // which Anthropic refuses a subscription login (429 `rate_limit_error`); Claude Code's own bodies go on as they are
-    let own_call = parts
-        .headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ua| ua.starts_with("claude-cli/"));
-    let body = if own_call {
-        reqwest::Body::from(body)
-    } else {
-        reqwest::Body::from(with_identity(&body).map_or(body, Bytes::from))
-    };
-    let mut r = state
-        .http
-        .request(method, format!("{}{pq}", state.cfg.model_url));
-    let mut betas: Vec<String> = Vec::new();
-    for (k, v) in &parts.headers {
-        let n = k.as_str();
-        // content-length: reqwest sets the body's own (a body given the identity line is longer)
-        if hop(n) || n == "authorization" || n == "x-api-key" || n == "content-length" {
-            continue;
-        }
-        if n == "anthropic-beta" {
-            betas.extend(
-                v.to_str()
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(|b| b.trim().to_owned()),
-            );
-            continue;
-        }
-        r = r.header(k, v);
-    }
-    if !betas.iter().any(|b| b == OAUTH_BETA) {
-        betas.push(OAUTH_BETA.to_owned());
-    }
-    betas.retain(|b| !b.is_empty());
-    r = r
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("anthropic-beta", betas.join(","))
-        .body(body);
-    relay(r.send().await).await
-}
-
-/// A Messages body whose `model` names a Claude account (`claude-opus-5-5+chendeyao-uk`): the body with the model
-/// alone, and the account. Any other body as it came.
-fn take_account(body: Bytes) -> (Bytes, Option<String>) {
-    let Some(model) = model_of(&body) else {
-        return (body, None);
-    };
-    let (alone, Some(account)) = crate::settings::split_account(&model) else {
-        return (body, None);
-    };
-    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return (body, None);
-    };
-    v["model"] = json!(alone);
-    match serde_json::to_vec(&v) {
-        Ok(b) => (Bytes::from(b), Some(account.to_owned())),
-        Err(_) => (body, None),
-    }
-}
-
-/// Puts the session on the Claude account `name` before a call that names it: nothing while it was found on it within
-/// [`ACCOUNT_SETTLED`]; else hermit is asked (it switches the session when the conversation's pick names the account)
-/// and, when the session switched, the call waits until the machine has the account's login (the credentials file's
-/// token changes: the machine's login sync writes it, then the account record). An error is the call's answer: hermit's
-/// refusal as Claude Code shows it, anything passing as 529 (Claude Code tries again).
-#[allow(clippy::result_large_err)] // an error is the call's answer as it is sent
-async fn settle_account(state: &State, name: &str) -> Result<(), Response<Body>> {
-    let mut settled = state.account.lock().await;
-    if let Some((on, at)) = &*settled
-        && on == name
-        && at.elapsed() < ACCOUNT_SETTLED
-    {
-        return Ok(());
-    }
-    let before = claude_token(&state.cfg.credentials);
-    let sent = state
-        .http
-        .post(format!("{}{}", state.cfg.gateway_url, wire::ACCOUNT))
-        .header("CF-Access-Client-Id", &state.cfg.access_id)
-        .header("CF-Access-Client-Secret", &state.cfg.access_secret)
-        .header(TOKEN_HEADER, &state.boot.token)
-        .timeout(Duration::from_secs(30))
-        .json(&AccountRequest {
-            account: name.to_owned(),
-        })
-        .send()
-        .await;
-    let r = sent.map_err(|e| {
-        api_error(
-            529,
-            "overloaded_error",
-            &format!("switching to the Claude account {name}: {e}"),
-        )
-    })?;
-    let status = r.status();
-    if !status.is_success() {
-        let v: serde_json::Value = r.json().await.unwrap_or_default();
-        let words = v["message"].as_str().unwrap_or("refused");
-        let message = format!("the Claude account {name}: {words}");
-        tracing::warn!(
-            account = name,
-            status = status.as_u16(),
-            message,
-            "a model call's Claude account"
-        );
-        return Err(match status.as_u16() {
-            403 => api_error(403, "permission_error", &message),
-            s if s < 500 => api_error(400, "invalid_request_error", &message),
-            _ => api_error(529, "overloaded_error", &message),
-        });
-    }
-    let reply: AccountReply = r.json().await.map_err(|e| {
-        api_error(
-            529,
-            "overloaded_error",
-            &format!("switching to the Claude account {name}: {e}"),
-        )
-    })?;
-    if reply.switched {
-        tracing::info!(
-            account = name,
-            "the session switched Claude account: waiting for its login on the machine"
-        );
-        let end = std::time::Instant::now() + ACCOUNT_LOGIN_WAIT;
-        loop {
-            let now = claude_token(&state.cfg.credentials);
-            if now.is_some() && now != before {
-                break;
-            }
-            if std::time::Instant::now() > end {
-                return Err(api_error(
-                    529,
-                    "overloaded_error",
-                    &format!(
-                        "the Claude account {name}'s login did not reach the machine within 2 min"
-                    ),
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        tracing::info!(account = name, "the machine has the account's login");
-    }
-    *settled = Some((name.to_owned(), std::time::Instant::now()));
-    Ok(())
+    refuse(
+        StatusCode::BAD_REQUEST,
+        "unsupported_model",
+        "only OpenRouter models (maker/model) are routed through aviary-gateway",
+    )
 }
 
 /// A Messages body's `model`.
@@ -764,45 +563,6 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
     if let Some(effort) = effort {
         o.insert("reasoning".to_owned(), json!({"effort": effort}));
     }
-    serde_json::to_vec(&v).ok()
-}
-
-/// The first line of Claude Code's system prompt: Anthropic takes a subscription (OAuth) login's Messages call only
-/// when its system prompt begins with it (or with the Agent SDK's).
-pub const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
-const IDENTITY_STARTS: [&str; 2] = ["You are Claude Code", "You are a Claude agent"];
-
-/// A Messages body whose system prompt does not begin with Claude Code's identity, with that line put first (the
-/// caller's own system prompt follows as the next block); `None` when it already does, or the body is not a JSON
-/// object (it goes on as it is).
-#[must_use]
-pub fn with_identity(body: &[u8]) -> Option<Vec<u8>> {
-    let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let o = v.as_object_mut()?;
-    let block = |text: &str| json!({"type": "text", "text": text});
-    let known = |t: &str| IDENTITY_STARTS.iter().any(|s| t.starts_with(s));
-    let system = match o.remove("system") {
-        None | Some(serde_json::Value::Null) => vec![block(CLAUDE_CODE_IDENTITY)],
-        Some(serde_json::Value::String(t)) => {
-            if known(&t) {
-                return None;
-            }
-            vec![block(CLAUDE_CODE_IDENTITY), block(&t)]
-        }
-        Some(serde_json::Value::Array(mut blocks)) => {
-            let first = blocks
-                .first()
-                .and_then(|b| b.get("text"))
-                .and_then(serde_json::Value::as_str);
-            if first.is_some_and(known) {
-                return None;
-            }
-            blocks.insert(0, block(CLAUDE_CODE_IDENTITY));
-            blocks
-        }
-        Some(_) => return None,
-    };
-    o.insert("system".into(), serde_json::Value::Array(system));
     serde_json::to_vec(&v).ok()
 }
 
@@ -1003,67 +763,15 @@ mod tests {
         assert_eq!(held.background_tasks, 2);
     }
 
-    fn system_of(body: &serde_json::Value) -> Option<serde_json::Value> {
-        with_identity(&serde_json::to_vec(body).unwrap())
-            .map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap()["system"].clone())
-    }
-
-    /// The supervisor's title call (magpie's `title` command) has only the deployment's title instructions as its
-    /// system prompt: Anthropic answered it 429 on a subscription login, so no conversation got a title (2026-11-12).
-    #[test]
-    fn a_call_without_claude_codes_identity_gets_it_first() {
-        let title = json!({"model": "claude-haiku-5-5", "max_tokens": 64, "system": "Write a short title.",
-            "messages": [{"role": "user", "content": "hello"}]});
-        assert_eq!(
-            system_of(&title),
-            Some(
-                json!([{"type": "text", "text": CLAUDE_CODE_IDENTITY}, {"type": "text", "text": "Write a short title."}])
-            )
-        );
-        let rest: serde_json::Value =
-            serde_json::from_slice(&with_identity(&serde_json::to_vec(&title).unwrap()).unwrap())
-                .unwrap();
-        assert_eq!(rest["messages"], title["messages"]);
-        assert_eq!(rest["model"], title["model"]);
-        // no system prompt at all, and one in blocks
-        assert_eq!(
-            system_of(&json!({"messages": []})),
-            Some(json!([{"type": "text", "text": CLAUDE_CODE_IDENTITY}]))
-        );
-        assert_eq!(
-            system_of(&json!({"system": [{"type": "text", "text": "Be brief."}], "messages": []})),
-            Some(
-                json!([{"type": "text", "text": CLAUDE_CODE_IDENTITY}, {"type": "text", "text": "Be brief."}])
-            )
-        );
-    }
-
-    #[test]
-    fn claude_codes_own_bodies_are_left_alone() {
-        for system in [
-            json!("You are Claude Code, Anthropic's official CLI for Claude."),
-            json!([{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."},
-                   {"type": "text", "text": "more"}]),
-            json!([{"type": "text", "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK."}]),
-        ] {
-            assert_eq!(system_of(&json!({"system": system, "messages": []})), None);
-        }
-        assert_eq!(with_identity(b"not json"), None);
-        assert_eq!(with_identity(b"[1]"), None);
-    }
-
-    /// GLM 5.3 on the chat's menu (Deyao, 2026-11-12): its calls go to OpenRouter, a Claude model's to Anthropic.
     #[test]
     fn a_call_is_openrouters_by_its_model() {
         let of =
             |m: &str| model_of(&serde_json::to_vec(&json!({"model": m, "messages": []})).unwrap());
         assert!(crate::settings::openrouter(&of("z-ai/glm-5.3").unwrap()));
-        assert!(!crate::settings::openrouter(
-            &of("claude-fable-5-2").unwrap()
+        assert!(crate::settings::openrouter(
+            &of("deepseek/deepseek-v4.1-flash-1017").unwrap()
         ));
-        assert!(!crate::settings::openrouter(
-            &of("claude-haiku-5-5").unwrap()
-        ));
+        assert!(!crate::settings::openrouter(&of("gemini-4-neon").unwrap()));
         assert_eq!(model_of(b"{}"), None);
         assert_eq!(model_of(b"not json"), None);
     }
@@ -1193,31 +901,11 @@ mod tests {
         (url, seen)
     }
 
-    /// The gateway's proxy on a free port over two stand-ins (Anthropic, OpenRouter), and a client that uses it as
-    /// its proxy, as Claude Code does.
-    async fn gateway(openrouter_key: Option<&str>) -> (reqwest::Client, Seen, Seen) {
-        let (client, seen_a, seen_o, _) =
-            gateway_on(openrouter_key, "http://127.0.0.1:1", None).await;
-        (client, seen_a, seen_o)
-    }
-
-    /// [`gateway`] whose central half is at `central` (a stand-in hermit), on the menu of `account` (the boot reply's
-    /// account: the session's); also the credentials file, which a test writes as the machine's login sync does.
-    async fn gateway_on(
-        openrouter_key: Option<&str>,
-        central: &str,
-        account: Option<&str>,
-    ) -> (reqwest::Client, Seen, Seen, std::path::PathBuf) {
-        let (anthropic, seen_a) = upstream().await;
+    /// The gateway's proxy on a free port over a stand-in OpenRouter upstream, and a client that uses it as its proxy.
+    async fn gateway(openrouter_key: Option<&str>) -> (reqwest::Client, Seen) {
         let (openrouter, seen_o) = upstream().await;
         let dir = std::env::temp_dir().join(format!("aviary-gw-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let credentials = dir.join("credentials.json");
-        std::fs::write(
-            &credentials,
-            r#"{"claudeAiOauth": {"accessToken": "claude-login"}}"#,
-        )
-        .unwrap();
         // the boot reply as a machine reads it off the wire
         let boot: BootReply = serde_json::from_value(
             serde_json::to_value(BootReply {
@@ -1229,29 +917,23 @@ mod tests {
                 reasoning: settings().reasoning(),
                 harnesses: settings().harnesses(),
                 embedding: settings().embedding,
-                account: account.map(str::to_owned),
             })
             .unwrap(),
         )
         .unwrap();
         let state = Arc::new(State {
             cfg: Config {
-                gateway_url: central.to_owned(),
+                gateway_url: "http://127.0.0.1:1".to_owned(),
                 access_id: String::new(),
                 access_secret: String::new(),
                 session: "s".to_owned(),
-                credentials: credentials.clone(),
                 boot_file: dir.join("boot.env"),
                 image: String::new(),
                 env: BTreeMap::new(),
-                model_url: anthropic,
                 openrouter_url: openrouter,
                 openrouter_key: openrouter_key.map(str::to_owned),
             },
             settings: settings_of(&boot),
-            account: tokio::sync::Mutex::new(
-                boot.account.clone().map(|a| (a, std::time::Instant::now())),
-            ),
             boot,
             http: http_client().unwrap(),
             health: std::sync::Mutex::new(None),
@@ -1265,7 +947,7 @@ mod tests {
             .proxy(reqwest::Proxy::http(proxy).unwrap())
             .build()
             .unwrap();
-        (client, seen_a, seen_o, credentials)
+        (client, seen_o)
     }
 
     async fn call(client: &reqwest::Client, body: &serde_json::Value) -> reqwest::StatusCode {
@@ -1273,7 +955,6 @@ mod tests {
             .post("http://model/v1/messages")
             .header("user-agent", "claude-cli/2.1.0 (external, cli)")
             .header("x-api-key", "placeholder")
-            .header("anthropic-beta", "claude-code-20250219")
             .json(body)
             .send()
             .await
@@ -1281,108 +962,10 @@ mod tests {
             .status()
     }
 
-    /// "Opus 5.5 · chendeyao-uk" in the chat's menu (Deyao, 2026-11-18): a call naming an account goes to Anthropic as
-    /// the model alone, on that account. The account the session booted on needs nobody; another one is asked of
-    /// hermit once, and the call waits until the machine has its login; hermit's refusal is the call's answer.
-    #[tokio::test]
-    async fn a_call_naming_an_account_runs_on_it() {
-        type Asked = Arc<std::sync::Mutex<Vec<(String, String)>>>;
-        let asked: Asked = Arc::default();
-        let creds: Arc<std::sync::Mutex<Option<std::path::PathBuf>>> = Arc::default();
-        let (a2, c2) = (asked.clone(), creds.clone());
-        let hermit = axum::Router::new().route(
-            wire::ACCOUNT,
-            axum::routing::post(move |h: axum::http::HeaderMap, axum::Json(r): axum::Json<AccountRequest>| {
-                let (asked, creds) = (a2.clone(), c2.clone());
-                async move {
-                    let token = h.get(TOKEN_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
-                    asked.lock().unwrap().push((token, r.account.clone()));
-                    if r.account != "chendeyao-uk" {
-                        return (
-                            axum::http::StatusCode::FORBIDDEN,
-                            axum::Json(json!({"code": "not_allowed", "message": "the conversation's pick names another Claude account"})),
-                        );
-                    }
-                    // the machine's login sync writes the new pair a moment after the router's switch
-                    let path = creds.lock().unwrap().clone().unwrap();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
-                        std::fs::write(path, r#"{"claudeAiOauth": {"accessToken": "uk-login"}}"#).unwrap();
-                    });
-                    (axum::http::StatusCode::OK, axum::Json(json!({"switched": true})))
-                }
-            }),
-        );
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let central = format!("http://{}", l.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(l, hermit).await });
-        let (client, seen_a, _, path) = gateway_on(None, &central, Some("chendeyao000")).await;
-        *creds.lock().unwrap() = Some(path);
-        let on = |model: &str| json!({"model": model, "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]});
-
-        // the account the session booted on: nobody asked
-        assert_eq!(
-            call(&client, &on("claude-opus-5-5+chendeyao000")).await,
-            StatusCode::OK
-        );
-        assert!(asked.lock().unwrap().is_empty());
-        // another: hermit asked once (with the sandbox's token), the call goes out on the new login
-        assert_eq!(
-            call(&client, &on("claude-opus-5-5+chendeyao-uk")).await,
-            StatusCode::OK
-        );
-        assert_eq!(
-            call(&client, &on("claude-opus-5-5+chendeyao-uk")).await,
-            StatusCode::OK
-        );
-        assert_eq!(
-            *asked.lock().unwrap(),
-            [("hst1.test".to_owned(), "chendeyao-uk".to_owned())]
-        );
-        // a plain id (the small model, the title) runs on whatever account the session has
-        assert_eq!(call(&client, &on("claude-haiku-5-5")).await, StatusCode::OK);
-        let a = seen_a.lock().unwrap().clone();
-        let seen: Vec<(&str, &str)> = a
-            .iter()
-            .map(|(auth, _, b)| (auth.as_str(), b["model"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("Bearer claude-login", "claude-opus-5-5"),
-                ("Bearer uk-login", "claude-opus-5-5"),
-                ("Bearer uk-login", "claude-opus-5-5"),
-                ("Bearer uk-login", "claude-haiku-5-5"),
-            ],
-            "Anthropic never sees the account in the model"
-        );
-        // hermit's refusal is the call's answer, as Claude Code shows it; Anthropic is not reached
-        let r = client
-            .post("http://model/v1/messages")
-            .json(&on("claude-opus-5-5+chendeyao-x"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        let e: serde_json::Value = r.json().await.unwrap();
-        assert_eq!(e["type"], "error");
-        assert_eq!(e["error"]["type"], "permission_error");
-        assert!(
-            e["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("chendeyao-x"),
-            "{e}"
-        );
-        assert_eq!(seen_a.lock().unwrap().len(), 4);
-    }
-
-    /// The models route a machine's supervisor reads is the chat's menu, its default included. The machine used to
-    /// put the session's model there as the default: a second owner of the conversation's model, which the chat
-    /// never showed (Deyao, 2026-11-16: the chat's menu owns it; a session's model is where its conversation starts).
+    /// The models route a machine's supervisor reads is the chat's menu, its default included.
     #[tokio::test]
     async fn the_models_route_is_the_chats_menu() {
-        let (client, _, _) = gateway(None).await;
+        let (client, _) = gateway(None).await;
         let m: serde_json::Value = client
             .get("http://model/v1/aviary/models")
             .send()
@@ -1401,18 +984,16 @@ mod tests {
         assert_eq!(m["models"][2]["reasoning"], "low");
     }
 
-    /// GLM 5.3 on the chat's menu (Deyao, 2026-11-12): a turn on it reaches OpenRouter with the machine's key and
-    /// the body OpenRouter needs; a Claude model's turn still reaches Anthropic with the session's login, untouched.
+    /// OpenRouter models go to OpenRouter with the machine's key and rewritten body; non-OpenRouter models are refused.
     #[tokio::test]
-    async fn a_turn_goes_to_openrouter_or_anthropic_by_its_model() {
-        let (client, seen_a, seen_o) = gateway(Some("or-key")).await;
+    async fn openrouter_turns_go_to_openrouter_and_other_models_are_refused() {
+        let (client, seen_o) = gateway(Some("or-key")).await;
         let glm = json!({"model": "z-ai/glm-5.3", "max_tokens": 64, "thinking": {"type": "disabled"},
             "output_config": {"effort": "high"}, "messages": [{"role": "user", "content": "hi"}]});
         assert_eq!(call(&client, &glm).await, StatusCode::OK);
-        let claude = json!({"model": "claude-fable-5-2", "max_tokens": 64,
-            "system": "You are Claude Code, Anthropic's official CLI for Claude.",
+        let non_or = json!({"model": "gemini-4-neon", "max_tokens": 64,
             "messages": [{"role": "user", "content": "hi"}]});
-        assert_eq!(call(&client, &claude).await, StatusCode::OK);
+        assert_eq!(call(&client, &non_or).await, StatusCode::BAD_REQUEST);
 
         let o = seen_o.lock().unwrap().clone();
         assert_eq!(o.len(), 1);
@@ -1422,21 +1003,13 @@ mod tests {
         assert_eq!(o[0].2["reasoning"], json!({"effort": "high"}));
         assert_eq!(o[0].2.get("thinking"), None);
         assert_eq!(o[0].2["messages"], glm["messages"]);
-
-        let a = seen_a.lock().unwrap().clone();
-        assert_eq!(a.len(), 1);
-        assert_eq!(a[0].0, "Bearer claude-login");
-        assert!(a[0].1.split(',').any(|b| b == OAUTH_BETA));
-        assert!(a[0].1.split(',').any(|b| b == "claude-code-20250219"));
-        assert_eq!(a[0].2, claude);
     }
 
     /// The conversation search (Deyao, 2026-11-17): the models route names the embedding model, and the
-    /// supervisor's embeddings call reaches OpenRouter with the machine's key and its body as it came; nothing of it
-    /// reaches Anthropic.
+    /// supervisor's embeddings call reaches OpenRouter with the machine's key and its body as it came.
     #[tokio::test]
     async fn an_embeddings_call_goes_to_openrouter_as_it_came() {
-        let (client, seen_a, seen_o) = gateway(Some("or-key")).await;
+        let (client, seen_o) = gateway(Some("or-key")).await;
         let m: serde_json::Value = client
             .get("http://model/v1/aviary/models")
             .send()
@@ -1460,9 +1033,8 @@ mod tests {
         assert_eq!(o.len(), 1);
         assert_eq!(o[0].0, "Bearer or-key");
         assert_eq!(o[0].2, body);
-        assert!(seen_a.lock().unwrap().is_empty());
         // no key: refused here
-        let (client, _, seen_o) = gateway(None).await;
+        let (client, seen_o) = gateway(None).await;
         let status = client
             .post("http://model/v1/embeddings")
             .json(&body)
@@ -1474,14 +1046,12 @@ mod tests {
         assert!(seen_o.lock().unwrap().is_empty());
     }
 
-    /// A machine without the store `openrouter` (a session made before the model was offered): the turn is refused
-    /// here, and nothing of it reaches Anthropic.
+    /// A machine without the store `openrouter`: the turn is refused here.
     #[tokio::test]
     async fn an_openrouter_turn_without_the_key_is_refused() {
-        let (client, seen_a, seen_o) = gateway(None).await;
+        let (client, seen_o) = gateway(None).await;
         let glm = json!({"model": "z-ai/glm-5.3", "messages": []});
         assert_eq!(call(&client, &glm).await, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(seen_a.lock().unwrap().is_empty());
         assert!(seen_o.lock().unwrap().is_empty());
     }
 }
