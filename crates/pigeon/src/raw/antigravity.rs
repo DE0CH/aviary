@@ -7,6 +7,8 @@
 //! | `type: "PLANNER_RESPONSE"` | `thinking`, `assistant`, `tool call` (`agy-step-{step_index + 1 + i}`); model & token counts in `meta` |
 //! | `type: "GENERIC"` | `tool result` (`agy-step-{step_index}`), `error` when `status == "ERROR"` |
 //! | `type: "SYSTEM_MESSAGE"` or other | quiet `system` / `meta` |
+//!
+//! Tool calls (including `update_steps`) carry their JSON input directly on the `tool call` cell.
 
 use serde_json::{Map, Value};
 
