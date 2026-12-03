@@ -5,14 +5,25 @@ use magpie_api::Harness;
 use serde_json::Value;
 
 /// The main transcript of `session`, as stored ([`crate::ccfs::homes`]: Claude Code's files without a prefix, Qwen
-/// Code's under `qwen/`).
+/// Code's under `qwen/`, Antigravity's untruncated full log under `antigravity/`).
 #[must_use]
 pub fn main_transcript(harness: &str, session: &str) -> String {
     match Harness::parse(harness).unwrap_or_default() {
         Harness::Claude => format!("projects/-workspace/{session}.jsonl"),
         Harness::Qwen => format!("qwen/projects/-workspace/chats/{session}.jsonl"),
-        Harness::Antigravity => format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl"),
+        Harness::Antigravity => format!("antigravity/brain/{session}/.system_generated/logs/transcript_full.jsonl"),
     }
+}
+
+/// Whether `path` is an acceptable main transcript path for `(harness, session)`.
+/// Accepts Antigravity's legacy compact `transcript.jsonl` alongside `transcript_full.jsonl` for rolling deploys.
+#[must_use]
+pub fn is_valid_main_transcript(harness: &str, session: &str, path: &str) -> bool {
+    if path == main_transcript(harness, session) {
+        return true;
+    }
+    matches!(Harness::parse(harness).unwrap_or_default(), Harness::Antigravity)
+        && path == format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl")
 }
 
 /// The session a turn in the harness `picked` resumes: the conversation's current one when that harness ran last
@@ -41,8 +52,23 @@ mod tests {
         );
         assert_eq!(
             main_transcript("antigravity", "s-1"),
-            "antigravity/brain/s-1/.system_generated/logs/transcript.jsonl"
+            "antigravity/brain/s-1/.system_generated/logs/transcript_full.jsonl"
         );
+        assert!(is_valid_main_transcript(
+            "antigravity",
+            "s-1",
+            "antigravity/brain/s-1/.system_generated/logs/transcript_full.jsonl"
+        ));
+        assert!(is_valid_main_transcript(
+            "antigravity",
+            "s-1",
+            "antigravity/brain/s-1/.system_generated/logs/transcript.jsonl"
+        ));
+        assert!(!is_valid_main_transcript(
+            "antigravity",
+            "s-1",
+            "antigravity/brain/other/.system_generated/logs/transcript_full.jsonl"
+        ));
     }
 
     #[test]

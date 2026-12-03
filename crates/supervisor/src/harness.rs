@@ -10,7 +10,7 @@ pub fn main_transcript(h: Harness, session: &str) -> String {
     match h {
         Harness::Claude => format!("claude/projects/-workspace/{session}.jsonl"),
         Harness::Qwen => format!("qwen/projects/-workspace/chats/{session}.jsonl"),
-        Harness::Antigravity => format!("antigravity/brain/{session}/.system_generated/logs/transcript.jsonl"),
+        Harness::Antigravity => format!("antigravity/brain/{session}/.system_generated/logs/transcript_full.jsonl"),
     }
 }
 
@@ -95,7 +95,7 @@ mod tests {
         );
         assert_eq!(
             main_transcript(Harness::Antigravity, "s"),
-            "antigravity/brain/s/.system_generated/logs/transcript.jsonl"
+            "antigravity/brain/s/.system_generated/logs/transcript_full.jsonl"
         );
         for h in Harness::ALL {
             assert_eq!(of_process(process_name(h)), Some(h));

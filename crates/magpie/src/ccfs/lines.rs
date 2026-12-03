@@ -1192,7 +1192,7 @@ pub async fn set_main_transcript(tx: &Tx<'_>, conversation: Uuid, path: &str) ->
     let valid = session.as_deref().is_some_and(|sid| {
         !sid.is_empty()
             && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            && path == crate::turns::harness::main_transcript(row.get(8), sid)
+            && crate::turns::harness::is_valid_main_transcript(row.get(8), sid, path)
     });
     if !valid {
         return Err(Error::bad_request(
@@ -1208,18 +1208,47 @@ pub async fn set_main_transcript(tx: &Tx<'_>, conversation: Uuid, path: &str) ->
         &[&conversation, &path],
     )
     .await?;
-    if let Some(old) = &current
-        && let Some(f) = super::load_file(tx, conversation, old).await?
-        && f.kind == super::Kind::Lines
-    {
-        limbo::put_moved(tx, conversation, f.id).await?;
+    let old_file = match &current {
+        Some(old) => super::load_file(tx, conversation, old)
+            .await?
+            .filter(|f| f.kind == super::Kind::Lines),
+        None => None,
+    };
+    let same_agy_pair = current.as_deref().is_some_and(|old| {
+        let dir_old = old.rsplit_once('/');
+        let dir_new = path.rsplit_once('/');
+        matches!(
+            (dir_old, dir_new),
+            (
+                Some((d1, "transcript.jsonl" | "transcript_full.jsonl")),
+                Some((d2, "transcript.jsonl" | "transcript_full.jsonl")),
+            ) if d1 == d2
+        )
+    });
+    let new_file = super::load_file(tx, conversation, path)
+        .await?
+        .filter(|f| f.kind == super::Kind::Lines);
+    if same_agy_pair && let (Some(old_f), Some(new_f)) = (&old_file, &new_file) {
+        // Antigravity writes transcript.jsonl and transcript_full.jsonl line-for-line in lockstep (1-to-1 ord),
+        // differing only in truncated_fields; transfer classifications by ord so existing lines are not duplicated.
+        tx.execute(
+            "update cc_lines c
+                set event_seq = o.event_seq,
+                    turn_id = coalesce(o.turn_id, c.turn_id),
+                    classified = true
+               from cc_lines o
+              where c.file_id = $1 and not c.classified
+                and o.file_id = $2 and o.classified
+                and c.ord = o.ord",
+            &[&new_f.id, &old_f.id],
+        )
+        .await?;
+    } else if let Some(old_f) = &old_file {
+        limbo::put_moved(tx, conversation, old_f.id).await?;
     }
-    let Some(f) = super::load_file(tx, conversation, path).await? else {
+    let Some(f) = new_file else {
         return Ok(());
     };
-    if f.kind != super::Kind::Lines {
-        return Ok(());
-    }
     let pre = HashMap::new();
     let mut op = Op {
         conv: super::Conv {

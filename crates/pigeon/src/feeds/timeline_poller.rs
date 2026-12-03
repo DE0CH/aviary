@@ -179,6 +179,37 @@ impl Live {
         out
     }
 
+    /// Finds the open live block corresponding to a durable row (`key`, `text`). Exact `(message_id, block_index)`
+    /// matches first; for Antigravity durable assistant rows (`agy-step-*`) whose ACP live frames used a synthetic
+    /// `agy-live-*` (or legacy `agy-step-*`) id and block 0, falls back to the earliest open non-thinking Antigravity
+    /// live block whose streamed text matches or prefixes `text`.
+    fn match_durable(&self, key: &BlockKey, text: &str, thinking: bool) -> Option<BlockKey> {
+        if self.open.contains_key(key) {
+            return Some(key.clone());
+        }
+        if thinking || !key.0.starts_with("agy-step-") {
+            return None;
+        }
+        let want = text.trim();
+        if want.is_empty() {
+            return None;
+        }
+        for k in &self.order {
+            if !(k.0.starts_with("agy-live-") || (k.0.starts_with("agy-step-") && k.1 == 0)) {
+                continue;
+            }
+            let Some(o) = self.open.get(k) else { continue };
+            if o.thinking || o.start != 0 {
+                continue;
+            }
+            let live = o.text.trim();
+            if !live.is_empty() && (want.starts_with(live) || live.starts_with(want)) {
+                return Some(k.clone());
+            }
+        }
+        None
+    }
+
     /// The durable row of `key` has landed: the block is open no more. How far socket `conn` was sent into it.
     fn landed(&mut self, key: &BlockKey, conn: Uuid) -> usize {
         self.sent.get_mut(&conn).and_then(|s| s.remove(key)).unwrap_or(0)
@@ -282,6 +313,28 @@ async fn sleep_until(clock: &aviary_core::clock::Clock, at: Option<Instant>) {
     }
 }
 
+fn patch_live_rest(
+    projected: &serde_json::Value,
+    rest: &str,
+    live_mid: &str,
+    durable_mid: &str,
+    c: &Uuid,
+    epoch: &str,
+) -> String {
+    let mut patched = projected.clone();
+    if let Some(item) = patched.get_mut("item") {
+        if let Some(t) = item.get_mut("text") {
+            *t = serde_json::Value::String(rest.to_owned());
+        }
+        if live_mid != durable_mid
+            && let Some(m) = item.get_mut("messageId")
+        {
+            *m = serde_json::Value::String(live_mid.to_owned());
+        }
+    }
+    payload_rest(&pushes::timeline_row(c, &patched, epoch))
+}
+
 impl Poller {
     /// The sockets to feed: none while a delegate serves the conversation (a poller lingering from before the
     /// delegation must not send beside it).
@@ -344,29 +397,46 @@ impl Poller {
             }
             // the row of a block whose text went out live: each socket gets what it has not been sent of it
             let block = match &row.item {
-                RowItem::Assistant(a) if a.error.is_none() => Some(((a.message_id.clone(), a.block_index), &a.text)),
-                RowItem::Reasoning(r) => Some(((r.message_id.clone(), r.block_index), &r.text)),
+                RowItem::Assistant(a) if a.error.is_none() => {
+                    let key = (a.message_id.clone(), a.block_index);
+                    self.live
+                        .match_durable(&key, &a.text, false)
+                        .map(|live_key| (live_key, key.0, a.text.as_str()))
+                }
+                RowItem::Reasoning(r) => {
+                    let key = (r.message_id.clone(), r.block_index);
+                    self.live
+                        .match_durable(&key, &r.text, true)
+                        .map(|live_key| (live_key, key.0, r.text.as_str()))
+                }
                 _ => None,
-            }
-            .filter(|(key, _)| self.live.open.contains_key(key));
-            if let Some(mut projected) = self.app.0.projector.project(&row, &ctx) {
+            };
+            if let Some(projected) = self.app.0.projector.project(&row, &ctx) {
                 let whole = payload_rest(&pushes::timeline_row(&self.c, &projected, &epoch));
                 for conn in &subscribers {
                     let rest = block
                         .as_ref()
-                        .map(|(key, text)| (self.live.landed(key, conn.id), text))
-                        .and_then(|(sent, text)| text.get(sent..).filter(|_| sent > 0))
-                        .map(|rest| {
-                            if let Some(t) = projected.get_mut("item").and_then(|i| i.get_mut("text")) {
-                                *t = serde_json::Value::String(rest.to_owned());
-                            }
-                            payload_rest(&pushes::timeline_row(&self.c, &projected, &epoch))
+                        .map(|(live_key, durable_mid, text)| {
+                            (self.live.landed(live_key, conn.id), live_key, durable_mid, *text)
+                        })
+                        .and_then(|(sent, live_key, durable_mid, text)| {
+                            let rest = if sent == 0 {
+                                None
+                            } else if sent >= text.len() {
+                                Some("")
+                            } else {
+                                text.get(sent..)
+                            };
+                            rest.map(|rest| (rest, live_key, durable_mid))
+                        })
+                        .map(|(rest, live_key, durable_mid)| {
+                            patch_live_rest(&projected, rest, &live_key.0, durable_mid, &self.c, &epoch)
                         });
                     conn.send_sub("agent_stream", &conn.timeline_sub(), rest.as_ref().unwrap_or(&whole));
                 }
             }
-            if let Some((key, _)) = &block {
-                self.live.close(key);
+            if let Some((live_key, _, _)) = &block {
+                self.live.close(live_key);
             }
             self.cursor = row.seq_end;
         }
@@ -419,5 +489,46 @@ impl Poller {
         for conn in self.subscribers() {
             conn.send_sub("agent.timeline.replacement", &conn.timeline_sub(), &rest);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use magpie_api::live::LiveBlock;
+
+    #[test]
+    fn antigravity_durable_row_matches_synthetic_live_block() {
+        let mut live = Live::default();
+        let turn = Uuid::new_v4();
+        let conn = Uuid::new_v4();
+        live.take(&LiveState {
+            turn_id: turn,
+            n: 1,
+            reset: true,
+            blocks: vec![LiveBlock {
+                message_id: "agy-live-0".into(),
+                block_index: 0,
+                block: BlockType::Text,
+                name: None,
+                offset: 0,
+                text: "Hello from Antigravity".into(),
+                done: false,
+                after_row_seq: 0,
+            }],
+            status: None,
+        });
+        let unsent = live.unsent(conn);
+        assert_eq!(unsent.len(), 1);
+        assert_eq!(unsent[0].0, ("agy-live-0".into(), 0));
+        let matched = live.match_durable(&("agy-step-7".into(), 1), "Hello from Antigravity!", false);
+        assert_eq!(matched, Some(("agy-live-0".into(), 0)));
+        assert_eq!(live.landed(&matched.unwrap(), conn), "Hello from Antigravity".len());
+        live.close(&("agy-live-0".into(), 0));
+        assert!(
+            live.match_durable(&("agy-step-7".into(), 1), "Hello from Antigravity!", false)
+                .is_none()
+        );
     }
 }

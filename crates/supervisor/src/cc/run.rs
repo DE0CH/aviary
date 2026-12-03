@@ -371,7 +371,7 @@ impl PartialOut {
     /// Live frames for one Antigravity `step_update` (`agent_response`), auto-starting the message/block on first chunk.
     fn agy_text(&mut self, step_index: u32, text: String, done: bool) -> Vec<magpie_api::live::LiveFrame> {
         use magpie_api::live::BlockType;
-        let msg_id = format!("agy-step-{step_index}");
+        let msg_id = format!("agy-live-{step_index}");
         let mut out = Vec::new();
         let needs_start = self
             .threads
@@ -415,7 +415,7 @@ impl PartialOut {
     /// Live frame for an Antigravity tool step starting.
     fn agy_tool_start(&mut self, step_index: u32, name: String) -> Option<magpie_api::live::LiveFrame> {
         use magpie_api::live::BlockType;
-        let msg_id = format!("agy-step-{step_index}");
+        let msg_id = format!("agy-live-{step_index}");
         let _ = self.frame(Partial {
             parent_tool_use_id: None,
             step: Step::Message { id: msg_id },

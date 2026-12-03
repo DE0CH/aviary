@@ -856,6 +856,10 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
         let same = old
             .iter()
             .position(|o| o.block_index == Some(block_index) && o.kind == kind && o.tool_use_id == b.tool_use_id);
+        let assistant_text = match &b.item {
+            RowItem::Assistant(a) if a.error.is_none() => Some(a.text.clone()),
+            _ => None,
+        };
         if let Some(i) = same {
             let o = old.remove(i);
             let (item, sources) = match (&b.item, &b.tool_use_id) {
@@ -889,6 +893,11 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
             &[&w.conversation, &mid, &block_index],
         )
         .await?;
+        if mid.starts_with("agy-step-")
+            && let Some(text) = assistant_text.as_deref()
+        {
+            supersede_agy_live(tx, w.conversation, text).await?;
+        }
     }
     for o in old {
         // a block of R that the rewritten line no longer has
@@ -897,6 +906,71 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
     }
     if replaced_rows {
         w.replace_epoch(tx).await?;
+    }
+    Ok(())
+}
+
+/// Antigravity ACP streams live text under a synthetic id (`agy-live-<seq>`, or legacy `agy-step-<seq>` at block 0)
+/// that does not match the transcript's `agy-step-<step_index>` and block index (which is 1 whenever thinking precedes
+/// text). When a durable Antigravity assistant text row lands, delete the matching live text block so it never renders
+/// twice beside the durable row.
+async fn supersede_agy_live(tx: &Tx<'_>, conversation: Uuid, durable_text: &str) -> Result<()> {
+    let want = durable_text.trim();
+    if want.is_empty() {
+        return Ok(());
+    }
+    let rows = tx
+        .query(
+            "select turn_id, message_id, block_index, op, block, text
+             from live_frames
+             where conversation_id = $1
+               and (message_id like 'agy-live-%' or (message_id like 'agy-step-%' and block_index = 0))
+             order by turn_id, n",
+            &[&conversation],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut order: Vec<(Uuid, String, i32)> = Vec::new();
+    let mut blocks: std::collections::HashMap<(Uuid, String, i32), (bool, String)> = std::collections::HashMap::new();
+    for r in rows {
+        let turn_id: Uuid = r.get(0);
+        let Some(mid): Option<String> = r.get(1) else {
+            continue;
+        };
+        let Some(bidx): Option<i32> = r.get(2) else {
+            continue;
+        };
+        let op: String = r.get(3);
+        let block: Option<String> = r.get(4);
+        let text: Option<String> = r.get(5);
+        let key = (turn_id, mid, bidx);
+        let entry = blocks.entry(key.clone()).or_insert_with(|| {
+            order.push(key);
+            (true, String::new())
+        });
+        if op == "start" && block.as_deref() != Some("text") {
+            entry.0 = false;
+        } else if op == "delta"
+            && let Some(t) = text
+        {
+            entry.1.push_str(&t);
+        }
+    }
+    for key in order {
+        let Some((is_text, buf)) = blocks.get(&key) else {
+            continue;
+        };
+        let live = buf.trim();
+        if *is_text && !live.is_empty() && (want.starts_with(live) || live.starts_with(want)) {
+            tx.execute(
+                "delete from live_frames where conversation_id = $1 and turn_id = $2 and message_id = $3 and block_index = $4",
+                &[&conversation, &key.0, &key.1, &key.2],
+            )
+            .await?;
+            break;
+        }
     }
     Ok(())
 }

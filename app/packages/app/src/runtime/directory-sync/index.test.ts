@@ -1558,6 +1558,7 @@ it("fills every cached workspace beneath live updates received during the SQLite
           activityAt: null,
           statusEnteredAt: null,
           nextScheduleAt: null,
+          frozen: null,
         },
       },
     });

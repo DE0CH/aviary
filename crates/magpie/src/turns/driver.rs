@@ -706,7 +706,7 @@ async fn step_starting(d: &Driver, conversation: Uuid, turn: Uuid, s: &Sandbox) 
             Seen::Answer,
         )
         .await?;
-        if s.phase == Some(HermitPhase::Approval) {
+        if s.phase == Some(HermitPhase::Approval) || s.state == SandboxState::Frozen {
             t.execute(
                 "update turns set deadline = greatest(deadline, now() + make_interval(secs => $2)) where id = $1",
                 &[&tr.id, &secs(limits::ADMIT_TIMEOUT)],

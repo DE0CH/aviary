@@ -4431,7 +4431,8 @@ async fn an_antigravity_acp_turn_handles_effort_steering_cancel_and_background_h
             s["state"] == "running"
                 && s["harness"] == "antigravity"
                 && s["providerSessionId"] == "agy-conv-real-1"
-                && s["transcriptPath"] == "antigravity/brain/agy-conv-real-1/.system_generated/logs/transcript.jsonl"
+                && s["transcriptPath"]
+                    == "antigravity/brain/agy-conv-real-1/.system_generated/logs/transcript_full.jsonl"
                 && s["commands"].as_array().is_some_and(|c| c.len() == 2)
         }),
         "{states1:#?}"

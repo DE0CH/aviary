@@ -698,6 +698,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .sandbox_project_messages(param_uuid(&f, "otherId"), &query::<SandboxProjectMessagesQuery>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
+        "wake_conversation" => c
+            .person(PERSON)
+            .wake_conversation(param_uuid(&f, "id"))
+            .await
+            .map(|()| Value::Null),
         other => panic!("no client call for route {other}"),
     }
 }

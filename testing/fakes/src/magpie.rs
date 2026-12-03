@@ -2210,6 +2210,10 @@ impl Server for FakeMagpie {
         scripted!(self, "stop_task", ctx, params, None, Some(json!({})), unit)
     }
 
+    async fn wake_conversation(&self, ctx: Ctx, id_: Uuid) -> Result<(), ApiError> {
+        scripted!(self, "wake_conversation", ctx, id(id_), None, Some(json!({})), unit)
+    }
+
     async fn conversation_schedules(&self, ctx: Ctx, id_: Uuid) -> Result<SchedulesList, ApiError> {
         scripted!(self, "conversation_schedules", ctx, id(id_), None, None, typed)
     }
