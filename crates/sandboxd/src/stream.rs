@@ -75,6 +75,7 @@ pub fn sink_main(args: &[String]) -> i32 {
             }
         }
     };
+    drop(l);
     let _ = conn.set_nonblocking(false);
     let _ = conn.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1))));
     let mut buf = [0u8; BUF];

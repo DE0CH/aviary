@@ -1,0 +1,235 @@
+/**
+ * @vitest-environment jsdom
+ */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+interface RecordedAnimation {
+  kind: "spring" | "timing";
+  to: number;
+  done?: (finished?: boolean) => void;
+}
+
+const animState = vi.hoisted(() => ({
+  animations: [] as RecordedAnimation[],
+  lastOnLayout: null as null | ((e: { nativeEvent: { layout: { height: number } } }) => void),
+  sharedValues: [] as Array<{ value: number }>,
+  reduceMotion: false,
+}));
+
+vi.mock("react-native", () => ({
+  View: ({
+    children,
+    onLayout,
+    testID,
+  }: React.PropsWithChildren<{
+    onLayout?: (e: { nativeEvent: { layout: { height: number } } }) => void;
+    testID?: string;
+  }>) => {
+    if (onLayout) animState.lastOnLayout = onLayout;
+    return React.createElement("div", { "data-testid": testID }, children);
+  },
+}));
+
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    View: ({
+      children,
+      testID,
+      pointerEvents,
+    }: React.PropsWithChildren<{ testID?: string; pointerEvents?: string }>) =>
+      React.createElement(
+        "div",
+        { "data-testid": testID, "data-pointer-events": pointerEvents },
+        children,
+      ),
+  },
+  Easing: { out: (x: unknown) => x, cubic: {} },
+  runOnJS: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
+  useAnimatedReaction: () => {},
+  useAnimatedStyle: (fn: () => unknown) => fn(),
+  useReducedMotion: () => animState.reduceMotion,
+  useSharedValue: (initial: number) => {
+    const sv = { value: initial };
+    animState.sharedValues.push(sv);
+    return sv;
+  },
+  withSpring: (to: number, _cfg: unknown, done?: (finished?: boolean) => void) => {
+    animState.animations.push({ kind: "spring", to, done });
+    return to;
+  },
+  withTiming: (to: number, _cfg: unknown, done?: (finished?: boolean) => void) => {
+    animState.animations.push({ kind: "timing", to, done });
+    return to;
+  },
+}));
+
+vi.stubGlobal("React", React);
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+import { EaseHeight } from "./ease-height.tsx";
+
+describe("EaseHeight (native)", () => {
+  let container: HTMLElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    animState.animations = [];
+    animState.lastOnLayout = null;
+    animState.sharedValues = [];
+    animState.reduceMotion = false;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("reverses smoothly when re-opened mid-close without firing onLeft", () => {
+    const onLeft = vi.fn();
+    const animatingChanges: boolean[] = [];
+
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving={false}
+          onLeft={onLeft}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+          testID="details"
+        >
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    expect(animatingChanges).toEqual([true]);
+
+    // First layout measures 180px and springs open
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 180 } } });
+    });
+    expect(animState.animations).toHaveLength(1);
+    expect(animState.animations[0]?.to).toBe(180);
+
+    // User taps to close mid-open (before open animation finishes)
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving
+          onLeft={onLeft}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+          testID="details"
+        >
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    expect(animState.animations).toHaveLength(2);
+    expect(animState.animations[1]?.to).toBe(0);
+    // Still continuously animating (anchor stayed locked)
+    expect(animatingChanges).toEqual([true]);
+    expect(container.querySelector('[data-testid="details"]')?.getAttribute("data-pointer-events")).toBe(
+      "none",
+    );
+
+    const closeAnim = animState.animations[1]!;
+
+    // User taps again to re-open mid-close!
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving={false}
+          onLeft={onLeft}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+          testID="details"
+        >
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    // Must immediately start springing back to the remembered 180px height
+    expect(animState.animations).toHaveLength(3);
+    expect(animState.animations[2]?.to).toBe(180);
+
+    // Even if a stale close callback fires (cancelled or racing), onLeft MUST NOT run
+    // and animating must stay true until the re-open animation settles.
+    act(() => {
+      closeAnim.done?.(false);
+      closeAnim.done?.(true);
+    });
+    expect(onLeft).not.toHaveBeenCalled();
+    expect(animatingChanges).toEqual([true]);
+
+    // Settling the re-open animation ends animating cleanly
+    act(() => {
+      animState.animations[2]?.done?.(true);
+    });
+    expect(animatingChanges.at(-1)).toBe(false);
+    expect(onLeft).not.toHaveBeenCalled();
+  });
+
+  it("calls onLeft once a close animation finishes undisturbed", () => {
+    const onLeft = vi.fn();
+
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero leaving={false} onLeft={onLeft}>
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 120 } } });
+    });
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero leaving onLeft={onLeft}>
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    expect(animState.animations[1]?.to).toBe(0);
+    act(() => {
+      animState.animations[1]?.done?.(true);
+    });
+    expect(onLeft).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops clipping after initial arrival when unclipWhenSettled is true", () => {
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="follow" fromZero unclipWhenSettled>
+          <span>live tool row</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 40 } } });
+    });
+    expect(animState.animations).toHaveLength(1);
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+    // Subsequent child height changes (e.g. expanding tool details) must NOT trigger an outer spring
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 240 } } });
+    });
+    expect(animState.animations).toHaveLength(1);
+  });
+});

@@ -1924,7 +1924,21 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   if (isExpanded && !detailsMounted) setDetailsMounted(true);
   const detailsShown = isExpanded || (!isWeb && detailsMounted);
   const detailContent = hasDetailContent && detailsShown ? renderDetails?.() : null;
-  const hideDetails = useCallback(() => setDetailsMounted(false), []);
+  const isExpandedRef = useRef(isExpanded);
+  isExpandedRef.current = isExpanded;
+  const hideDetails = useCallback(() => {
+    if (!isExpandedRef.current) setDetailsMounted(false);
+  }, []);
+  const handleDetailsAnimatingChange = useCallback(
+    (animating: boolean) => {
+      if (animating) {
+        rowAnchor?.beginAnchor();
+      } else {
+        rowAnchor?.endAnchor();
+      }
+    },
+    [rowAnchor],
+  );
   const handleToggle = useCallback(() => {
     stopFollowing?.("opened-details");
     onToggle?.();
@@ -2227,6 +2241,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           leaving={!isExpanded}
           onLeft={hideDetails}
           onHeightDelta={rowAnchor?.keepTop}
+          onAnimatingChange={rowAnchor ? handleDetailsAnimatingChange : undefined}
         >
           <Pressable
             ref={detailWrapperRef}

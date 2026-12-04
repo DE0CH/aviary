@@ -13,11 +13,47 @@ export type HeightMotion =
 
 export const EASE_DURATION_MS = 240;
 
-/** The follow spring keeps up with a stream without overshoot; the open spring settles a little, as iOS's disclosure. */
+/**
+ * The follow spring keeps up with a stream without overshoot; the open spring snaps cleanly without
+ * overshoot or a long invisible settling tail (which previously bounced scroll on close and delayed
+ * unmount/interrupts by several hundred ms).
+ */
 export const SPRINGS = {
-  follow: { damping: 26, stiffness: 220, mass: 1, overshootClamping: true },
-  open: { damping: 22, stiffness: 260, mass: 1, overshootClamping: false },
+  follow: {
+    damping: 26,
+    stiffness: 220,
+    mass: 1,
+    overshootClamping: true,
+    restDisplacementThreshold: 0.5,
+    restSpeedThreshold: 5,
+  },
+  open: {
+    damping: 28,
+    stiffness: 320,
+    mass: 1,
+    overshootClamping: true,
+    restDisplacementThreshold: 0.5,
+    restSpeedThreshold: 5,
+  },
 } as const;
+
+/**
+ * Next scroll offset for an inverted chat list holding a growing/shrinking row's header still.
+ * Clamps at 0 (no negative rubber-band overscroll on close) and at maxOffset when content/viewport
+ * are measured (no rubber-band overscroll past the top of a short conversation).
+ */
+export function nextAnchoredScrollOffset(input: {
+  current: number;
+  delta: number;
+  contentHeight: number;
+  viewportHeight: number;
+}): number {
+  "worklet";
+  const raw = Math.max(0, input.current + input.delta);
+  if (input.viewportHeight <= 0) return raw;
+  const maxOffset = Math.max(0, input.contentHeight - input.viewportHeight);
+  return Math.min(raw, maxOffset);
+}
 
 export interface HeightChange {
   /** The content's height, or 0 for an item that is going. */

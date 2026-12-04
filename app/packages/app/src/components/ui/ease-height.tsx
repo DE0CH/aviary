@@ -7,7 +7,7 @@
  * Until its first layout the content is in normal flow, so a row that was already there never shows a blank frame;
  * after it, the content is measured in an absolutely placed wrapper and the clip around it animates its height.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
   Easing,
@@ -33,6 +33,10 @@ export interface EaseHeightProps {
   onLeft?: () => void;
   /** Each frame's change of height, on the UI thread (a list keeps the row's top still with it). Must be a worklet. */
   onHeightDelta?: (delta: number) => void;
+  /** Called on JS when an open/close height animation begins or settles. */
+  onAnimatingChange?: (animating: boolean) => void;
+  /** Return to normal flow (unclipped) once the initial open/arrival animation settles. */
+  unclipWhenSettled?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -45,54 +49,144 @@ export function EaseHeight({
   leaving = false,
   onLeft,
   onHeightDelta,
+  onAnimatingChange,
+  unclipWhenSettled = false,
   style,
   testID,
 }: EaseHeightProps) {
   const reduceMotion = useReducedMotion();
   const height = useSharedValue(0);
+  const lastReportedHeight = useSharedValue(0);
   const [clipped, setClipped] = useState(fromZero);
   const first = useRef(true);
+  const measuredHeightRef = useRef<number | null>(null);
+  const leavingRef = useRef(leaving);
+  const onLeftRef = useRef(onLeft);
+  const onAnimatingChangeRef = useRef(onAnimatingChange);
+  const isAnimatingRef = useRef(false);
+  const animGenRef = useRef(0);
 
-  const go = (to: number, then?: () => void) => {
-    const motion = heightMotion({ to, first: first.current, fromZero, curve, reduceMotion });
+  onLeftRef.current = onLeft;
+  onAnimatingChangeRef.current = onAnimatingChange;
+
+  const setAnimating = (next: boolean) => {
+    if (isAnimatingRef.current === next) return;
+    isAnimatingRef.current = next;
+    onAnimatingChangeRef.current?.(next);
+  };
+
+  const onOpenSettled = (gen: number) => {
+    if (gen !== animGenRef.current) return;
+    setAnimating(false);
+    if (unclipWhenSettled && !leavingRef.current) {
+      setClipped(false);
+    }
+  };
+
+  const onCloseSettled = (gen: number) => {
+    if (gen !== animGenRef.current) return;
+    setAnimating(false);
+    if (leavingRef.current) {
+      onLeftRef.current?.();
+    }
+  };
+
+  const go = (to: number, closing = false) => {
+    const target = Math.max(0, to);
+    const motion = heightMotion({ to: target, first: first.current, fromZero, curve, reduceMotion });
+    const wasFirst = first.current;
     first.current = false;
-    const done = then
+    const gen = ++animGenRef.current;
+    const done = closing
       ? (finished?: boolean) => {
           "worklet";
-          if (finished) runOnJS(then)();
+          if (finished) runOnJS(onCloseSettled)(gen);
         }
-      : undefined;
+      : (finished?: boolean) => {
+          "worklet";
+          if (finished) runOnJS(onOpenSettled)(gen);
+        };
     if (motion.kind === "set") {
       height.value = motion.to;
-      then?.();
+      if (wasFirst && !fromZero) {
+        lastReportedHeight.value = motion.to;
+      }
+      if (closing) {
+        onCloseSettled(gen);
+      } else {
+        onOpenSettled(gen);
+      }
     } else if (motion.kind === "timing") {
+      setAnimating(true);
       height.value = withTiming(motion.to, { duration: motion.duration, easing: Easing.out(Easing.cubic) }, done);
     } else {
+      setAnimating(true);
       height.value = withSpring(motion.to, SPRINGS[motion.spring], done);
     }
   };
 
+  // Mark animating before first paint when opening from zero so the list can pause
+  // maintainVisibleContentPosition before the first animated height frame commits.
+  useLayoutEffect(() => {
+    if (fromZero && !leaving && !reduceMotion) {
+      setAnimating(true);
+    }
+    return () => {
+      setAnimating(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount/unmount lifecycle only
+  }, []);
+
   const onLayout = (event: LayoutChangeEvent) => {
-    if (leaving) return;
-    go(event.nativeEvent.layout.height);
-    if (!clipped) setClipped(true);
+    const nextHeight = event.nativeEvent.layout.height;
+    measuredHeightRef.current = nextHeight;
+    if (leavingRef.current) return;
+    if (unclipWhenSettled && !first.current && !clipped) return;
+    go(nextHeight);
+    if (!clipped && !unclipWhenSettled) setClipped(true);
   };
 
-  useEffect(() => {
-    if (leaving) go(0, onLeft);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when it starts leaving
+  useLayoutEffect(() => {
+    const wasLeaving = leavingRef.current;
+    leavingRef.current = leaving;
+    if (leaving) {
+      go(0, true);
+    } else if (wasLeaving && measuredHeightRef.current !== null) {
+      // Interrupted mid-close (re-opened before unmount): immediately reverse from current height.
+      go(measuredHeightRef.current, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when leaving toggles
   }, [leaving]);
 
+  useEffect(() => {
+    if (!leaving && unclipWhenSettled && !first.current && !isAnimatingRef.current && clipped) {
+      setClipped(false);
+    }
+  }, [clipped, leaving, unclipWhenSettled]);
+
   useAnimatedReaction(
-    () => height.value,
+    () => Math.max(0, height.value),
     (now, before) => {
-      if (onHeightDelta && before !== null && now !== before) onHeightDelta(now - before);
+      if (before === null) {
+        lastReportedHeight.value = now;
+        return;
+      }
+      const delta = now - lastReportedHeight.value;
+      lastReportedHeight.value = now;
+      if (onHeightDelta && delta !== 0) onHeightDelta(delta);
     },
   );
 
-  const clipStyle = useAnimatedStyle(() => (clipped ? { height: height.value } : {}), [clipped]);
+  const clipStyle = useAnimatedStyle(
+    () => (clipped ? { height: Math.max(0, height.value) } : {}),
+    [clipped],
+  );
   return (
-    <Animated.View style={[clipped ? CLIP : null, style, clipStyle]} testID={testID}>
+    <Animated.View
+      style={[clipped ? CLIP : null, style, clipStyle]}
+      pointerEvents={leaving ? "none" : "auto"}
+      testID={testID}
+    >
       <View onLayout={onLayout} style={clipped ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : null}>
         {children}
       </View>

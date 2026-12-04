@@ -21,6 +21,7 @@ pub const RECEIVING: u8 = 2;
 
 const PORT_MIN: u16 = 7100;
 const PORT_MAX: u16 = 7199;
+const PORT_COUNT: usize = (PORT_MAX - PORT_MIN + 1) as usize;
 /// the restore listens on 127.0.0.1:<port + this>; the relay on <overlay address>:<port>
 const RESTORE_PORT_OFFSET: u16 = 1000;
 /// The migrate-relay's own limit, seconds (relay.rs: the whole receive, from the relay's start to End delivered).
@@ -128,9 +129,36 @@ pub struct Sandboxes {
     cv: Condvar,
     migs: Mutex<&'static mut [Mig]>,
     mcv: Condvar,
+    /// In-flight migration/freeze/thaw port reservations (PORT_MIN..=PORT_MAX), so concurrent
+    /// `freeze`, `thaw`, and `receive` operations on the same host never collide on the same port.
+    ports: Mutex<[bool; PORT_COUNT]>,
     sends: Mutex<usize>,
     pub pulls: Pulls,
     max: usize,
+}
+
+/// RAII reservation of a migration/freeze/thaw port in `PORT_MIN..=PORT_MAX`.
+struct PortLease<'a> {
+    ports: &'a Mutex<[bool; PORT_COUNT]>,
+    port: u16,
+}
+
+impl Drop for PortLease<'_> {
+    fn drop(&mut self) {
+        let mut p = self.ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        p[usize::from(self.port - PORT_MIN)] = false;
+    }
+}
+
+/// Reserves the lowest free port in `PORT_MIN..=PORT_MAX` not held by another in-flight lease or an
+/// active receive entry in `slots`.
+fn reserve_port<'a>(ports: &'a Mutex<[bool; PORT_COUNT]>, slots: &[Slot]) -> Res<PortLease<'a>> {
+    let mut reserved = ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let port = (PORT_MIN..=PORT_MAX)
+        .find(|p| !reserved[usize::from(*p - PORT_MIN)] && !slots.iter().any(|s| s.used && s.entry.port == *p))
+        .ok_or_else(|| Error::new(503, "no free migration port"))?;
+    reserved[usize::from(port - PORT_MIN)] = true;
+    Ok(PortLease { ports, port })
 }
 
 /// Holding the operation lock of one sandbox name (KeyedLock in the Node code).
@@ -175,6 +203,7 @@ impl Sandboxes {
             cv: Condvar::new(),
             migs: Mutex::new(migs),
             mcv: Condvar::new(),
+            ports: Mutex::new([false; PORT_COUNT]),
             sends: Mutex::new(0),
             pulls: Pulls::new(),
             max: cfg.limits.max_sandboxes,
@@ -822,11 +851,9 @@ impl Sandboxes {
         Ok(())
     }
 
-    fn free_port(&self) -> Res<u16> {
+    fn alloc_port(&self) -> Res<PortLease<'_>> {
         let t = self.table();
-        (PORT_MIN..=PORT_MAX)
-            .find(|p| !t.iter().any(|s| s.used && s.entry.port == *p))
-            .ok_or_else(|| Error::new(503, "no free migration port"))
+        reserve_port(&self.ports, &t)
     }
 
     /// `POST …/pause` (jarvis4 docs/PLAN-fabric.md): `runsc pause` suspends it here, its memory and processes kept;
@@ -908,9 +935,10 @@ impl Sandboxes {
         self.set_sending(&lk, true);
         let _sending = Sending { s: self, lk: &lk };
         let t0 = mono_ms();
-        let port = self.free_port()? + RESTORE_PORT_OFFSET;
+        let port_lease = self.alloc_port()?;
+        let sink_port = port_lease.port + RESTORE_PORT_OFFSET;
         let mut sink_at: Str<32> = Str::new();
-        let _ = write!(sink_at, "127.0.0.1:{port}");
+        let _ = write!(sink_at, "127.0.0.1:{sink_port}");
         let aws_env = t.aws_env();
         let aws: [&str; 4] = [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str()];
         let seal_env = t.seal_env();
@@ -919,6 +947,17 @@ impl Sandboxes {
             (&["/proc/self/exe", "seal"], &[seal_env.as_str()]),
             (&["/proc/self/exe", "s3-put", t.object.as_str()], &aws),
         ])?;
+        let listen_until = mono_ms() + 5_000;
+        while !listening(sink_port) {
+            if mono_ms() >= listen_until {
+                mem.abort();
+                return Err(err!(
+                    409,
+                    "the freeze failed before the sandbox stopped: stream-sink did not start listening on {sink_at}"
+                ));
+            }
+            crate::util::sleep_ms(20);
+        }
         let mut a = [""; 40];
         let argv = runsc::argv(
             &mut a,
@@ -953,6 +992,7 @@ impl Sandboxes {
         if let Err(x) = mem.finish(5 * 60_000) {
             return Err(lost(self, x.msg.as_str()));
         }
+        drop(port_lease);
         // a checkpoint of a paused sandbox leaves it paused (runsc precopy-20261102.1; a running one it stops): it is
         // recorded, so it goes before its filesystems come off
         if e.paused {
@@ -1018,7 +1058,8 @@ impl Sandboxes {
                 return Err(err!(502, "the frozen scratch file is not {name}'s"));
             }
             let bundle = self.prepare(spec, true, sc)?;
-            let port = self.free_port()? + RESTORE_PORT_OFFSET;
+            let port_lease = self.alloc_port()?;
+            let port = port_lease.port + RESTORE_PORT_OFFSET;
             let mut listen: Str<32> = Str::new();
             let _ = write!(listen, "127.0.0.1:{port}");
             let dir = path!("/run/sbx/ckpt/in-{name}");
@@ -1135,7 +1176,8 @@ impl Sandboxes {
             i
         };
         let r = (|| -> Res<(u16, i32)> {
-            let port = self.free_port()?;
+            let port_lease = self.alloc_port()?;
+            let port = port_lease.port;
             let bundle = self.prepare(spec, false, sc)?;
             let conf = crate::storage::rsyncd_conf(name, self.cfg.host_cidr.as_str(), sc.big)?;
             let dir = path!("/run/sbx/ckpt/in-{name}");
@@ -1159,6 +1201,7 @@ impl Sandboxes {
                 orphan: false,
             };
             self.save(&lk, &e, sc.big)?;
+            drop(port_lease);
             let out = log_file(name, true)?;
             let err = log_file(name, false)?;
             let mut listen: Str<32> = Str::new();
@@ -1970,5 +2013,25 @@ mod tests {
         assert!(listening(port));
         drop(l);
         assert!(!listening(1));
+    }
+
+    #[test]
+    fn concurrent_freezes_reserve_distinct_ports_and_release_on_drop() {
+        let ports = Mutex::new([false; PORT_COUNT]);
+        // SAFETY: Slot implements Zeroed; all-zero bytes are a valid Slot.
+        let mut slot: Slot = unsafe { core::mem::zeroed() };
+        slot.used = true;
+        slot.entry.port = PORT_MIN; // already held by an active receive
+        let slots = [slot];
+
+        let a = reserve_port(&ports, &slots).ok().unwrap();
+        let b = reserve_port(&ports, &slots).ok().unwrap();
+        assert_eq!(a.port, PORT_MIN + 1, "skips port already in slots");
+        assert_eq!(b.port, PORT_MIN + 2, "concurrent lease gets a distinct port");
+
+        drop(a);
+        let c = reserve_port(&ports, &slots).ok().unwrap();
+        assert_eq!(c.port, PORT_MIN + 1, "dropped lease is reused");
+        drop((b, c));
     }
 }

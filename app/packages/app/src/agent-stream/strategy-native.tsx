@@ -46,7 +46,13 @@ import {
 } from "./history-start-pagination";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import { EaseHeight } from "@/components/ui/ease-height";
-import Animated, { scrollTo, useAnimatedRef, useScrollViewOffset } from "react-native-reanimated";
+import { nextAnchoredScrollOffset } from "@/components/ui/ease-height-motion";
+import Animated, {
+  scrollTo,
+  useAnimatedRef,
+  useScrollViewOffset,
+  useSharedValue,
+} from "react-native-reanimated";
 import { RowAnchorContext, type RowAnchor } from "./row-anchor";
 import {
   createHistoryStartSettleScheduler,
@@ -102,6 +108,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // the same list for the UI thread: a row that grows keeps its top still (row-anchor.tsx)
   const animatedListRef = useAnimatedRef<FlatList<StreamItem>>();
   const scrollOffset = useScrollViewOffset(animatedListRef);
+  const anchorOffset = useSharedValue<number | null>(null);
+  const isUserDraggingSV = useSharedValue(false);
+  const contentHeightSV = useSharedValue(0);
+  const viewportHeightSV = useSharedValue(0);
+  const activeAnchorsRef = useRef(0);
+  const [isRowAnchoring, setIsRowAnchoring] = useState(false);
   const setListRef = useCallback(
     (list: FlatList<StreamItem> | null) => {
       flatListRef.current = list;
@@ -251,6 +263,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const scrollToBottom = useCallback(
     (animated: boolean) => {
+      anchorOffset.value = null;
       programmaticScrollEventBudgetRef.current = 3;
       flatListRef.current?.scrollToOffset({
         offset: 0,
@@ -269,7 +282,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       };
       onNearBottomChange(true);
     },
-    [onNearBottomChange],
+    [anchorOffset, onNearBottomChange],
   );
 
   const bottomAnchorController = useBottomAnchorController({
@@ -293,8 +306,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
   // Android's maintainVisibleContentPosition ignores the list inversion transform and
   // fights the controller's offset-zero correction while the live header grows.
+  // Also pause it on iOS while a row is actively animating open/closed under rowAnchor.keepTop:
+  // otherwise iOS's RCTScrollViewComponentView double-adjusts contentOffset.y for rows in
+  // ListHeaderComponent (segments.liveHead) or partially below the fold.
   const maintainVisibleContentPosition =
-    Platform.OS === "android" && bottomAnchorController.mode === "sticky-bottom"
+    isRowAnchoring || (Platform.OS === "android" && bottomAnchorController.mode === "sticky-bottom")
       ? undefined
       : DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION;
   const topOverlayInset = useStreamTopOverlayInset();
@@ -338,6 +354,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
     scrollOffsetYRef.current = 0;
     isUserScrollActiveRef.current = false;
+    isUserDraggingSV.value = false;
+    anchorOffset.value = null;
+    contentHeightSV.value = 0;
+    viewportHeightSV.value = 0;
+    activeAnchorsRef.current = 0;
+    setIsRowAnchoring(false);
     clearPendingUserScrollEnd();
     clearNativeViewportSettling();
     isNativeViewportSettlingRef.current = false;
@@ -355,7 +377,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       historyStartSettleSchedulerRef.current?.cancel();
       historyStartSettleSchedulerRef.current = null;
     };
-  }, [agentId, clearNativeViewportSettling, clearPendingUserScrollEnd, evaluateHistoryStart]);
+  }, [
+    agentId,
+    anchorOffset,
+    clearNativeViewportSettling,
+    clearPendingUserScrollEnd,
+    contentHeightSV,
+    evaluateHistoryStart,
+    isUserDraggingSV,
+    viewportHeightSV,
+  ]);
 
   useEffect(() => () => clearNativeViewportSettling(), [clearNativeViewportSettling]);
 
@@ -437,6 +468,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     clearPendingUserScrollEnd();
     isUserScrollActiveRef.current = true;
+    isUserDraggingSV.value = true;
+    anchorOffset.value = null;
     scrollKeyboardDismiss.onScrollBeginDrag(event);
     bottomAnchorController.beginUserScroll();
     const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
@@ -457,6 +490,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     userScrollEndFrameIdRef.current = requestAnimationFrame(() => {
       userScrollEndFrameIdRef.current = null;
       isUserScrollActiveRef.current = false;
+      isUserDraggingSV.value = false;
       bottomAnchorController.endUserScroll({ isNearBottom });
     });
   });
@@ -475,6 +509,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       const isNearBottom = isScrollEventNearBottom(event);
       clearPendingUserScrollEnd();
       isUserScrollActiveRef.current = false;
+      isUserDraggingSV.value = false;
       bottomAnchorController.endUserScroll({ isNearBottom });
     },
   );
@@ -484,6 +519,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     const previousViewportHeight = streamViewportMetricsRef.current.viewportHeight;
     const viewportWidth = Math.max(0, event.nativeEvent.layout.width);
     const viewportHeight = Math.max(0, event.nativeEvent.layout.height);
+    viewportHeightSV.value = viewportHeight;
     const viewportChanged =
       (previousViewportWidth > 0 && previousViewportWidth !== viewportWidth) ||
       (previousViewportHeight > 0 && previousViewportHeight !== viewportHeight);
@@ -509,6 +545,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const handleContentSizeChange = useStableEvent((_width: number, height: number) => {
     const previousContentHeight = streamViewportMetricsRef.current.contentHeight;
     const nextContentHeight = Math.max(0, height);
+    if (activeAnchorsRef.current === 0) {
+      contentHeightSV.value = nextContentHeight;
+    }
     streamViewportMetricsRef.current = {
       ...streamViewportMetricsRef.current,
       containerKey: "native-virtualized",
@@ -557,12 +596,49 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const rowAnchor = useMemo<RowAnchor>(
     () => ({
+      beginAnchor: () => {
+        activeAnchorsRef.current += 1;
+        if (activeAnchorsRef.current === 1) {
+          setIsRowAnchoring(true);
+        }
+      },
+      endAnchor: () => {
+        activeAnchorsRef.current = Math.max(0, activeAnchorsRef.current - 1);
+        if (activeAnchorsRef.current === 0) {
+          anchorOffset.value = null;
+          contentHeightSV.value = streamViewportMetricsRef.current.contentHeight;
+          setIsRowAnchoring(false);
+        }
+      },
       keepTop: (delta: number) => {
         "worklet";
-        scrollTo(animatedListRef, 0, scrollOffset.value + delta, false);
+        if (isUserDraggingSV.value) {
+          anchorOffset.value = null;
+          return;
+        }
+        const base =
+          anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
+        if (contentHeightSV.value > 0) {
+          contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
+        }
+        const next = nextAnchoredScrollOffset({
+          current: base,
+          delta,
+          contentHeight: contentHeightSV.value,
+          viewportHeight: viewportHeightSV.value,
+        });
+        anchorOffset.value = next;
+        scrollTo(animatedListRef, 0, next, false);
       },
     }),
-    [animatedListRef, scrollOffset],
+    [
+      anchorOffset,
+      animatedListRef,
+      contentHeightSV,
+      isUserDraggingSV,
+      scrollOffset,
+      viewportHeightSV,
+    ],
   );
 
   const liveHeaderContent = useMemo(() => {
@@ -570,7 +646,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     // the memo invoke them again when that state changes.
     void liveHeadRowRevision;
     const liveHeadRows = segments.liveHead.map((item, index) => (
-      <LiveRow key={item.id} watching={watchingRef}>
+      <LiveRow key={item.id} kind={item.kind} watching={watchingRef}>
         {renderLiveHeadRow(item, index, segments.liveHead)}
       </LiveRow>
     ));
@@ -684,10 +760,25 @@ export function createNativeStreamStrategy(): StreamStrategy {
  * (Deyao, 2026-11-20, chosen from mocks). A row that arrives while the person watches rises in from zero; one that
  * was already there shows at its height.
  */
-function LiveRow({ watching, children }: { watching: { current: boolean }; children: ReactNode }) {
+function LiveRow({
+  kind,
+  watching,
+  children,
+}: {
+  kind: StreamItem["kind"];
+  watching: { current: boolean };
+  children: ReactNode;
+}) {
   const [arrived] = useState(() => watching.current);
+  // Tool calls, thoughts and todo lists animate their own details with EaseHeight; keeping a
+  // second outer EaseHeight spring around them lags behind keepTop and makes the page jump.
+  // Ease them in once on live arrival, then leave them in normal flow.
+  const selfAnimated = kind === "tool_call" || kind === "thought" || kind === "todo_list";
+  if (selfAnimated && !arrived) {
+    return <Fragment>{children}</Fragment>;
+  }
   return (
-    <EaseHeight pin="top" curve="follow" fromZero={arrived}>
+    <EaseHeight pin="top" curve="follow" fromZero={arrived} unclipWhenSettled={selfAnimated}>
       {children}
     </EaseHeight>
   );

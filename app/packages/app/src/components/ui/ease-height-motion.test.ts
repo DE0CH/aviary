@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heightMotion, withLeaving } from "./ease-height-motion";
+import { heightMotion, nextAnchoredScrollOffset, SPRINGS, withLeaving } from "./ease-height-motion";
 
 describe("heightMotion", () => {
   const base = { to: 120, first: false, fromZero: false, curve: "ease" as const, reduceMotion: false };
@@ -54,5 +54,68 @@ describe("withLeaving", () => {
   it("keeps the newest copy of an item that is still there", () => {
     const shown = [{ item: { id: "a", v: 1 }, leaving: false }];
     expect(withLeaving(shown, [{ id: "a", v: 2 }], (x) => x.id)).toEqual([{ item: { id: "a", v: 2 }, leaving: false }]);
+  });
+});
+
+describe("SPRINGS", () => {
+  it("clamps overshoot and settles cleanly without a long sub-pixel tail", () => {
+    expect(SPRINGS.open.overshootClamping).toBe(true);
+    expect(SPRINGS.follow.overshootClamping).toBe(true);
+    expect(SPRINGS.open.restDisplacementThreshold).toBeGreaterThanOrEqual(0.5);
+    expect(SPRINGS.open.restSpeedThreshold).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("nextAnchoredScrollOffset", () => {
+  it("adds delta inside scrollable bounds", () => {
+    expect(
+      nextAnchoredScrollOffset({
+        current: 120,
+        delta: 45,
+        contentHeight: 2000,
+        viewportHeight: 800,
+      }),
+    ).toBe(165);
+  });
+
+  it("never scrolls negative when closing near the bottom", () => {
+    expect(
+      nextAnchoredScrollOffset({
+        current: 10,
+        delta: -40,
+        contentHeight: 2000,
+        viewportHeight: 800,
+      }),
+    ).toBe(0);
+  });
+
+  it("clamps to maxOffset on short conversations so it never enters rubber-band overscroll", () => {
+    expect(
+      nextAnchoredScrollOffset({
+        current: 0,
+        delta: 180,
+        contentHeight: 500,
+        viewportHeight: 800,
+      }),
+    ).toBe(0);
+    expect(
+      nextAnchoredScrollOffset({
+        current: 0,
+        delta: 180,
+        contentHeight: 900,
+        viewportHeight: 800,
+      }),
+    ).toBe(100);
+  });
+
+  it("falls back to non-negative clamping when viewport is not yet measured", () => {
+    expect(
+      nextAnchoredScrollOffset({
+        current: 0,
+        delta: 80,
+        contentHeight: 0,
+        viewportHeight: 0,
+      }),
+    ).toBe(80);
   });
 });

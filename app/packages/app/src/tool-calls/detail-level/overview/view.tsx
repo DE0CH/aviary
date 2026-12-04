@@ -40,12 +40,12 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
         contentContainerStyle={styles.content}
         nestedScrollEnabled
         showsVerticalScrollIndicator
-        onContentSizeChange={scrollToLatest}
+        onContentSizeChange={group.isLoading ? scrollToLatest : undefined}
       >
         <IndentRail>{children}</IndentRail>
       </ScrollView>
     ),
-    [children, scrollToLatest],
+    [children, group.isLoading, scrollToLatest],
   );
 
   // Opens in place on every screen, as a single tool call does (Deyao, 2026-11-20: no bottom sheet on a phone)
