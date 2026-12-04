@@ -132,19 +132,109 @@ async fn soak(length: Length, restart_every: u64) {
     assert!(agent[1..].iter().all(|l| l.starts_with("attach alive 1 ")), "{agent:?}");
     assert!(peak > 0 && peak < SUPERVISOR_RSS_BUDGET, "peak RSS {} KiB", peak / 1024);
     // flat: no supervisor process grew more than 8 MiB after its own warm-up, and every one was measured
-    assert!(
-        segments.iter().all(|s| s.baseline > 0),
-        "a segment shorter than the warm-up"
-    );
-    for s in &segments {
-        assert!(
-            s.last <= s.baseline + 8 * MIB,
-            "supervisor {} grew from {} to {}",
-            s.pid,
-            s.baseline,
-            s.last
-        );
+    if let Err(msg) = verify_segments(length, &segments) {
+        panic!("{msg}");
     }
+}
+
+fn verify_segments(length: Length, segments: &[Segment]) -> Result<(), String> {
+    let last_idx = segments.len().saturating_sub(1);
+    let mut checked = 0usize;
+    for (i, s) in segments.iter().enumerate() {
+        // A time-bounded soak may hit its deadline right after a restart, cutting only the final segment
+        // short of warm-up; every completed segment (and the final segment of a round-bounded soak) must
+        // reach warm-up and stay flat.
+        if matches!(length, Length::For(_)) && i == last_idx && s.baseline == 0 {
+            continue;
+        }
+        if s.baseline == 0 {
+            return Err("a segment shorter than the warm-up".into());
+        }
+        if s.last > s.baseline + 8 * MIB {
+            return Err(format!("supervisor {} grew from {} to {}", s.pid, s.baseline, s.last));
+        }
+        checked += 1;
+    }
+    if checked == 0 {
+        return Err("a segment shorter than the warm-up".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn time_bounded_soak_allows_unwarmed_trailing_segment() {
+    let segs = vec![
+        Segment {
+            pid: 1,
+            rounds: 4200,
+            baseline: 24 * MIB,
+            last: 25 * MIB,
+        },
+        Segment {
+            pid: 2,
+            rounds: 550,
+            baseline: 0,
+            last: 24 * MIB,
+        },
+    ];
+    assert_eq!(verify_segments(Length::For(Duration::from_secs(18_000)), &segs), Ok(()));
+}
+
+#[test]
+fn time_bounded_soak_rejects_unwarmed_completed_segment() {
+    let segs = vec![
+        Segment {
+            pid: 1,
+            rounds: 500,
+            baseline: 0,
+            last: 24 * MIB,
+        },
+        Segment {
+            pid: 2,
+            rounds: 4200,
+            baseline: 24 * MIB,
+            last: 25 * MIB,
+        },
+    ];
+    assert!(verify_segments(Length::For(Duration::from_secs(18_000)), &segs).is_err());
+}
+
+#[test]
+fn round_bounded_soak_rejects_unwarmed_trailing_segment() {
+    let segs = vec![
+        Segment {
+            pid: 1,
+            rounds: 60,
+            baseline: 24 * MIB,
+            last: 25 * MIB,
+        },
+        Segment {
+            pid: 2,
+            rounds: 10,
+            baseline: 0,
+            last: 24 * MIB,
+        },
+    ];
+    assert!(verify_segments(Length::Rounds(SOAK_ROUNDS), &segs).is_err());
+}
+
+#[test]
+fn rejects_growing_segment() {
+    let segs = vec![
+        Segment {
+            pid: 1,
+            rounds: 4200,
+            baseline: 24 * MIB,
+            last: 25 * MIB,
+        },
+        Segment {
+            pid: 2,
+            rounds: 2000,
+            baseline: 24 * MIB,
+            last: 33 * MIB,
+        },
+    ];
+    assert!(verify_segments(Length::For(Duration::from_secs(18_000)), &segs).is_err());
 }
 
 /// One supervisor process's RSS: the sample after its warm-up (in rounds) and the last one.
