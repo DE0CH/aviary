@@ -261,6 +261,18 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     [strategy],
   );
 
+  const lastReportedNearBottomRef = useRef<boolean | null>(null);
+  const reportNearBottomChange = useCallback(
+    (nextNearBottom: boolean) => {
+      if (lastReportedNearBottomRef.current === nextNearBottom) {
+        return;
+      }
+      lastReportedNearBottomRef.current = nextNearBottom;
+      onNearBottomChange(nextNearBottom);
+    },
+    [onNearBottomChange],
+  );
+
   const scrollToBottom = useCallback(
     (animated: boolean) => {
       anchorOffset.value = null;
@@ -280,9 +292,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         ...streamViewportMetricsRef.current,
         offsetY: 0,
       };
-      onNearBottomChange(true);
+      reportNearBottomChange(true);
     },
-    [anchorOffset, onNearBottomChange],
+    [anchorOffset, reportNearBottomChange],
   );
 
   const bottomAnchorController = useBottomAnchorController({
@@ -304,6 +316,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     },
     scrollToBottom,
   });
+  const {
+    prepareForStickyContentChange,
+    prepareForStickyViewportChange,
+    requestLocalAnchor,
+    stopFollowing,
+  } = bottomAnchorController;
   // Android's maintainVisibleContentPosition ignores the list inversion transform and
   // fights the controller's offset-zero correction while the live header grows.
   // Also pause it on iOS while a row is actively animating open/closed under rowAnchor.keepTop:
@@ -353,6 +371,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       contentMeasuredForKey: null,
     };
     scrollOffsetYRef.current = 0;
+    lastReportedNearBottomRef.current = null;
     isUserScrollActiveRef.current = false;
     isUserDraggingSV.value = false;
     anchorOffset.value = null;
@@ -364,9 +383,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     clearNativeViewportSettling();
     isNativeViewportSettlingRef.current = false;
     historyStartReadyRef.current = false;
-    const initialHistoryStartState = createHistoryStartPaginationState();
-    historyStartPaginationStateRef.current = initialHistoryStartState;
-    setHistoryStartPaginationState(initialHistoryStartState);
+    if (historyStartPaginationStateRef.current.status !== "dormant") {
+      const initialHistoryStartState = createHistoryStartPaginationState();
+      historyStartPaginationStateRef.current = initialHistoryStartState;
+      setHistoryStartPaginationState(initialHistoryStartState);
+    }
     const frame = requestAnimationFrame(() => {
       historyStartReadyRef.current = true;
       evaluateHistoryStart();
@@ -391,22 +412,22 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   useEffect(() => () => clearNativeViewportSettling(), [clearNativeViewportSettling]);
 
   useEffect(() => {
-    bottomAnchorController.prepareForStickyContentChange();
-  }, [bottomAnchorController, historyRows, segments.liveHead]);
+    prepareForStickyContentChange();
+  }, [historyRows, prepareForStickyContentChange, segments.liveHead]);
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
-        bottomAnchorController.requestLocalAnchor({
+        requestLocalAnchor({
           agentId,
           reason,
         });
       },
       prepareForViewportChange: () => {
-        bottomAnchorController.prepareForStickyViewportChange();
+        prepareForStickyViewportChange();
         markNativeViewportSettling();
       },
-      stopFollowing: (hint) => bottomAnchorController.stopFollowing(hint),
+      stopFollowing: (hint) => stopFollowing(hint),
     };
     viewportRef.current = handle;
     return () => {
@@ -414,7 +435,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, markNativeViewportSettling, viewportRef]);
+  }, [
+    agentId,
+    markNativeViewportSettling,
+    prepareForStickyViewportChange,
+    requestLocalAnchor,
+    stopFollowing,
+    viewportRef,
+  ]);
 
   const isScrollEventNearBottom = useStableEvent(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -446,7 +474,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
 
     const nearBottom = isScrollEventNearBottom(event);
-    onNearBottomChange(nearBottom);
+    reportNearBottomChange(nearBottom);
 
     evaluateHistoryStart();
 

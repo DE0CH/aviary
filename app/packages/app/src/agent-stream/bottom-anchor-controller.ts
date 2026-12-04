@@ -1,5 +1,5 @@
 import type { StopFollowingHint } from "./stop-following";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BottomAnchorTransportBehavior } from "./strategy";
 
 export type BottomAnchorMode = "sticky-bottom" | "detached";
@@ -786,43 +786,53 @@ export function useBottomAnchorController(input: {
     };
   }, []);
 
-  return {
-    mode,
-    requestLocalAnchor(request: BottomAnchorLocalRequest) {
-      driverRef.current?.requestLocalAnchor(request);
-    },
-    beginUserScroll() {
-      driverRef.current?.beginUserScroll();
-    },
-    endUserScroll(params: { isNearBottom: boolean }) {
-      driverRef.current?.endUserScroll(params);
-    },
-    stopFollowing(hint: StopFollowingHint) {
-      driverRef.current?.stopFollowing(hint);
-    },
-    handleViewportLayout() {},
-    handleViewportMetricsChange(params: {
-      previousViewportWidth: number;
-      viewportWidth: number;
-      previousViewportHeight: number;
-      viewportHeight: number;
-    }) {
-      driverRef.current?.handleViewportMetricsChange(params);
-    },
-    handleContentSizeChange(params: { previousContentHeight: number; contentHeight: number }) {
-      driverRef.current?.handleContentSizeChange(params);
-    },
-    prepareForStickyViewportChange() {
-      driverRef.current?.prepareForStickyViewportChange();
-    },
-    prepareForStickyContentChange() {
-      driverRef.current?.prepareForStickyContentChange();
-    },
-    handleScrollNearBottomChange(params: { nextIsNearBottom: boolean; scrollDelta: number }) {
-      driverRef.current?.handleScrollNearBottomChange(params);
-    },
-    reevaluate(animated = false) {
-      driverRef.current?.reevaluate(animated);
-    },
-  };
+  const actions = useMemo(
+    () => ({
+      requestLocalAnchor(request: BottomAnchorLocalRequest) {
+        driverRef.current?.requestLocalAnchor(request);
+      },
+      beginUserScroll() {
+        driverRef.current?.beginUserScroll();
+      },
+      endUserScroll(params: { isNearBottom: boolean }) {
+        driverRef.current?.endUserScroll(params);
+      },
+      stopFollowing(hint: StopFollowingHint) {
+        driverRef.current?.stopFollowing(hint);
+      },
+      handleViewportLayout() {},
+      handleViewportMetricsChange(params: {
+        previousViewportWidth: number;
+        viewportWidth: number;
+        previousViewportHeight: number;
+        viewportHeight: number;
+      }) {
+        driverRef.current?.handleViewportMetricsChange(params);
+      },
+      handleContentSizeChange(params: { previousContentHeight: number; contentHeight: number }) {
+        driverRef.current?.handleContentSizeChange(params);
+      },
+      prepareForStickyViewportChange() {
+        driverRef.current?.prepareForStickyViewportChange();
+      },
+      prepareForStickyContentChange() {
+        driverRef.current?.prepareForStickyContentChange();
+      },
+      handleScrollNearBottomChange(params: { nextIsNearBottom: boolean; scrollDelta: number }) {
+        driverRef.current?.handleScrollNearBottomChange(params);
+      },
+      reevaluate(animated = false) {
+        driverRef.current?.reevaluate(animated);
+      },
+    }),
+    [],
+  );
+
+  return useMemo(
+    () => ({
+      mode,
+      ...actions,
+    }),
+    [actions, mode],
+  );
 }
