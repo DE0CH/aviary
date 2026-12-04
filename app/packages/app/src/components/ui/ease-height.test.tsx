@@ -68,7 +68,7 @@ vi.mock("react-native-reanimated", () => ({
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
-import { EaseHeight } from "./ease-height.tsx";
+import { EaseHeight } from "./ease-height-native";
 
 describe("EaseHeight (native)", () => {
   let container: HTMLElement;
