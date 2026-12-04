@@ -53,6 +53,40 @@ pub const CLAUDE: Table = Table {
         "mcp-discovery-cache",
         "uploads",
         "plugins",
+        // seen from Claude Code 2.1.325-2.1.336 startup and periodic cleanup sweep (local/device/UI state)
+        ".config.json",
+        ".credentials.json",
+        "access-audit",
+        "bridge-spawn",
+        "child-logs",
+        "daemon",
+        "daemon.json",
+        "daemon.log",
+        "daemon.log.1",
+        "dev-mods",
+        "dump-prompts",
+        "feedback",
+        "feedback-bundles",
+        "file-transfers",
+        "hfi-auth.json",
+        "image-cache",
+        "jobs",
+        "keybindings.json",
+        "logs",
+        "mcp-needs-auth-cache.json",
+        "mcp-skill-archives",
+        "paste-cache",
+        "policy-limits.json.stamp.json",
+        "remote-control",
+        "rm-guard",
+        "seed-admin",
+        "shares",
+        "startup-perf",
+        "state",
+        "teams",
+        "themes",
+        "traces",
+        "usage-data",
     ],
     refused: &[
         "settings.json",
@@ -345,6 +379,49 @@ mod tests {
         assert_eq!(split("claude"), Some((Harness::Claude, "")));
         assert_eq!(split(""), None);
         assert_eq!(split("projects/a"), None);
+    }
+
+    #[test]
+    fn claude_code_local_paths_are_classified() {
+        for name in [
+            ".config.json",
+            ".credentials.json",
+            "access-audit",
+            "bridge-spawn",
+            "child-logs",
+            "daemon",
+            "daemon.json",
+            "daemon.log",
+            "daemon.log.1",
+            "dev-mods",
+            "dump-prompts",
+            "feedback",
+            "feedback-bundles",
+            "file-transfers",
+            "hfi-auth.json",
+            "image-cache",
+            "jobs",
+            "keybindings.json",
+            "logs",
+            "mcp-needs-auth-cache.json",
+            "mcp-skill-archives",
+            "paste-cache",
+            "policy-limits.json.stamp.json",
+            "remote-control",
+            "rm-guard",
+            "seed-admin",
+            "shares",
+            "startup-perf",
+            "state",
+            "teams",
+            "themes",
+            "traces",
+            "usage-data",
+        ] {
+            let p = format!("claude/{name}");
+            assert_eq!(scope_of(&p), Scope::Local, "{p}");
+            assert!(classified(&p), "{p} should be classified");
+        }
     }
 
     #[test]
