@@ -142,8 +142,7 @@ function createBaseInput(
     boundary: {
       hasMountedHistory: true,
       hasVirtualizedHistory: false,
-      historyLiveBoundaryIndex: 0,
-      liveHeadHistoryBoundaryIndex: 0,
+      hasLiveHead: true,
     },
     renderers: createRenderers(),
     listEmptyComponent: null,
