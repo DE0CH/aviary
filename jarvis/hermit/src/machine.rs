@@ -206,15 +206,16 @@ fn boot_env(b: &BootReply) -> String {
     s
 }
 
-/// The deployment's settings as the boot reply gives them, each model's level and the search's embedding model put
-/// back on them.
+/// The deployment's settings as the boot reply gives them, each model's level, harness, modalities and the search's
+/// embedding model put back on them.
 fn settings_of(b: &BootReply) -> crate::settings::Settings {
     let mut s = b
         .settings
         .clone()
         .unwrap_or_else(|| unreachable!("boot() returns only a reply with settings"))
         .with_reasoning(&b.reasoning)
-        .with_harnesses(&b.harnesses);
+        .with_harnesses(&b.harnesses)
+        .with_modalities(&b.modalities);
     s.embedding.clone_from(&b.embedding);
     s
 }
@@ -451,6 +452,9 @@ async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body
         // the search's embedding model is OpenRouter's whatever its id looks like, and its body is no Messages body
         return openrouter_as_is(state, method, pq, &parts.headers, body).await;
     }
+    if let Some(route) = gateway_api::models::parse_gemini_path(pq) {
+        return gemini_openrouter(state, &route, &body).await;
+    }
     if model_of(&body).is_some_and(|m| crate::settings::openrouter(&m)) {
         return openrouter(state, method, pq, &parts.headers, &body).await;
     }
@@ -459,6 +463,147 @@ async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body
         "unsupported_model",
         "only OpenRouter models (maker/model) are routed through aviary-gateway",
     )
+}
+
+/// Translates a Gemini API call from `agy` (`GOOGLE_GEMINI_BASE_URL=http://model/v1/gemini/...`) to OpenRouter's
+/// OpenAI Chat Completions endpoint, streaming translated Gemini SSE chunks back.
+async fn gemini_openrouter(
+    state: &State,
+    route: &gateway_api::models::GeminiRoute,
+    body: &Bytes,
+) -> Response<Body> {
+    let Some(key) = state.cfg.openrouter_key.as_deref() else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "no OpenRouter key on this machine (OPENROUTER_API, store openrouter)",
+        );
+    };
+    let (openai_body, stream) = match crate::gemini::to_openai_request(body, route, &state.settings)
+    {
+        Ok(pair) => pair,
+        Err(msg) => return refuse(StatusCode::BAD_REQUEST, "bad_request", &msg),
+    };
+    let resp = match state
+        .http
+        .post(format!(
+            "{}{}",
+            state.cfg.openrouter_url,
+            gateway_api::models::CHAT_COMPLETIONS
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(openai_body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "openrouter unreachable (gemini bridge)");
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unreachable",
+                "the upstream did not answer",
+            );
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        let bytes = resp.bytes().await.unwrap_or_default();
+        return Response::builder()
+            .status(status.as_u16())
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .body(Full::new(bytes).map_err(|never| match never {}).boxed())
+            .unwrap_or_else(|_| {
+                refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_unreachable",
+                    "a bad upstream error",
+                )
+            });
+    }
+    if !stream {
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(error = %e, "openrouter body read failed");
+                return refuse(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_unreachable",
+                    "the upstream closed early",
+                );
+            }
+        };
+        return match crate::gemini::openai_response_to_gemini(&bytes) {
+            Ok(out) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .body(
+                    Full::new(Bytes::from(out))
+                        .map_err(|never| match never {})
+                        .boxed(),
+                )
+                .unwrap_or_else(|_| {
+                    refuse(
+                        StatusCode::BAD_GATEWAY,
+                        "upstream_unreachable",
+                        "failed to build Gemini response",
+                    )
+                }),
+            Err(msg) => refuse(StatusCode::BAD_GATEWAY, "upstream_bad_response", &msg),
+        };
+    }
+    let upstream = resp.bytes_stream();
+    let translated = futures_util::stream::unfold(
+        (upstream, crate::gemini::StreamTranslator::default(), false),
+        |(mut upstream, mut tr, done)| async move {
+            use futures_util::StreamExt as _;
+            if done {
+                return None;
+            }
+            loop {
+                match upstream.next().await {
+                    Some(Ok(chunk)) => {
+                        let out = tr.push(&chunk);
+                        if !out.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(out))),
+                                (upstream, tr, false),
+                            ));
+                        }
+                    }
+                    Some(Err(e)) => {
+                        return Some((
+                            Err(std::io::Error::other(e.to_string())),
+                            (upstream, tr, true),
+                        ));
+                    }
+                    None => {
+                        let tail = tr.finish();
+                        if tail.is_empty() {
+                            return None;
+                        }
+                        return Some((
+                            Ok(hyper::body::Frame::data(Bytes::from(tail))),
+                            (upstream, tr, true),
+                        ));
+                    }
+                }
+            }
+        },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(http_body_util::StreamBody::new(translated).boxed())
+        .unwrap_or_else(|_| {
+            refuse(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unreachable",
+                "failed to build Gemini SSE stream",
+            )
+        })
 }
 
 /// A Messages body's `model`.
@@ -563,6 +708,7 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
     if let Some(effort) = effort {
         o.insert("reasoning".to_owned(), json!({"effort": effort}));
     }
+    crate::gemini::strip_anthropic_media(o, &model, listed);
     serde_json::to_vec(&v).ok()
 }
 
@@ -884,14 +1030,30 @@ mod tests {
                             .unwrap_or_default()
                             .to_owned()
                     };
+                    let parsed: serde_json::Value = serde_json::from_slice(&b).unwrap();
+                    let is_stream = parsed.get("stream").and_then(|v| v.as_bool()) == Some(true);
                     s.lock().unwrap().push((
                         get("authorization"),
                         get("anthropic-beta"),
-                        serde_json::from_slice(&b).unwrap(),
+                        parsed,
                     ));
-                    axum::Json(
-                        json!({"type": "message", "content": [{"type": "text", "text": "ok"}]}),
-                    )
+                    if is_stream {
+                        let sse = concat!(
+                            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"plan\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"Path\\\":\\\"/a\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n",
+                            "data: [DONE]\n\n"
+                        );
+                        axum::response::IntoResponse::into_response((
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            sse,
+                        ))
+                    } else {
+                        axum::response::IntoResponse::into_response(axum::Json(
+                            json!({"type": "message", "content": [{"type": "text", "text": "ok"}]}),
+                        ))
+                    }
                 }
             }),
         );
@@ -916,6 +1078,7 @@ mod tests {
                 settings: Some(settings()),
                 reasoning: settings().reasoning(),
                 harnesses: settings().harnesses(),
+                modalities: settings().modalities(),
                 embedding: settings().embedding,
             })
             .unwrap(),
@@ -1053,5 +1216,38 @@ mod tests {
         let glm = json!({"model": "z-ai/glm-5.3", "messages": []});
         assert_eq!(call(&client, &glm).await, StatusCode::SERVICE_UNAVAILABLE);
         assert!(seen_o.lock().unwrap().is_empty());
+    }
+
+    /// Dual-mode `agy`: `/v1/gemini/<effort>/<model>/v1beta/models/<g>:streamGenerateContent?alt=sse` translates
+    /// Gemini requests to OpenRouter chat completions and streams Gemini SSE chunks back with skip thought signatures.
+    #[tokio::test]
+    async fn gemini_route_translates_streaming_openrouter_turns() {
+        let (client, seen_o) = gateway(Some("or-key")).await;
+        let body = json!({
+            "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+            "tools": [{"functionDeclarations": [{"name": "read_file", "description": "read", "parametersJsonSchema": {"type": "object", "properties": {}}}]}]
+        });
+        let resp = client
+            .post("http://model/v1/gemini/high/deepseek/deepseek-v4.1-flash-1017/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse")
+            .header("x-goog-api-key", "sandbox")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("\"thought\":true"), "{text}");
+        assert!(text.contains("\"text\":\"hi\""), "{text}");
+        assert!(text.contains("\"functionCall\""), "{text}");
+        assert!(
+            text.contains(crate::gemini::SKIP_THOUGHT_SIGNATURE_B64),
+            "{text}"
+        );
+        let o = seen_o.lock().unwrap().clone();
+        assert_eq!(o.len(), 1);
+        assert_eq!(o[0].0, "Bearer or-key");
+        assert_eq!(o[0].2["model"], "deepseek/deepseek-v4.1-flash-1017");
+        assert_eq!(o[0].2["provider"], json!({"order": ["deepseek"]}));
+        assert_eq!(o[0].2["reasoning"], json!({"effort": "high"}));
     }
 }

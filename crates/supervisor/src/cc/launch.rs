@@ -116,6 +116,27 @@ pub fn antigravity_model(model: &str, effort: Option<&str>) -> String {
     }
 }
 
+/// Whether an Antigravity-harness model routes through the sandbox model gateway (`http://model/v1/gemini/...`) via
+/// `GEMINI_API_KEY` mode instead of native Google Account OAuth (`gemini-4-neon`, etc.).
+#[must_use]
+pub fn antigravity_uses_gateway(model: &str) -> bool {
+    model.contains('/')
+}
+
+/// The built-in 1M-context ACP model slug selected inside `agy` when a model routes through the gateway (the real
+/// upstream model and effort travel in `GOOGLE_GEMINI_BASE_URL`).
+pub const ANTIGRAVITY_GATEWAY_ACP_MODEL: &str = "gemini-4-neon-high";
+
+/// The model slug passed to ACP `session/set_model` for an Antigravity generation.
+#[must_use]
+pub fn antigravity_acp_model(model: &str, effort: Option<&str>) -> String {
+    if antigravity_uses_gateway(model) {
+        ANTIGRAVITY_GATEWAY_ACP_MODEL.to_owned()
+    } else {
+        antigravity_model(model, effort)
+    }
+}
+
 /// The session id Qwen Code is given for a conversation: `id` itself when Qwen Code takes it (an RFC 4122 UUID of
 /// version 1 to 5), else the version 5 UUID of `id` (the same for the same conversation, always).
 #[must_use]
@@ -210,6 +231,12 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
 /// The fixed table of 6.2 for a harness (it wins over the descriptor's `env` on a clash).
 #[must_use]
 pub fn fixed_env(harness: Harness, models: &Models) -> Vec<(&'static str, String)> {
+    fixed_env_with_effort(harness, models, None)
+}
+
+/// Like [`fixed_env`], carrying the active thinking `effort` for Antigravity gateway models.
+#[must_use]
+pub fn fixed_env_with_effort(harness: Harness, models: &Models, effort: Option<&str>) -> Vec<(&'static str, String)> {
     if harness == Harness::Qwen {
         // the model, its route and its window are in the managed settings ([`super::managed::qwen_settings`])
         return vec![
@@ -222,14 +249,24 @@ pub fn fixed_env(harness: Harness, models: &Models) -> Vec<(&'static str, String
         ];
     }
     if harness == Harness::Antigravity {
-        // `agy` authenticates with `~/.gemini/antigravity-cli/antigravity-oauth-token` and reaches Google
-        // through the descriptor's HTTP(S)_PROXY (aviary-gateway's CONNECT egress).
-        return vec![
+        // Native Antigravity models (e.g. `gemini-4-neon`) authenticate with `~/.gemini/antigravity-cli/antigravity-oauth-token`
+        // through the descriptor's HTTP(S)_PROXY. Gateway-routed models (`maker/model`) run `agy` in Gemini API mode
+        // pointed at `http://model/v1/gemini/<effort>/<model>`, sharing the same local trajectory `.db` so switching
+        // between native and gateway-routed models resumes seamlessly via `session/load`.
+        let mut v = vec![
             ("HOME", AGENT_HOME.to_owned()),
             ("NO_PROXY", "localhost,127.0.0.1,::1".to_owned()),
             ("no_proxy", "localhost,127.0.0.1,::1".to_owned()),
             (crate::video_check::MODEL_ENV, models.default.clone()),
         ];
+        if antigravity_uses_gateway(&models.default) {
+            v.push(("GEMINI_API_KEY", "sandbox".to_owned()));
+            v.push((
+                "GOOGLE_GEMINI_BASE_URL",
+                gateway_api::models::gemini_base_url(&models.default, effort),
+            ));
+        }
+        return v;
     }
     let mut v: Vec<(&'static str, String)> = vec![
         ("HOME", AGENT_HOME.to_owned()),
@@ -274,11 +311,27 @@ pub fn env(
     descriptor_env: &BTreeMap<String, String>,
     models: &Models,
 ) -> Vec<String> {
-    let fixed = fixed_env(harness, models);
+    env_with_effort(harness, boot, descriptor_env, models, None)
+}
+
+/// Like [`env`], carrying the active thinking `effort` for Antigravity gateway models.
+#[must_use]
+pub fn env_with_effort(
+    harness: Harness,
+    boot: &BootEnv,
+    descriptor_env: &BTreeMap<String, String>,
+    models: &Models,
+    effort: Option<&str>,
+) -> Vec<String> {
+    let fixed = fixed_env_with_effort(harness, models, effort);
     let mut e = boot.child_env(AGENT_HOME, descriptor_env, &fixed);
+    let strip_gemini_api = harness == Harness::Antigravity && !antigravity_uses_gateway(&models.default);
     e.retain(|kv| {
         let k = kv.split('=').next().unwrap_or("");
-        k != "HERMIT_SANDBOX_TOKEN" && !k.starts_with("SUPERVISOR_") && k != "CLAUDE_CODE_ENTRYPOINT"
+        k != "HERMIT_SANDBOX_TOKEN"
+            && !k.starts_with("SUPERVISOR_")
+            && k != "CLAUDE_CODE_ENTRYPOINT"
+            && (!strip_gemini_api || (k != "GEMINI_API_KEY" && k != "GOOGLE_GEMINI_BASE_URL"))
     });
     e
 }
@@ -586,5 +639,38 @@ mod tests {
         assert_eq!(fresh, vec![AGY_BIN, "acp", "--stdio", "--dangerously-skip-permissions"]);
         let resumed = argv(AGY_BIN, &Session::resume(Harness::Antigravity, "c1"), &start);
         assert_eq!(resumed, fresh);
+        assert!(!antigravity_uses_gateway("gemini-4-neon"));
+        assert!(antigravity_uses_gateway("deepseek/deepseek-v4.1-flash-1017"));
+        assert_eq!(
+            antigravity_acp_model("gemini-4-neon", Some("high")),
+            "gemini-4-neon-high"
+        );
+        assert_eq!(
+            antigravity_acp_model("deepseek/deepseek-v4.1-flash-1017", Some("max")),
+            ANTIGRAVITY_GATEWAY_ACP_MODEL
+        );
+
+        let boot = BootEnv {
+            proxy: "http://sbx:secret@10.0.0.1:3128".into(),
+            path: "/usr/local/bin:/usr/bin".into(),
+            lang: None,
+            lc_all: None,
+        };
+        let mut d = BTreeMap::new();
+        d.insert("GEMINI_API_KEY".to_owned(), "stale".to_owned());
+        d.insert("GOOGLE_GEMINI_BASE_URL".to_owned(), "http://stale".to_owned());
+        let mut m = models();
+        m.default = "gemini-4-neon".into();
+        let e_oauth = env_with_effort(Harness::Antigravity, &boot, &d, &m, Some("high"));
+        assert!(!e_oauth.iter().any(|kv| kv.starts_with("GEMINI_API_KEY=")));
+        assert!(!e_oauth.iter().any(|kv| kv.starts_with("GOOGLE_GEMINI_BASE_URL=")));
+
+        m.default = "deepseek/deepseek-v4.1-flash-1017".into();
+        let e_gw = env_with_effort(Harness::Antigravity, &boot, &d, &m, Some("max"));
+        assert!(e_gw.iter().any(|kv| kv == "GEMINI_API_KEY=sandbox"));
+        assert!(
+            e_gw.iter()
+                .any(|kv| kv == "GOOGLE_GEMINI_BASE_URL=http://model/v1/gemini/max/deepseek/deepseek-v4.1-flash-1017")
+        );
     }
 }

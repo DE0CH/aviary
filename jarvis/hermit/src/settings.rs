@@ -100,6 +100,18 @@ pub struct Model {
     /// `settings`: a machine gets it via `BootReply.harnesses`, since an older gateway refuses unknown `Model` fields.
     #[serde(default, skip_serializing)]
     pub harness: Option<String>,
+    /// Input modalities accepted by this model (`text`, `image`, `video`, `audio`, `file`). Empty means unspecified
+    /// (all modalities allowed). Never serialized inside `settings`: a machine gets it via `BootReply.modalities`.
+    #[serde(default, skip_serializing)]
+    pub modalities: Vec<String>,
+}
+
+impl Model {
+    /// Whether this model accepts `modality` (`image`, `video`, `audio`, `file`, `text`).
+    #[must_use]
+    pub fn supports(&self, modality: &str) -> bool {
+        self.modalities.is_empty() || self.modalities.iter().any(|m| m == modality)
+    }
 }
 
 /// `models[].openrouter`.
@@ -171,6 +183,16 @@ impl Settings {
                 "models[{i}] {}: openrouter routing on a model that is not OpenRouter's (no `/` in its id)",
                 m.id
             );
+            for modality in &m.modalities {
+                anyhow::ensure!(
+                    matches!(
+                        modality.as_str(),
+                        "text" | "image" | "video" | "audio" | "file"
+                    ),
+                    "models[{i}] {}: unknown modality {modality:?}",
+                    m.id
+                );
+            }
         }
         Ok(s)
     }
@@ -221,6 +243,27 @@ impl Settings {
         self
     }
 
+    /// Each model's non-empty input modalities (model id → modalities), beside the settings in `BootReply`.
+    #[must_use]
+    pub fn modalities(&self) -> BTreeMap<String, Vec<String>> {
+        self.models
+            .iter()
+            .filter(|m| !m.modalities.is_empty())
+            .map(|m| (m.id.clone(), m.modalities.clone()))
+            .collect()
+    }
+
+    /// The settings with the boot reply's modalities put back on their models.
+    #[must_use]
+    pub fn with_modalities(mut self, modalities: &BTreeMap<String, Vec<String>>) -> Self {
+        for m in &mut self.models {
+            if let Some(list) = modalities.get(&m.id) {
+                m.modalities = list.clone();
+            }
+        }
+        self
+    }
+
     /// The models route's answer (the cluster's `model` name for pigeon; the machine's for its supervisor).
     #[must_use]
     pub fn models_route(&self) -> gateway_api::models::Models {
@@ -248,6 +291,9 @@ impl Settings {
                     }
                     if let Some(h) = m.harness.as_deref() {
                         v["harness"] = serde_json::json!(h);
+                    }
+                    if !m.modalities.is_empty() {
+                        v["modalities"] = serde_json::json!(m.modalities);
                     }
                     serde_json::from_value(v).ok()
                 })
@@ -439,44 +485,33 @@ mod tests {
                 "gemini-4-neon",
                 "deepseek/deepseek-v4.1-flash-1017",
                 "z-ai/glm-5.3",
+                "z-ai/glm-5.3-flash",
             ]
         );
-        assert_eq!(s.models[0].harness.as_deref(), Some("antigravity"));
-        assert_eq!(s.models[1].harness, None);
-        assert_eq!(s.models[2].harness, None);
+        for m in &s.models {
+            assert_eq!(m.harness.as_deref(), Some("antigravity"), "{}", m.id);
+        }
         let route = s.models_route();
         assert_eq!(route.default, "gemini-4-neon");
-        assert_eq!(
-            route.models[0].harness,
-            gateway_api::models::Harness::Antigravity
-        );
-        assert_eq!(
-            route.models[1].harness,
-            gateway_api::models::Harness::Claude
-        );
-        assert_eq!(
-            route.models[2].harness,
-            gateway_api::models::Harness::Claude
-        );
-        // round-trip through BootReply (harness carried out-of-band, never in settings JSON)
+        for m in &route.models {
+            assert_eq!(m.harness, gateway_api::models::Harness::Antigravity);
+        }
+        assert!(route.supports_modality("gemini-4-neon", "video"));
+        assert!(route.supports_modality("deepseek/deepseek-v4.1-flash-1017", "image"));
+        assert!(!route.supports_modality("deepseek/deepseek-v4.1-flash-1017", "video"));
+        assert!(!route.supports_modality("z-ai/glm-5.3", "image"));
+        assert!(route.supports_modality("z-ai/glm-5.3-flash", "image"));
+        assert!(route.supports_modality("z-ai/glm-5.3-flash", "video"));
+        // round-trip through BootReply (harness & modalities carried out-of-band, never in settings JSON)
         let sent = serde_json::to_string(&s).unwrap();
         assert!(!sent.contains("antigravity"));
+        assert!(!sent.contains("modalities"));
         let back: Settings = serde_json::from_str(&sent).unwrap();
         let restored = back
             .with_reasoning(&s.reasoning())
-            .with_harnesses(&s.harnesses());
+            .with_harnesses(&s.harnesses())
+            .with_modalities(&s.modalities());
         let restored_route = restored.models_route();
-        assert_eq!(
-            restored_route.models[0].harness,
-            gateway_api::models::Harness::Antigravity
-        );
-        assert_eq!(
-            restored_route.models[1].harness,
-            gateway_api::models::Harness::Claude
-        );
-        assert_eq!(
-            restored_route.models[2].harness,
-            gateway_api::models::Harness::Claude
-        );
+        assert_eq!(restored_route.models, route.models);
     }
 }

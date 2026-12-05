@@ -112,13 +112,12 @@ impl FixedName {
         }
         match self {
             Self::Magpie | Self::Hermit => path.starts_with(hermit_api::routes::SANDBOX_SURFACE_PREFIX),
-            Self::Model => matches!(
-                (method, path),
-                (
-                    "POST",
-                    models::MESSAGES | models::COUNT_TOKENS | models::CHAT_COMPLETIONS | models::EMBEDDINGS
-                ) | ("GET", models::MODELS)
-            ),
+            Self::Model => match (method, path) {
+                ("POST", models::MESSAGES | models::COUNT_TOKENS | models::CHAT_COMPLETIONS | models::EMBEDDINGS)
+                | ("GET", models::MODELS) => true,
+                ("POST", p) => models::parse_gemini_path(p).is_some(),
+                _ => false,
+            },
             Self::Tools => match method {
                 "GET" => path == models::TOOLS_LIST || path == models::TOOLS_OPENAPI,
                 "POST" => path
@@ -195,6 +194,14 @@ mod tests {
         // the conversation search's embeddings
         assert!(Model.allows("POST", "/v1/embeddings"));
         assert!(!Model.allows("GET", "/v1/embeddings"));
+        // translated Gemini API path for non-native Antigravity models
+        assert!(Model.allows(
+            "POST",
+            "/v1/gemini/high/deepseek/deepseek-v4.1-flash-1017/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse"
+        ));
+        assert!(!Model.allows("GET", "/v1/gemini/high/m/v1beta/models/g:streamGenerateContent"));
+        assert!(!Model.allows("POST", "/v1/gemini/high/../v1beta/models/g:streamGenerateContent"));
+        assert!(!Model.allows("POST", "/v1/gemini/high/not-a-gemini-path"));
         assert!(Model.allows("GET", "/v1/aviary/models"));
         assert!(!Model.allows("GET", "/v1/messages"));
         assert!(!Model.allows("GET", "/v1/models"));

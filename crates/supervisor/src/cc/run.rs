@@ -282,15 +282,21 @@ struct Gen {
 
 /// Whether a generation of `harness` on `current` can be switched to the model a turn wants (`picked`, else the
 /// route's default) without a new process: Claude Code takes `set_model`, but reads its context window at its start
-/// (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so a model with another window needs a new generation; Antigravity takes
-/// `session/set_model` in place; Qwen Code's model is in its argv and settings.
+/// (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so a model with another window needs a new generation; native Antigravity
+/// models (Google OAuth) take `session/set_model` in place, while Antigravity gateway models (`maker/model`) carry
+/// their target model and effort in `GOOGLE_GEMINI_BASE_URL` and restart `agy` (resuming via `session/load` on the
+/// same local trajectory); Qwen Code's model is in its argv and settings.
 fn in_place(models: &Models, harness: Harness, current: &str, picked: Option<&str>) -> bool {
     let wanted = picked.unwrap_or(&models.default);
     match harness {
         Harness::Claude => {
             models.harness_of(wanted) == Harness::Claude && models.context_of(current) == models.context_of(wanted)
         }
-        Harness::Antigravity => models.harness_of(wanted) == Harness::Antigravity,
+        Harness::Antigravity => {
+            models.harness_of(wanted) == Harness::Antigravity
+                && !launch::antigravity_uses_gateway(current)
+                && !launch::antigravity_uses_gateway(wanted)
+        }
         Harness::Qwen => false,
     }
 }
@@ -2197,10 +2203,12 @@ impl Driver {
         }
         tracing::info!(gen = n, thinking = ?level, "generation switched to the conversation's thinking level");
         if gen_harness == Harness::Antigravity {
-            let slug = launch::antigravity_model(&model, level.as_deref());
-            self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
-                .await
-                .map_err(|e| e.message)?;
+            if !launch::antigravity_uses_gateway(&model) {
+                let slug = launch::antigravity_acp_model(&model, level.as_deref());
+                self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
+                    .await
+                    .map_err(|e| e.message)?;
+            }
             self.with(Change::Progress, |st, _| {
                 if let Some(g) = st.live.as_mut().filter(|g| g.n == n) {
                     g.thinking = Thinking::Level(level);
@@ -2355,7 +2363,7 @@ impl Driver {
         } else {
             None
         };
-        let env = launch::env(session.harness, &ctx.boot, &descriptor.env, &models);
+        let env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
         let instructions = match &project_ctx {
@@ -2400,8 +2408,9 @@ impl Driver {
             let (uid, gid) = (self.cfg.launch.uid, self.cfg.launch.gid);
             let claude = descriptor.claude.clone();
             let extra = format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND);
+            let use_gemini_api = launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
-                managed::write_antigravity(&home, &workspace, uid, gid, &claude, &extra)
+                managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)
             })
             .await
             .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
@@ -2604,7 +2613,7 @@ impl Driver {
             }
         });
         if !model_id.is_empty() {
-            let slug = launch::antigravity_model(model_id, effort.as_deref());
+            let slug = launch::antigravity_acp_model(model_id, effort.as_deref());
             self.acp_call(n, |id| acp::session_set_model(id, &sid, &slug))
                 .await
                 .map_err(|e| format!("Antigravity session/set_model({slug}) failed: {}", e.message))?;
@@ -3207,6 +3216,24 @@ impl Driver {
         fx.push(Fx::Report(Item::state(turn_id, report)));
     }
 
+    /// Whether the live Antigravity gateway generation's thinking level differs from what this turn wants.
+    async fn antigravity_gateway_thinking_changed(
+        &self,
+        model: &str,
+        current: &Thinking,
+        picked_thinking: Option<&str>,
+    ) -> Result<bool, String> {
+        let models = self.models().await?;
+        let wanted = picked_thinking.map(str::to_owned).or_else(|| {
+            models
+                .models
+                .iter()
+                .find(|m| m.id == model)
+                .and_then(|m| m.reasoning.clone())
+        });
+        Ok(*current != Thinking::Level(wanted))
+    }
+
     /// Steps 1 to 3 of 10.2 for a new turn: the descriptor, the hold, the uploads; the message.
     async fn prepare(&self, s: &StartTurn, replay: bool) -> Result<PreparedPrompt, String> {
         // 1: the descriptor (a change is applied at the next idle point) and the conversation's picked model; 2: a
@@ -3230,7 +3257,7 @@ impl Driver {
             // conversation on a new one; so does one on another model that it cannot be switched to in place
             // ([`Driver::apply_model`] switches the others once the generation is there). While a turn or
             // background tasks run, the generation stays: the change waits for the next turn that finds it free.
-            let (free, stale, other) = self.with(Change::State, |st, _| {
+            let (free, stale, other, live_antigravity_gw) = self.with(Change::State, |st, _| {
                 st.model.clone_from(&s.model);
                 st.thinking.clone_from(&s.thinking);
                 let free = st.turn.is_none() && st.tracker.is_empty();
@@ -3240,7 +3267,12 @@ impl Driver {
                     .as_ref()
                     .filter(|g| !g.runs(st.model.as_deref()))
                     .map(|g| (g.harness, g.model.clone()));
-                (free, stale, other)
+                let live_antigravity_gw = st
+                    .live
+                    .as_ref()
+                    .filter(|g| g.harness == Harness::Antigravity && launch::antigravity_uses_gateway(&g.model))
+                    .map(|g| (g.model.clone(), g.thinking.clone()));
+                (free, stale, other, live_antigravity_gw)
             });
             let mut end = free && stale;
             if free
@@ -3249,6 +3281,14 @@ impl Driver {
             {
                 let models = self.models().await?;
                 end = !in_place(&models, harness, &current, s.model.as_deref());
+            }
+            if free
+                && !end
+                && let Some((current_model, current_thinking)) = live_antigravity_gw
+            {
+                end = self
+                    .antigravity_gateway_thinking_changed(&current_model, &current_thinking, s.thinking.as_deref())
+                    .await?;
             }
             if end {
                 tracing::info!("configuration or model changed: generation ended before the turn");
@@ -3274,7 +3314,9 @@ impl Driver {
             };
         }
         // 3: uploads
-        let (text, images) = self.attachments(s.harness, &s.text, &s.files, &s.images).await?;
+        let (text, images) = self
+            .attachments(s.harness, s.model.as_deref(), &s.text, &s.files, &s.images)
+            .await?;
         // a parked turn's resumption: its answers are the message (a resumed Claude Code no longer takes an answer to
         // its predecessor's question, supervisor 7.6)
         let text = if s.answers.is_empty() {
@@ -3308,15 +3350,26 @@ impl Driver {
     }
 
     /// A message's attachments: its files and its images' originals written into `/workspace/uploads`, and what the
-    /// harness gets: the text with their paths, and the images as image blocks (Claude Code) or named by `@path` in
-    /// the text (Qwen Code, whose stream-json input takes no image block).
+    /// harness gets: the text with their paths, and the images as image blocks (Claude Code / Antigravity) or named by
+    /// `@path` in the text (Qwen Code, whose stream-json input takes no image block), when the target model supports
+    /// image input. For text-only models, images stay on disk and the prompt carries a notice that this model cannot
+    /// view them.
     async fn attachments(
         &self,
         harness: Harness,
+        picked_model: Option<&str>,
         text: &str,
         files: &[magpie_api::sandbox::StartFile],
         images: &[magpie_api::sandbox::StartImage],
     ) -> Result<(String, Vec<prompt::ImageBlock>), String> {
+        let can_see_images = if images.is_empty() {
+            true
+        } else {
+            self.models().await.map_or(true, |m| {
+                let target = picked_model.unwrap_or(&m.default);
+                m.supports_modality(target, "image")
+            })
+        };
         let mut items = Vec::new();
         for f in files {
             items.push(uploads::Item {
@@ -3339,7 +3392,7 @@ impl Driver {
         let mut blocks = Vec::new();
         for i in images
             .iter()
-            .filter(|_| matches!(harness, Harness::Claude | Harness::Antigravity))
+            .filter(|_| can_see_images && matches!(harness, Harness::Claude | Harness::Antigravity))
         {
             blocks.push(prompt::ImageBlock {
                 media_type: i.model_mime.clone(),
@@ -3362,10 +3415,10 @@ impl Driver {
                 name: i.workspace_path.rsplit('/').next().map(str::to_owned),
             })
             .collect();
-        let text = prompt::text(text, &listed, &shown);
+        let text = prompt::text_with_image_support(text, &listed, &shown, can_see_images);
         let text = match harness {
-            Harness::Claude | Harness::Antigravity => text,
-            Harness::Qwen => prompt::with_at_paths(text, &shown),
+            Harness::Qwen if can_see_images => prompt::with_at_paths(text, &shown),
+            Harness::Claude | Harness::Antigravity | Harness::Qwen => text,
         };
         Ok((text, blocks))
     }
@@ -3879,8 +3932,16 @@ impl Driver {
                 },
             );
         }
-        let harness = lock(&self.st).live.as_ref().map_or(Harness::Claude, |g| g.harness);
-        match self.attachments(harness, &m.text, &m.files, &m.images).await {
+        let (harness, model) = {
+            let st = lock(&self.st);
+            let h = st.live.as_ref().map_or(Harness::Claude, |g| g.harness);
+            let m = st.live.as_ref().map(|g| g.model.clone()).or_else(|| st.model.clone());
+            (h, m)
+        };
+        match self
+            .attachments(harness, model.as_deref(), &m.text, &m.files, &m.images)
+            .await
+        {
             Ok((text, images)) => self.inject(seq, turn_id, &prompt::content(text, &images)),
             Err(e) => {
                 tracing::warn!(error = %e, "a message's attachments were not written");
