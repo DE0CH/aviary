@@ -5,6 +5,9 @@
 /** OpenRouter's reasoning levels; "none" turns thinking off. */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
 
+/** Input modalities a model may accept. */
+export type Modality = "text" | "image" | "video" | "audio" | "file";
+
 /** Which upstream serves a model: OpenRouter (default) or Google Cloud Vertex AI. */
 export type ModelUpstream = "openrouter" | "vertex";
 
@@ -17,8 +20,8 @@ export interface ModelPricing {
 
 /** What egress sets per model: thinking (`withTools` for chat turns, `withoutTools` for tool-less calls; with `levels`,
  * a chat turn takes the level its caller asks for among them, `withTools` when it names none), the OpenRouter
- * providers its requests may use (`providers`: endpoint slugs such as "deepinfra/fp8"), and optionally a non-OpenRouter
- * upstream (`vertex`) with token pricing. */
+ * providers its requests may use (`providers`: endpoint slugs such as "deepinfra/fp8"), optionally a non-OpenRouter
+ * upstream (`vertex`) with token pricing, and optionally the input modalities the model accepts. */
 export type ModelPlan = Record<
   string,
   {
@@ -28,6 +31,7 @@ export type ModelPlan = Record<
     levels?: ReasoningEffort[];
     upstream?: ModelUpstream;
     pricing?: ModelPricing;
+    modalities?: Modality[];
   }
 >;
 

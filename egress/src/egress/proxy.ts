@@ -791,7 +791,7 @@ export class Egress {
           await fh.close();
           const opened = await openForModel();
           if (!opened) return null;
-          rewrite.reset(outIsVertex);
+          rewrite.reset(outIsVertex, typeof rewrite.model === "string" ? rewrite.model : undefined);
           const path = spoolPath;
           try {
             for await (const sChunk of createReadStream(path, { highWaterMark: 64 * 1024 })) {
@@ -830,8 +830,8 @@ export class Egress {
               for (const p of parts) waitingBytes += p.length;
               if (rewrite.modelSeen) {
                 if (await refusedModel()) return;
-                if (rewrite.needsVertexReplay) {
-                  waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+                if (rewrite.needsReplay) {
+                  waiting.splice(0, waiting.length, ...rewrite.replay(rawWaiting));
                 }
                 rawWaiting.length = 0;
                 out = await openForModel();
@@ -862,8 +862,8 @@ export class Egress {
               if (!out) return;
               tail = rewrite.end();
             } else {
-              if (rewrite.needsVertexReplay) {
-                waiting.splice(0, waiting.length, ...rewrite.replayAsVertex(rawWaiting));
+              if (rewrite.needsReplay) {
+                waiting.splice(0, waiting.length, ...rewrite.replay(rawWaiting));
                 tail = rewrite.end();
               }
               rawWaiting.length = 0;

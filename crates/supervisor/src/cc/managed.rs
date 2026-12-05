@@ -301,8 +301,25 @@ pub fn write_antigravity(
     claude: &hermit_api::sandbox_surface::Claude,
     extra_instructions: &str,
 ) -> std::io::Result<()> {
+    write_antigravity_with_provider(home, workspace, uid, gid, claude, extra_instructions, false)
+}
+
+/// Like [`write_antigravity`], toggling `modelProvider: "gemini"` in `settings.json` when `use_gemini_api` is true
+/// (non-native models routed through `http://model/v1/gemini/...`) and removing it when false (Google OAuth).
+///
+/// # Errors
+/// The first write error.
+pub fn write_antigravity_with_provider(
+    home: &Path,
+    workspace: &Path,
+    uid: u32,
+    gid: u32,
+    claude: &hermit_api::sandbox_surface::Claude,
+    extra_instructions: &str,
+    use_gemini_api: bool,
+) -> std::io::Result<()> {
     crate::uploads::run_as_agent(uid, gid, || {
-        write_antigravity_inner(home, workspace, claude, extra_instructions)
+        write_antigravity_inner(home, workspace, claude, extra_instructions, use_gemini_api)
     })
 }
 
@@ -311,6 +328,7 @@ fn write_antigravity_inner(
     workspace: &Path,
     claude: &hermit_api::sandbox_surface::Claude,
     extra_instructions: &str,
+    use_gemini_api: bool,
 ) -> std::io::Result<()> {
     let gemini = home.join(".gemini");
     let cli = gemini.join("antigravity-cli");
@@ -371,6 +389,14 @@ fn write_antigravity_inner(
         && !arr.iter().any(|v| v.as_str() == Some(ws_str.as_str()))
     {
         arr.push(serde_json::Value::String(ws_str));
+    }
+    if use_gemini_api {
+        obj.insert(
+            "modelProvider".to_owned(),
+            serde_json::Value::String("gemini".to_owned()),
+        );
+    } else {
+        obj.remove("modelProvider");
     }
     let mut settings_text =
         serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(std::io::Error::other)?;
@@ -791,6 +817,32 @@ mod tests {
                 assert_eq!(m.gid(), super::super::launch::AGENT_GID, "{}", p.display());
             }
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_antigravity_toggles_model_provider() {
+        // SAFETY: geteuid/getegid have no memory effects.
+        #[allow(unsafe_code)]
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let root = std::env::temp_dir().join(format!("agy-provider-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        let ws = root.join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let c = claude("Frame.\n", &[]);
+        let read_provider = || {
+            let v: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json")).unwrap(),
+            )
+            .unwrap();
+            v.get("modelProvider").and_then(|x| x.as_str()).map(str::to_owned)
+        };
+        write_antigravity_with_provider(&home, &ws, uid, gid, &c, "", false).unwrap();
+        assert_eq!(read_provider(), None);
+        write_antigravity_with_provider(&home, &ws, uid, gid, &c, "", true).unwrap();
+        assert_eq!(read_provider().as_deref(), Some("gemini"));
+        write_antigravity_with_provider(&home, &ws, uid, gid, &c, "", false).unwrap();
+        assert_eq!(read_provider(), None);
         let _ = std::fs::remove_dir_all(root);
     }
 }

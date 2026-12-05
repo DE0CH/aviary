@@ -41,6 +41,12 @@ fn entries(list: &[Attached]) -> Vec<String> {
 /// The text: the person's, then `<files_input>` when there are files, then `<image_uploads>` when there are images.
 #[must_use]
 pub fn text(prompt: &str, files: &[Attached], images: &[Attached]) -> String {
+    text_with_image_support(prompt, files, images, true)
+}
+
+/// Like [`text`], adjusting `<image_uploads>` when the active model cannot view images directly.
+#[must_use]
+pub fn text_with_image_support(prompt: &str, files: &[Attached], images: &[Attached], can_see_images: bool) -> String {
     let mut out = prompt.to_owned();
     if !files.is_empty() {
         let mut lines = vec![
@@ -57,17 +63,22 @@ pub fn text(prompt: &str, files: &[Attached], images: &[Attached]) -> String {
         out = lines.join("\n");
     }
     if !images.is_empty() {
-        let mut lines = vec![
-            out,
-            String::new(),
-            "<image_uploads>".to_owned(),
-            format!(
+        let mut lines = vec![out, String::new(), "<image_uploads>".to_owned()];
+        if can_see_images {
+            lines.push(format!(
                 "The {} image(s) attached to this message, which you can see, are also saved as files (the originals, full size):",
                 images.len()
-            ),
-        ];
-        lines.extend(entries(images));
-        lines.push("Use these paths when you need the image files themselves (to crop, convert, measure, read metadata or put them in a document). Do not mention this block unless the user asks about it.".to_owned());
+            ));
+            lines.extend(entries(images));
+            lines.push("Use these paths when you need the image files themselves (to crop, convert, measure, read metadata or put them in a document). Do not mention this block unless the user asks about it.".to_owned());
+        } else {
+            lines.push(format!(
+                "The user attached {} image(s), saved at the paths below, but your current model cannot view images directly:",
+                images.len()
+            ));
+            lines.extend(entries(images));
+            lines.push("Let the user know you cannot inspect image contents on this model and suggest switching to a vision-capable model in the model menu if they want you to view them.".to_owned());
+        }
         lines.push("</image_uploads>".to_owned());
         out = lines.join("\n");
     }

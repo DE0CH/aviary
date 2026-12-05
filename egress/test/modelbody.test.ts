@@ -270,3 +270,68 @@ test("rewrite: a chat completions request (Qwen Code) names its level in `reason
   // the rest of the rewrite is the same on both APIs
   assert.deepEqual(turn(D, { provider: { zdr: false } }).provider, FORCED_PROVIDER);
 });
+
+test("rewrite: unsupported media parts in messages are stripped to text placeholders across chunk boundaries", () => {
+  const plan: ModelPlan = {
+    "deepseek/deepseek-v4.1-flash-1017": { modalities: ["text", "image"] },
+    "z-ai/glm-5.3": { modalities: ["text"] },
+    "google/gemini-4-hydrogen": { modalities: ["text", "image", "video", "audio", "file"] },
+  };
+  const body = JSON.stringify({
+    model: "deepseek/deepseek-v4.1-flash-1017",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "watch this" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+          { type: "video_url", video_url: { url: "data:video/mp4;base64,BBBB" } },
+          { input_audio: { data: "CCCC", format: "mp3" }, type: "input_audio" },
+          { type: "file", file: { filename: "a.pdf", file_data: "data:application/pdf;base64,DDDD" } },
+        ],
+      },
+    ],
+  });
+  // DeepSeek keeps image_url, strips video_url, input_audio (even with reversed key order), and file (1-byte chunks)
+  const rwDs = new ModelBodyRewriter(plan, "chat");
+  const dsOut: Buffer[] = [];
+  for (const byte of Buffer.from(body)) dsOut.push(...rwDs.push(Buffer.from([byte])));
+  dsOut.push(rwDs.end());
+  const ds = JSON.parse(Buffer.concat(dsOut).toString("utf8")) as {
+    messages: Array<{ content: Array<{ type: string; text?: string; image_url?: { url: string } }> }>;
+  };
+  const dsParts = ds.messages[0]!.content;
+  assert.equal(dsParts.length, 5);
+  assert.equal(dsParts[0]!.type, "text");
+  assert.equal(dsParts[1]!.type, "image_url");
+  assert.equal(dsParts[1]!.image_url!.url, "data:image/png;base64,AAAA");
+  assert.equal(dsParts[2]!.type, "text");
+  assert.match(dsParts[2]!.text!, /video omitted/);
+  assert.equal(dsParts[3]!.type, "text");
+  assert.match(dsParts[3]!.text!, /audio omitted/);
+  assert.equal(dsParts[4]!.type, "text");
+  assert.match(dsParts[4]!.text!, /file omitted/);
+
+  // Messages before model: needsReplay triggers and replay() strips unsupported media cleanly
+  const lateModel = JSON.stringify({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "EEEE" } },
+        ],
+      },
+    ],
+    model: "z-ai/glm-5.3",
+  });
+  const rw = new ModelBodyRewriter(plan, "messages");
+  const chunks = [Buffer.from(lateModel.slice(0, 40)), Buffer.from(lateModel.slice(40))];
+  for (const c of chunks) rw.push(c);
+  assert.equal(rw.needsReplay, true);
+  const replayed = JSON.parse(Buffer.concat([...rw.replay(chunks), rw.end()]).toString("utf8")) as {
+    messages: Array<{ content: Array<{ type: string; text?: string }> }>;
+  };
+  assert.equal(replayed.messages[0]!.content[1]!.type, "text");
+  assert.match(replayed.messages[0]!.content[1]!.text!, /image omitted/);
+});
