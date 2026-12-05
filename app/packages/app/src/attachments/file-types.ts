@@ -13,6 +13,17 @@ const RASTER_IMAGE_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
 };
 
 const RASTER_IMAGE_MIME_TYPES = new Set(Object.values(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION));
+
+const VIDEO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".3gp": "video/3gpp",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+};
+
 const GENERIC_FILE_MIME_TYPE = "application/octet-stream";
 
 export const RASTER_IMAGE_FILE_EXTENSIONS = Object.keys(RASTER_IMAGE_MIME_TYPE_BY_EXTENSION).map(
@@ -68,4 +79,23 @@ export function isRasterImageMimeType(mimeType: string | null | undefined): bool
 
 export function isRasterImageFile(file: Pick<File, "name" | "type">): boolean {
   return resolveRasterImageMimeType({ mimeType: file.type, path: file.name }) !== null;
+}
+
+export function getVideoMimeTypeFromPath(path: string): string | null {
+  return VIDEO_MIME_TYPE_BY_EXTENSION[getFileExtension(path)] ?? null;
+}
+
+export function resolveVideoMimeType(input: {
+  mimeType?: string | null;
+  path?: string | null;
+}): string | null {
+  const suppliedMimeType = input.mimeType?.trim();
+  if (suppliedMimeType) {
+    const normalized = suppliedMimeType.split(";", 1)[0]?.trim().toLowerCase();
+    if (normalized?.startsWith("video/")) {
+      return normalized;
+    }
+    return null;
+  }
+  return input.path ? getVideoMimeTypeFromPath(input.path) : null;
 }

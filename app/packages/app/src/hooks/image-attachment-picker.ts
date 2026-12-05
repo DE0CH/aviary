@@ -1,26 +1,24 @@
 import type { DesktopDialogBridge } from "@/desktop/host";
 import { RASTER_IMAGE_FILE_EXTENSIONS, resolveRasterImageMimeType } from "@/attachments/file-types";
+import type { SelectedFile } from "@/attachments/selected-file";
 import { getFileNameFromPath } from "@/attachments/utils";
 import { i18n } from "@/i18n/i18next";
 import { isAbsolutePath } from "@/utils/path";
+import {
+  pickedVideoToSelectedFile,
+  splitPickedMediaAssets,
+  type ExpoImagePickerAssetLike,
+  type PickedImageAttachmentInput,
+  type PickedImageSource,
+  type PickedLibraryMediaResult,
+} from "./picked-image-normalizer";
 
-export type PickedImageSource =
-  | { kind: "file_uri"; uri: string }
-  | { kind: "blob"; blob: Blob }
-  | { kind: "data_url"; dataUrl: string };
-
-export interface PickedImageAttachmentInput {
-  source: PickedImageSource;
-  mimeType: string;
-  fileName?: string | null;
-}
-
-export interface ExpoImagePickerAssetLike {
-  uri: string;
-  mimeType?: string | null;
-  fileName?: string | null;
-  file?: File | null;
-}
+export type {
+  ExpoImagePickerAssetLike,
+  PickedImageAttachmentInput,
+  PickedImageSource,
+  PickedLibraryMediaResult,
+};
 
 function shouldTreatAsFileUri(uri: string): boolean {
   return uri.startsWith("file://") || isAbsolutePath(uri);
@@ -84,6 +82,25 @@ export async function normalizePickedImageAssets(
       };
     }),
   );
+}
+
+async function readPickedWebVideoBytes(asset: ExpoImagePickerAssetLike): Promise<Uint8Array> {
+  if (asset.file instanceof Blob) {
+    return new Uint8Array(await asset.file.arrayBuffer());
+  }
+  const blob = await blobFromUri(asset.uri);
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+export async function normalizePickedLibraryAssets(
+  assets: readonly ExpoImagePickerAssetLike[],
+): Promise<PickedLibraryMediaResult> {
+  const { imageAssets, videoAssets } = splitPickedMediaAssets(assets);
+  const images = imageAssets.length > 0 ? await normalizePickedImageAssets(imageAssets) : [];
+  const files: SelectedFile[] = videoAssets.map((asset, index) =>
+    pickedVideoToSelectedFile(asset, index, readPickedWebVideoBytes),
+  );
+  return { images, files };
 }
 
 function normalizeDesktopDialogSelection(selection: string | string[] | null): string[] {

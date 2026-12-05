@@ -50,9 +50,27 @@ export function nextAnchoredScrollOffset(input: {
 }): number {
   "worklet";
   const raw = Math.max(0, input.current + input.delta);
-  if (input.viewportHeight <= 0) return raw;
+  if (input.viewportHeight <= 0 || input.contentHeight <= 0) return raw;
   const maxOffset = Math.max(0, input.contentHeight - input.viewportHeight);
   return Math.min(raw, maxOffset);
+}
+
+/**
+ * Frame-to-frame height delta for an animated EaseHeight box.
+ * When mounted with `fromZero: true`, the rendered height started at 0, so if the reaction first
+ * runs after the initial spring tick has already moved `now > 0` (`before === null`), that opening
+ * delta (`now - lastReported`) must still be reported so the inverted list anchor does not lose
+ * the first 1–5 pt and shift rows above upward.
+ */
+export function nextHeightDelta(input: {
+  now: number;
+  before: number | null;
+  lastReported: number;
+  fromZero: boolean;
+}): number {
+  "worklet";
+  if (input.before === null && !input.fromZero) return 0;
+  return input.now - input.lastReported;
 }
 
 export interface HeightChange {

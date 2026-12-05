@@ -19,7 +19,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
-import { heightMotion, SPRINGS, type HeightCurve } from "./ease-height-motion";
+import { heightMotion, nextHeightDelta, SPRINGS, type HeightCurve } from "./ease-height-motion";
 
 export interface EaseHeightProps {
   children: ReactNode;
@@ -77,7 +77,9 @@ export function EaseHeight({
 
   const onOpenSettled = (gen: number) => {
     if (gen !== animGenRef.current) return;
-    setAnimating(false);
+    isAnimatingRef.current = false;
+    // Always notify false on settle so a pre-locked anchor (e.g. Reduce Motion set-motion) is released.
+    onAnimatingChangeRef.current?.(false);
     if (unclipWhenSettled && !leavingRef.current) {
       setClipped(false);
     }
@@ -85,7 +87,8 @@ export function EaseHeight({
 
   const onCloseSettled = (gen: number) => {
     if (gen !== animGenRef.current) return;
-    setAnimating(false);
+    isAnimatingRef.current = false;
+    onAnimatingChangeRef.current?.(false);
     if (leavingRef.current) {
       onLeftRef.current?.();
     }
@@ -139,9 +142,13 @@ export function EaseHeight({
 
   const onLayout = (event: LayoutChangeEvent) => {
     const nextHeight = event.nativeEvent.layout.height;
+    const prevHeight = measuredHeightRef.current;
     measuredHeightRef.current = nextHeight;
     if (leavingRef.current) return;
     if (unclipWhenSettled && !first.current && !clipped) return;
+    if (!first.current && prevHeight !== null && Math.abs(nextHeight - prevHeight) < 0.5 && !isAnimatingRef.current) {
+      return;
+    }
     go(nextHeight);
     if (!clipped && !unclipWhenSettled) setClipped(true);
   };
@@ -164,22 +171,24 @@ export function EaseHeight({
     }
   }, [clipped, leaving, unclipWhenSettled]);
 
-  useAnimatedReaction(
-    () => Math.max(0, height.value),
-    (now, before) => {
-      if (before === null) {
-        lastReportedHeight.value = now;
-        return;
-      }
-      const delta = now - lastReportedHeight.value;
-      lastReportedHeight.value = now;
-      if (onHeightDelta && delta !== 0) onHeightDelta(delta);
-    },
-  );
-
   const clipStyle = useAnimatedStyle(
     () => (clipped ? { height: Math.max(0, height.value) } : {}),
     [clipped],
+  );
+
+  useAnimatedReaction(
+    () => Math.max(0, height.value),
+    (now, before) => {
+      const delta = nextHeightDelta({
+        now,
+        before,
+        lastReported: lastReportedHeight.value,
+        fromZero,
+      });
+      lastReportedHeight.value = now;
+      if (onHeightDelta && delta !== 0) onHeightDelta(delta);
+    },
+    [fromZero],
   );
   return (
     <Animated.View

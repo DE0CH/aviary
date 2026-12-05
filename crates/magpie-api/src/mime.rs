@@ -37,8 +37,14 @@ pub fn from_name(name: &str) -> &'static str {
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "mp3" => "audio/mpeg",
-        "mp4" => "video/mp4",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -57,5 +63,11 @@ mod tests {
         assert_eq!(from_name("x"), "application/octet-stream");
         assert_eq!(from_name("dir.d/x"), "application/octet-stream");
         assert_eq!(from_name("scan.tiff"), "image/tiff");
+        assert_eq!(from_name("recording.MOV"), "video/quicktime");
+        assert_eq!(from_name("clip.mp4"), "video/mp4");
+        assert_eq!(from_name("clip.webm"), "video/webm");
+        assert_eq!(from_name("voice.m4a"), "audio/mp4");
+        assert_eq!(from_name("note.wav"), "audio/wav");
+        assert_eq!(from_name("song.flac"), "audio/flac");
     }
 }

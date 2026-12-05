@@ -93,7 +93,24 @@ pub fn report(label: &str, v: &Verdict, others: &[String]) -> (String, i32) {
     }
 }
 
-async fn probe(http: &reqwest::Client, base: &str, model: &str) -> Verdict {
+/// Some harnesses talk to their own multimodal model directly instead of `/v1/chat/completions` on the model route
+/// (Antigravity / Gemini reads video and audio natively through `read_file`).
+#[must_use]
+pub fn harness_verdict(models: Option<&gateway_api::models::Models>, model: &str) -> Option<Verdict> {
+    models
+        .is_some_and(|m| m.harness_of(model) == gateway_api::models::Harness::Antigravity)
+        .then_some(Verdict::Sees)
+}
+
+async fn probe(
+    http: &reqwest::Client,
+    base: &str,
+    model: &str,
+    models: Option<&gateway_api::models::Models>,
+) -> Verdict {
+    if let Some(v) = harness_verdict(models, model) {
+        return v;
+    }
     let sent = http
         .post(format!("{base}{CHAT}"))
         .timeout(TIMEOUT)
@@ -121,13 +138,14 @@ pub async fn check(http: &reqwest::Client, base: &str, model: &str) -> (String, 
             .and_then(|m| m.models.iter().find(|x| x.id == id))
             .map_or_else(|| id.to_owned(), |x| x.label.clone())
     };
-    let v = probe(http, base, model).await;
+    let v = probe(http, base, model, models.as_ref()).await;
     let mut others = Vec::new();
     if matches!(v, Verdict::Blind(_))
         && let Some(m) = &models
     {
         let rest: Vec<_> = m.models.iter().filter(|x| x.id != model).collect();
-        let found = futures_util::future::join_all(rest.iter().map(|x| probe(http, base, &x.id))).await;
+        let probes = rest.iter().map(|x| probe(http, base, &x.id, models.as_ref()));
+        let found = futures_util::future::join_all(probes).await;
         others = rest
             .iter()
             .zip(found)
@@ -248,5 +266,39 @@ mod tests {
         assert_eq!(c, 0);
         assert!(t.contains("watches video and hears sound"), "{t}");
         assert_eq!(report("x", &Verdict::Unknown("down".into()), &[]).1, 1);
+    }
+
+    #[test]
+    fn antigravity_models_natively_read_video_and_audio() {
+        let models = gateway_api::models::Models {
+            default: "gemini-4-neon".into(),
+            small: "deepseek/deepseek-v4.1-flash-1017".into(),
+            title: "deepseek/deepseek-v4.1-flash-1017".into(),
+            context_tokens: 1_000_000,
+            models: vec![
+                gateway_api::models::Model {
+                    id: "gemini-4-neon".into(),
+                    label: "Gemini 4 Neon".into(),
+                    reasoning: Some("high".into()),
+                    thinking: vec!["low".into(), "high".into()],
+                    context_tokens: None,
+                    harness: gateway_api::models::Harness::Antigravity,
+                    visible_to: vec![],
+                },
+                gateway_api::models::Model {
+                    id: "z-ai/glm-5.3".into(),
+                    label: "GLM 5.3".into(),
+                    reasoning: Some("high".into()),
+                    thinking: vec!["high".into()],
+                    context_tokens: None,
+                    harness: gateway_api::models::Harness::Claude,
+                    visible_to: vec![],
+                },
+            ],
+            embedding: None,
+        };
+        assert_eq!(harness_verdict(Some(&models), "gemini-4-neon"), Some(Verdict::Sees));
+        assert_eq!(harness_verdict(Some(&models), "z-ai/glm-5.3"), None);
+        assert_eq!(harness_verdict(None, "gemini-4-neon"), None);
     }
 }

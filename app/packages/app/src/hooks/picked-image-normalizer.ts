@@ -1,4 +1,10 @@
-export type PickedImageSource = { kind: "file_uri"; uri: string } | { kind: "blob"; blob: Blob };
+import { resolveVideoMimeType } from "@/attachments/file-types";
+import type { SelectedFile } from "@/attachments/selected-file";
+
+export type PickedImageSource =
+  | { kind: "file_uri"; uri: string }
+  | { kind: "blob"; blob: Blob }
+  | { kind: "data_url"; dataUrl: string };
 
 export interface PickedImageAttachmentInput {
   source: PickedImageSource;
@@ -6,14 +12,21 @@ export interface PickedImageAttachmentInput {
   fileName?: string | null;
 }
 
+export interface PickedLibraryMediaResult {
+  images: PickedImageAttachmentInput[];
+  files: SelectedFile[];
+}
+
 export interface ExpoImagePickerAssetLike {
   uri: string;
+  type?: string | null;
   mimeType?: string | null;
   fileName?: string | null;
   file?: File | null;
 }
 
 export type ExportPickedImageAsPng = (uri: string) => Promise<string>;
+export type ReadPickedVideoBytes = (asset: ExpoImagePickerAssetLike) => Promise<Uint8Array>;
 
 interface SupportedPickedImageFormat {
   mimeType: "image/jpeg" | "image/png";
@@ -109,4 +122,92 @@ export async function normalizePickedImageAssetsWith(
       };
     }),
   );
+}
+
+export function isPickedVideoAsset(asset: ExpoImagePickerAssetLike): boolean {
+  if (asset.type === "video") {
+    return true;
+  }
+  return (
+    resolveVideoMimeType({
+      mimeType: asset.mimeType || asset.file?.type,
+      path: asset.fileName ?? asset.file?.name ?? asset.uri,
+    }) !== null
+  );
+}
+
+export function splitPickedMediaAssets(assets: readonly ExpoImagePickerAssetLike[]): {
+  imageAssets: ExpoImagePickerAssetLike[];
+  videoAssets: ExpoImagePickerAssetLike[];
+} {
+  const imageAssets: ExpoImagePickerAssetLike[] = [];
+  const videoAssets: ExpoImagePickerAssetLike[] = [];
+  for (const asset of assets) {
+    if (isPickedVideoAsset(asset)) {
+      videoAssets.push(asset);
+    } else {
+      imageAssets.push(asset);
+    }
+  }
+  return { imageAssets, videoAssets };
+}
+
+function defaultVideoExtension(mimeType: string): string {
+  if (mimeType === "video/quicktime") return "mov";
+  if (mimeType === "video/webm") return "webm";
+  return "mp4";
+}
+
+function fileNameFromUri(uri: string): string | null {
+  const clean = uri.split("#", 1)[0]?.split("?", 1)[0] ?? "";
+  const slash = clean.lastIndexOf("/");
+  const base = slash >= 0 ? clean.slice(slash + 1) : clean;
+  if (!base || base.startsWith("data:") || base.startsWith("blob:")) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
+}
+
+export function pickedVideoToSelectedFile(
+  asset: ExpoImagePickerAssetLike,
+  index: number,
+  readBytes: ReadPickedVideoBytes,
+): SelectedFile {
+  const mimeType =
+    resolveVideoMimeType({
+      mimeType: asset.mimeType || asset.file?.type,
+      path: asset.fileName ?? asset.file?.name ?? asset.uri,
+    }) ?? "video/mp4";
+  const fileName =
+    asset.fileName?.trim() ||
+    asset.file?.name?.trim() ||
+    fileNameFromUri(asset.uri) ||
+    `video-${index + 1}.${defaultVideoExtension(mimeType)}`;
+  return {
+    fileName,
+    mimeType,
+    readBytes: () => readBytes(asset),
+  };
+}
+
+export async function normalizePickedLibraryAssetsWith(
+  assets: readonly ExpoImagePickerAssetLike[],
+  options: {
+    exportAsPng: ExportPickedImageAsPng;
+    readVideoBytes: ReadPickedVideoBytes;
+  },
+): Promise<PickedLibraryMediaResult> {
+  const { imageAssets, videoAssets } = splitPickedMediaAssets(assets);
+  const images =
+    imageAssets.length > 0
+      ? await normalizePickedImageAssetsWith(imageAssets, options.exportAsPng)
+      : [];
+  const files = videoAssets.map((asset, index) =>
+    pickedVideoToSelectedFile(asset, index, options.readVideoBytes),
+  );
+  return { images, files };
 }

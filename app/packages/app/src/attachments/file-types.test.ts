@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   getMimeTypeFromPath,
   getRasterImageMimeTypeFromPath,
+  getVideoMimeTypeFromPath,
   isRasterImageFile,
   isRasterImageMimeType,
   isRasterImagePath,
   RASTER_IMAGE_FILE_EXTENSIONS,
   resolveRasterImageMimeType,
+  resolveVideoMimeType,
 } from "./file-types";
 
 describe("attachment file types", () => {
@@ -61,5 +63,17 @@ describe("attachment file types", () => {
         path: "/tmp/screenshot.png",
       }),
     ).toBeNull();
+  });
+
+  it("identifies video MIME types from metadata and extensions", () => {
+    expect(getVideoMimeTypeFromPath("/tmp/recording.MOV?v=1")).toBe("video/quicktime");
+    expect(getVideoMimeTypeFromPath("/tmp/clip.mp4")).toBe("video/mp4");
+    expect(getVideoMimeTypeFromPath("/tmp/clip.webm")).toBe("video/webm");
+    expect(getVideoMimeTypeFromPath("/tmp/photo.png")).toBeNull();
+    expect(resolveVideoMimeType({ mimeType: "video/quicktime", path: "/tmp/a" })).toBe(
+      "video/quicktime",
+    );
+    expect(resolveVideoMimeType({ mimeType: "", path: "/tmp/screen.mov" })).toBe("video/quicktime");
+    expect(resolveVideoMimeType({ mimeType: "image/png", path: "/tmp/screen.mov" })).toBeNull();
   });
 });

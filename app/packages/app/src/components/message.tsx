@@ -1929,9 +1929,12 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const hideDetails = useCallback(() => {
     if (!isExpandedRef.current) setDetailsMounted(false);
   }, []);
-  const handleDetailsAnimatingChange = useCallback(
-    (animating: boolean) => {
-      if (animating) {
+  const anchoredRef = useRef(false);
+  const setAnchored = useCallback(
+    (next: boolean) => {
+      if (anchoredRef.current === next) return;
+      anchoredRef.current = next;
+      if (next) {
         rowAnchor?.beginAnchor();
       } else {
         rowAnchor?.endAnchor();
@@ -1939,10 +1942,19 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     },
     [rowAnchor],
   );
+  useEffect(() => () => setAnchored(false), [setAnchored]);
+  useEffect(() => {
+    if (!detailContent && anchoredRef.current) {
+      setAnchored(false);
+    }
+  }, [detailContent, setAnchored]);
   const handleToggle = useCallback(() => {
     stopFollowing?.("opened-details");
+    if (!isWeb && hasDetailContent) {
+      setAnchored(true);
+    }
     onToggle?.();
-  }, [onToggle, stopFollowing]);
+  }, [hasDetailContent, onToggle, setAnchored, stopFollowing]);
   const detailWrapperRef = useRef<View | null>(null);
 
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
@@ -2241,7 +2253,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           leaving={!isExpanded}
           onLeft={hideDetails}
           onHeightDelta={rowAnchor?.keepTop}
-          onAnimatingChange={rowAnchor ? handleDetailsAnimatingChange : undefined}
+          onAnimatingChange={rowAnchor ? setAnchored : undefined}
         >
           <Pressable
             ref={detailWrapperRef}

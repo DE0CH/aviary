@@ -5,14 +5,16 @@ import { useTranslation } from "react-i18next";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import {
   normalizePickedImageAssets,
+  normalizePickedLibraryAssets,
   pickImagesWithDesktopDialog,
   type PickedImageAttachmentInput,
+  type PickedLibraryMediaResult,
 } from "@/hooks/image-attachment-picker";
 import { isWeb } from "@/constants/platform";
 import { takeCameraPhoto } from "@/hooks/camera-photo";
 
 interface UseImageAttachmentPickerResult {
-  pickImages: () => Promise<PickedImageAttachmentInput[] | null>;
+  pickLibraryMedia: () => Promise<PickedLibraryMediaResult | null>;
   /** One photo from the system camera (native only). */
   takePhoto: () => Promise<PickedImageAttachmentInput[] | null>;
 }
@@ -45,7 +47,7 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
     return true;
   }, [mediaPermission, requestMediaPermission, t]);
 
-  const pickImages = useCallback(async () => {
+  const pickLibraryMedia = useCallback(async (): Promise<PickedLibraryMediaResult | null> => {
     if (isPickingRef.current) {
       return null;
     }
@@ -58,7 +60,7 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
         if (selectedImages.length === 0) {
           return null;
         }
-        return selectedImages;
+        return { images: selectedImages, files: [] };
       }
 
       const hasPermission = await ensurePermission();
@@ -68,11 +70,11 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
 
       const pendingResult = await ImagePicker.getPendingResultAsync();
       if (pendingResult && "canceled" in pendingResult && !pendingResult.canceled) {
-        return await normalizePickedImageAssets(pendingResult.assets);
+        return await normalizePickedLibraryAssets(pendingResult.assets);
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"] as ImagePicker.MediaType[],
+        mediaTypes: ["images", "videos"] as ImagePicker.MediaType[],
         allowsMultipleSelection: true,
         quality: 0.8,
       });
@@ -81,9 +83,9 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
         return null;
       }
 
-      return await normalizePickedImageAssets(result.assets);
+      return await normalizePickedLibraryAssets(result.assets);
     } catch (error) {
-      console.error("[ImageAttachmentPicker] Failed to pick image:", error);
+      console.error("[ImageAttachmentPicker] Failed to pick media:", error);
       Alert.alert(t("imageAttachmentPicker.errorTitle"), t("imageAttachmentPicker.failedToSelect"));
       return null;
     } finally {
@@ -120,5 +122,5 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
     }
   }, [t]);
 
-  return { pickImages, takePhoto };
+  return { pickLibraryMedia, takePhoto };
 }

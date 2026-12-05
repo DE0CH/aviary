@@ -232,4 +232,36 @@ describe("EaseHeight (native)", () => {
     });
     expect(animState.animations).toHaveLength(1);
   });
+
+  it("ignores redundant onLayout events with unchanged height once settled", () => {
+    const animatingChanges: boolean[] = [];
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving={false}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+        >
+          <span>body</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 150 } } });
+    });
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+    expect(animState.animations).toHaveLength(1);
+    expect(animatingChanges).toEqual([true, false]);
+
+    // Same height reported again on a sibling re-render must not start a no-op spring or re-lock anchor
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 150.2 } } });
+    });
+    expect(animState.animations).toHaveLength(1);
+    expect(animatingChanges).toEqual([true, false]);
+  });
 });
