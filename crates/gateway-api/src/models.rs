@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 pub const MESSAGES: &str = "/v1/messages";
 pub const COUNT_TOKENS: &str = "/v1/messages/count_tokens";
 pub const CHAT_COMPLETIONS: &str = "/v1/chat/completions";
+/// Prefix of Gemini API calls translated by the model gateway (`GOOGLE_GEMINI_BASE_URL` for non-native models
+/// running under the Antigravity harness): `/v1/gemini/<effort>/<model>/v1beta/models/<gemini_model>:<action>`.
+pub const GEMINI_PREFIX: &str = "/v1/gemini/";
 pub const MODELS: &str = "/v1/aviary/models";
 /// The `OpenAI` embeddings API: `{model, input: [text…], dimensions, encoding_format: "float"}` →
 /// `{data: [{index, embedding: [f32…]}]}`. The model is the models route's [`Models::embedding`]; a sandbox calls it
@@ -131,6 +134,62 @@ pub struct Model {
     /// trying it and is no one else's to see or pick.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub visible_to: Vec<String>,
+    /// Input modalities this model accepts (`text`, `image`, `video`, `audio`, `file`). Empty: unspecified (all
+    /// modalities allowed, preserving older deployments' behavior).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modalities: Vec<String>,
+}
+
+impl Model {
+    /// Whether this model accepts `modality` (`image`, `video`, `audio`, `file`, `text`). When `modalities` is
+    /// empty (older deployments that omit it), every modality is allowed.
+    #[must_use]
+    pub fn supports(&self, modality: &str) -> bool {
+        self.modalities.is_empty() || self.modalities.iter().any(|m| m == modality)
+    }
+}
+
+/// Parsed target of a `/v1/gemini/<effort>/<model>/v1beta/models/<gemini_model>:<action>` request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeminiRoute {
+    /// Target thinking effort (`None` when the URL segment was `default`).
+    pub effort: Option<String>,
+    /// Target upstream model id (e.g. `deepseek/deepseek-v4.1-flash-1017`).
+    pub model: String,
+    /// Gemini model name sent by the SDK (e.g. `gemini-4-neon`, `gemini-3.1-flash-lite-preview`).
+    pub gemini_model: String,
+    /// Gemini API action (e.g. `streamGenerateContent`, `generateContent`).
+    pub action: String,
+}
+
+/// Builds `GOOGLE_GEMINI_BASE_URL` for `model` and optional `effort` under `http://model/v1/gemini/`.
+#[must_use]
+pub fn gemini_base_url(model: &str, effort: Option<&str>) -> String {
+    let effort_seg = effort.map(str::trim).filter(|e| !e.is_empty()).unwrap_or("default");
+    format!("http://model{GEMINI_PREFIX}{effort_seg}/{}", model.trim_matches('/'))
+}
+
+/// Parses a clean request path under [`GEMINI_PREFIX`] into its target model, effort, Gemini model, and action.
+#[must_use]
+pub fn parse_gemini_path(path_and_query: &str) -> Option<GeminiRoute> {
+    let path = path_and_query.split_once('?').map_or(path_and_query, |(p, _)| p);
+    let rest = path.strip_prefix(GEMINI_PREFIX)?;
+    let (effort_seg, after_effort) = rest.split_once('/')?;
+    let (model, after_models) = after_effort.split_once("/v1beta/models/")?;
+    if effort_seg.is_empty() || model.is_empty() {
+        return None;
+    }
+    let (gemini_model, action) = after_models.split_once(':')?;
+    if gemini_model.is_empty() || action.is_empty() || gemini_model.contains('/') || action.contains('/') {
+        return None;
+    }
+    let effort = (effort_seg != "default").then(|| effort_seg.to_owned());
+    Some(GeminiRoute {
+        effort,
+        model: model.to_owned(),
+        gemini_model: gemini_model.to_owned(),
+        action: action.to_owned(),
+    })
 }
 
 impl Models {
@@ -153,6 +212,15 @@ impl Models {
             .find(|m| m.id == id)
             .and_then(|m| m.context_tokens)
             .unwrap_or(self.context_tokens)
+    }
+
+    /// Whether model `id` supports `modality`. Returns `true` when the model is unknown or lists no modalities.
+    #[must_use]
+    pub fn supports_modality(&self, id: &str, modality: &str) -> bool {
+        self.models
+            .iter()
+            .find(|m| m.id == id)
+            .is_none_or(|m| m.supports(modality))
     }
 }
 
@@ -276,5 +344,54 @@ mod tests {
             r#"{"default":"a","small":"a","title":"a","contextTokens":1,"models":[{"id":"a","label":"A","reasoning":null,"harness":"codex"}]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn model_modalities_and_gemini_route_paths() {
+        let m: Models = serde_json::from_str(
+            r#"{"default":"a","small":"a","title":"a","contextTokens":1,"models":[
+                {"id":"a","label":"A","reasoning":null},
+                {"id":"text-only","label":"T","reasoning":null,"modalities":["text"]},
+                {"id":"vision","label":"V","reasoning":null,"modalities":["text","image"]}]}"#,
+        )
+        .unwrap();
+        assert!(m.supports_modality("a", "image"));
+        assert!(m.supports_modality("a", "video"));
+        assert!(m.supports_modality("unknown", "image"));
+        assert!(!m.supports_modality("text-only", "image"));
+        assert!(m.supports_modality("text-only", "text"));
+        assert!(m.supports_modality("vision", "image"));
+        assert!(!m.supports_modality("vision", "video"));
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["models"][0].get("modalities"), None);
+        assert_eq!(v["models"][1]["modalities"], serde_json::json!(["text"]));
+
+        assert_eq!(
+            gemini_base_url("deepseek/deepseek-v4.1-flash-1017", Some("high")),
+            "http://model/v1/gemini/high/deepseek/deepseek-v4.1-flash-1017"
+        );
+        assert_eq!(
+            gemini_base_url("z-ai/glm-5.3", None),
+            "http://model/v1/gemini/default/z-ai/glm-5.3"
+        );
+        let parsed = parse_gemini_path(
+            "/v1/gemini/high/deepseek/deepseek-v4.1-flash-1017/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            GeminiRoute {
+                effort: Some("high".into()),
+                model: "deepseek/deepseek-v4.1-flash-1017".into(),
+                gemini_model: "gemini-4-neon".into(),
+                action: "streamGenerateContent".into(),
+            }
+        );
+        let default_effort =
+            parse_gemini_path("/v1/gemini/default/z-ai/glm-5.3/v1beta/models/gemini-4-neon:generateContent").unwrap();
+        assert_eq!(default_effort.effort, None);
+        assert_eq!(default_effort.model, "z-ai/glm-5.3");
+        assert!(parse_gemini_path("/v1/gemini/high/v1beta/models/gemini-4-neon:generateContent").is_none());
+        assert!(parse_gemini_path("/v1/gemini/high/m/v1beta/models/noaction").is_none());
     }
 }

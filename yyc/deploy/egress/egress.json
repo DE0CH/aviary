@@ -15,6 +15,10 @@
         "high",
         "max"
       ],
+      "modalities": [
+        "text",
+        "image"
+      ],
       "providers": [
         "deepinfra/fp8",
         "morph/fp8"
@@ -24,6 +28,12 @@
       "id": "xiaomi/mimo-v2.6-pro",
       "label": "MiMo v2.6 Pro",
       "harness": "qwen",
+      "modalities": [
+        "text",
+        "image",
+        "video",
+        "audio"
+      ],
       "providers": [
         "deepinfra/fp8"
       ]
@@ -39,6 +49,11 @@
         "high",
         "max"
       ],
+      "modalities": [
+        "text",
+        "image",
+        "video"
+      ],
       "providers": [
         "deepinfra/bf16"
       ]
@@ -53,6 +68,13 @@
         "low",
         "high",
         "max"
+      ],
+      "modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "file"
       ],
       "pricing": {
         "input": 1.5,

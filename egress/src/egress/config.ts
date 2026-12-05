@@ -3,11 +3,12 @@
 // where it is used (expandEnv) and checked once at start.
 import { parseExit, type ExitConfig } from "./exit.ts";
 import { readFileSync } from "node:fs";
-import { expandEnv, type ModelPlan, type ModelPricing, type ModelUpstream, type ReasoningEffort } from "../common/config.ts";
+import { expandEnv, type Modality, type ModelPlan, type ModelPricing, type ModelUpstream, type ReasoningEffort } from "../common/config.ts";
 import { parseServiceAccount, type VertexConfig } from "./vertex.ts";
 
 export const EGRESS_CONFIG_PATH = "/etc/egress/egress.json";
 const REASONING: ReadonlySet<string> = new Set(["none", "low", "medium", "high", "max"]);
+const MODALITIES: ReadonlySet<string> = new Set(["text", "image", "video", "audio", "file"]);
 
 export interface EgressTranscription {
   id: string;
@@ -46,6 +47,8 @@ export interface EgressModel {
   upstream?: ModelUpstream;
   /** USD per 1M tokens for models whose upstream returns token counts rather than USD cost (Vertex AI). */
   pricing?: ModelPricing;
+  /** Input modalities accepted by this model (`text`, `image`, `video`, `audio`, `file`); absent = unrestricted. */
+  modalities?: Modality[];
 }
 
 /** The harnesses a model can name. */
@@ -172,6 +175,8 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       if (!p || typeof p !== "object" || !okNum(p.input) || !okNum(p.cachedInput) || !okNum(p.output))
         throw new Error(`egress config: models[${m.id}].pricing must have non-negative numbers input, cachedInput, output`);
     }
+    if (m.modalities !== undefined && (!Array.isArray(m.modalities) || !m.modalities.length || !m.modalities.every((x) => typeof x === "string" && MODALITIES.has(x))))
+      throw new Error(`egress config: models[${m.id}].modalities must be a non-empty list of ${[...MODALITIES].join(", ")}`);
   }
   let vertex: VertexConfig | undefined;
   if (c.vertex != null) {
@@ -257,6 +262,7 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       ...(m.visibleTo ? { visibleTo: m.visibleTo.map((e) => e.toLowerCase()) } : {}),
       ...(m.upstream && m.upstream !== "openrouter" ? { upstream: m.upstream } : {}),
       ...(m.pricing ? { pricing: { input: m.pricing.input, cachedInput: m.pricing.cachedInput, output: m.pricing.output } } : {}),
+      ...(m.modalities ? { modalities: [...m.modalities] } : {}),
     })),
     defaultModel: c.defaultModel,
     smallModel: typeof c.smallModel === "string" && c.smallModel ? c.smallModel : c.defaultModel,
@@ -298,13 +304,14 @@ export function modelPlan(c: EgressConfig): ModelPlan {
   for (const m of c.models) if (m.providers) plan[m.id] = { ...plan[m.id], providers: [...m.providers] };
   for (const m of c.models) if (m.upstream && m.upstream !== "openrouter") plan[m.id] = { ...plan[m.id], upstream: m.upstream };
   for (const m of c.models) if (m.pricing) plan[m.id] = { ...plan[m.id], pricing: { ...m.pricing } };
+  for (const m of c.models) if (m.modalities) plan[m.id] = { ...plan[m.id], modalities: [...m.modalities] };
   if (c.transcription?.providers) plan[c.transcription.id] = { ...plan[c.transcription.id], providers: [...c.transcription.providers] };
   if (c.titleReasoning) plan[c.titleModel] = { ...plan[c.titleModel], withoutTools: c.titleReasoning };
   return plan;
 }
 
 /** `GET /v1/aviary/models` (R18): for pigeon in-cluster and for sandboxes as `http://model/v1/aviary/models`. */
-export function modelsAnswer(c: EgressConfig): { default: string; small: string; title: string; contextTokens: number; models: Array<{ id: string; label: string; reasoning: ReasoningEffort | null; thinking: ReasoningEffort[]; harness?: Harness; visibleTo?: string[] }>; embedding?: EgressEmbedding; transcription?: { id: string } } {
+export function modelsAnswer(c: EgressConfig): { default: string; small: string; title: string; contextTokens: number; models: Array<{ id: string; label: string; reasoning: ReasoningEffort | null; thinking: ReasoningEffort[]; harness?: Harness; visibleTo?: string[]; modalities?: Modality[] }>; embedding?: EgressEmbedding; transcription?: { id: string } } {
   return {
     default: c.defaultModel,
     small: c.smallModel,
@@ -323,6 +330,7 @@ export function modelsAnswer(c: EgressConfig): { default: string; small: string;
       thinking: m.thinking ? [...m.thinking] : [],
       ...(m.harness && m.harness !== "claude" ? { harness: m.harness } : {}),
       ...(m.visibleTo ? { visibleTo: [...m.visibleTo] } : {}),
+      ...(m.modalities ? { modalities: [...m.modalities] } : {}),
     })),
   };
 }

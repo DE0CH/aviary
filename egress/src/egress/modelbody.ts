@@ -4,7 +4,63 @@
 // byte across chunks and passes every top-level member on as it arrives, except the few small ones the rewrite
 // decides on (`model`, `provider`, `thinking`, `reasoning`, `output_config`), which are held and written last, before the closing
 // brace. A request costs a few KB of memory whatever its size.
-import type { ModelPlan } from "../common/config.ts";
+import type { Modality, ModelPlan } from "../common/config.ts";
+
+/** Non-text modalities that may be stripped when the target model does not support them. */
+const MEDIA_MODALITIES: readonly Modality[] = ["image", "video", "audio", "file"];
+
+function deniedFor(plan: ModelPlan | undefined, model: unknown): Set<Modality> {
+  if (typeof model !== "string") return new Set();
+  const allowed = entryOf(plan, model)?.modalities;
+  if (!allowed?.length) return new Set();
+  const allowSet = new Set<string>(allowed);
+  const out = new Set<Modality>();
+  for (const m of MEDIA_MODALITIES) if (!allowSet.has(m)) out.add(m);
+  return out;
+}
+
+function modalityOfPartType(t: string): Modality | null {
+  switch (t) {
+    case "image_url":
+    case "image":
+      return "image";
+    case "video_url":
+    case "video":
+      return "video";
+    case "input_audio":
+    case "audio":
+      return "audio";
+    case "file":
+    case "document":
+      return "file";
+    default:
+      return null;
+  }
+}
+
+function modalityOfPartKey(k: string): Modality | null {
+  switch (k) {
+    case "image_url":
+      return "image";
+    case "video_url":
+      return "video";
+    case "input_audio":
+      return "audio";
+    case "file":
+      return "file";
+    default:
+      return null;
+  }
+}
+
+function omittedPartBuffer(mod: Modality): Buffer {
+  return Buffer.from(
+    JSON.stringify({
+      type: "text",
+      text: `[${mod} omitted — model does not support ${mod} input]`,
+    }),
+  );
+}
 
 /** OpenRouter provider options every model request carries (docs: guides/features/zdr "Per-Request ZDR Enforcement",
  * guides/routing/provider-selection): only Zero Data Retention endpoints, none that collect data. Set over whatever the
@@ -31,11 +87,13 @@ const KEY_DECODE_MAX = 256;
 const START = 0, OBJ_FIRST = 1, KEY = 2, COLON = 3, VALUE = 4, ARR_FIRST = 5, AFTER = 6, STR = 7, ESC = 8, HEX = 9, UTF8 = 10;
 const N_MINUS = 11, N_ZERO = 12, N_INT = 13, N_DOT = 14, N_FRAC = 15, N_E = 16, N_ESIGN = 17, N_EXP = 18, LIT = 19, END = 20;
 // what the bytes being scanned are kept for
-const CAP_NONE = 0, CAP_KEY = 1, CAP_PASS = 2, CAP_HOLD = 3, CAP_SUB = 4;
-// what a CAP_SUB string inside `messages[*].content[*]` is being inspected/rewritten for (Vertex AI chat completions)
+const CAP_NONE = 0, CAP_KEY = 1, CAP_PASS = 2, CAP_HOLD = 3, CAP_SUB = 4, CAP_PART_PREFIX = 5, CAP_PART_SKIP = 6;
+// what a CAP_SUB string inside `messages[*].content[*]` is being inspected/rewritten for (Vertex AI / modality stripping)
 const SUB_NONE = 0, SUB_MSG_KEY = 1, SUB_PART_KEY = 2, SUB_PART_TYPE = 3, SUB_INNER_KEY = 4, SUB_AUDIO_FMT = 5;
 /** Max length (encoded JSON bytes) of a nested multimodal key or enum value we inspect inside `messages`. */
 const SUB_MAX = 64;
+/** Max prefix bytes buffered for a single content part object before seeing its `type`. */
+const PART_PREFIX_MAX = 2048;
 
 /** Vertex AI OpenAI-compatible `input_audio.format` accepts `mp3`, `wav`, or a full MIME type (other short extensions return 400). */
 const VERTEX_AUDIO_MIME: Readonly<Record<string, string>> = {
@@ -92,6 +150,8 @@ export class ModelBodyRewriter {
   #modelSeen = false;
   #forceVertex = false;
   #vertex = false;
+  #forceDenied: Set<Modality> | null = null;
+  #denied: Set<Modality> = new Set();
   #messagesBeforeModel = false;
   #messagesNext = false;
   #inMessages = false;
@@ -103,6 +163,9 @@ export class ModelBodyRewriter {
   #subMode = SUB_NONE;
   #subParts: Buffer[] = [];
   #subLen = 0;
+  #bufferingPart = false;
+  #partBuf: Buffer[] = [];
+  #partBufLen = 0;
 
   constructor(plan?: ModelPlan, api: ModelApi = "messages") {
     this.#plan = plan;
@@ -124,8 +187,13 @@ export class ModelBodyRewriter {
     return this.#chat && this.#vertex && this.#messagesBeforeModel;
   }
 
-  /** Resets scanner state so a buffered or spooled raw prefix can be replayed with `forceVertex` known from byte 0. */
-  reset(forceVertex: boolean): void {
+  /** Whether `messages` appeared before a `model` field that requires streaming message rewrites (Vertex AI adaptation or modality stripping). */
+  get needsReplay(): boolean {
+    return this.#messagesBeforeModel && ((this.#chat && this.#vertex) || this.#denied.size > 0);
+  }
+
+  /** Resets scanner state so a buffered or spooled raw prefix can be replayed with `forceVertex` and optional `forceModel` known from byte 0. */
+  reset(forceVertex: boolean, forceModel?: string): void {
     this.#st = START;
     this.#stack.length = 0;
     this.#strIsKey = false;
@@ -150,6 +218,8 @@ export class ModelBodyRewriter {
     this.#modelSeen = false;
     this.#forceVertex = forceVertex;
     this.#vertex = forceVertex;
+    this.#forceDenied = forceModel !== undefined ? deniedFor(this.#plan, forceModel) : null;
+    this.#denied = this.#forceDenied ? new Set(this.#forceDenied) : new Set();
     this.#messagesBeforeModel = false;
     this.#messagesNext = false;
     this.#inMessages = false;
@@ -161,11 +231,22 @@ export class ModelBodyRewriter {
     this.#subMode = SUB_NONE;
     this.#subParts = [];
     this.#subLen = 0;
+    this.#bufferingPart = false;
+    this.#partBuf = [];
+    this.#partBufLen = 0;
   }
 
   /** Resets scanner state with Vertex multimodal rewriting forced on from byte 0, and replays the buffered raw prefix chunks. */
   replayAsVertex(chunks: readonly Buffer[]): Buffer[] {
-    this.reset(true);
+    this.reset(true, typeof this.#model === "string" ? this.#model : undefined);
+    const out: Buffer[] = [];
+    for (const c of chunks) out.push(...this.push(c));
+    return out;
+  }
+
+  /** Resets scanner state with the discovered model's Vertex / modality rules forced from byte 0, and replays the buffered raw prefix chunks. */
+  replay(chunks: readonly Buffer[]): Buffer[] {
+    this.reset(this.#vertex, typeof this.#model === "string" ? this.#model : undefined);
     const out: Buffer[] = [];
     for (const c of chunks) out.push(...this.push(c));
     return out;
@@ -179,11 +260,42 @@ export class ModelBodyRewriter {
     let i = 0;
     let from = 0; // where the bytes kept for #cap start in this chunk
 
+    const emit = (part: Buffer) => {
+      if (!this.#bufferingPart) {
+        out.push(part);
+        return;
+      }
+      this.#partBufLen += part.length;
+      if (this.#partBufLen > PART_PREFIX_MAX) {
+        out.push(...this.#partBuf, part);
+        this.#partBuf = [];
+        this.#partBufLen = 0;
+        this.#bufferingPart = false;
+      } else {
+        this.#partBuf.push(Buffer.from(part));
+      }
+    };
+    const flushPartBuf = () => {
+      if (!this.#bufferingPart) return;
+      out.push(...this.#partBuf);
+      this.#partBuf = [];
+      this.#partBufLen = 0;
+      this.#bufferingPart = false;
+    };
+    const dropPartAsOmitted = (mod: Modality, end: number) => {
+      this.#partBuf = [];
+      this.#partBufLen = 0;
+      this.#bufferingPart = false;
+      out.push(omittedPartBuffer(mod));
+      this.#cap = CAP_PART_SKIP;
+      from = end;
+    };
+
     // the kept bytes b[from, end): a key is collected, a passed member goes out, a held value is copied
     const take = (end: number) => {
       if (end <= from) return;
       const part = b.subarray(from, end);
-      if (this.#cap === CAP_PASS) out.push(part);
+      if (this.#cap === CAP_PASS) emit(part);
       else if (this.#cap === CAP_HOLD) {
         this.#heldBytes += part.length;
         if (this.#heldBytes > HELD_MAX) throw new InvalidBody("held members too large");
@@ -203,7 +315,8 @@ export class ModelBodyRewriter {
           else if (this.#subMode === SUB_PART_KEY) this.#partKey = null;
           else if (this.#subMode === SUB_INNER_KEY) this.#subKey = null;
           this.#subMode = SUB_NONE;
-          out.push(...this.#subParts, part);
+          for (const sp of this.#subParts) emit(sp);
+          emit(part);
           this.#subParts = [];
           this.#cap = CAP_PASS;
         } else this.#subParts.push(Buffer.from(part));
@@ -228,22 +341,38 @@ export class ModelBodyRewriter {
       this.#cap = CAP_PASS;
       from = end;
       const s = JSON.parse(raw.toString("utf8")) as string;
+      const vertexChat = this.#chat && this.#vertex;
       if (mode === SUB_MSG_KEY) {
         this.#contentNext = s === "content";
-        out.push(raw);
+        emit(raw);
       } else if (mode === SUB_PART_KEY) {
         this.#partKey = s;
-        out.push(s === "video_url" || s === "file" ? IMAGE_URL_JSON : raw);
+        if (this.#bufferingPart) {
+          const mod = modalityOfPartKey(s);
+          if (mod && this.#denied.has(mod)) {
+            dropPartAsOmitted(mod, end);
+            return;
+          }
+        }
+        emit(vertexChat && (s === "video_url" || s === "file") ? IMAGE_URL_JSON : raw);
       } else if (mode === SUB_PART_TYPE) {
-        out.push(s === "video_url" || s === "file" ? IMAGE_URL_JSON : raw);
+        if (this.#bufferingPart) {
+          const mod = modalityOfPartType(s);
+          if (mod && this.#denied.has(mod)) {
+            dropPartAsOmitted(mod, end);
+            return;
+          }
+          flushPartBuf();
+        }
+        out.push(vertexChat && (s === "video_url" || s === "file") ? IMAGE_URL_JSON : raw);
       } else if (mode === SUB_INNER_KEY) {
         this.#subKey = s;
-        out.push(this.#subKind === "file" && s === "file_data" ? URL_JSON : raw);
+        emit(vertexChat && this.#subKind === "file" && s === "file_data" ? URL_JSON : raw);
       } else if (mode === SUB_AUDIO_FMT) {
-        const mime = VERTEX_AUDIO_MIME[s.toLowerCase()];
-        out.push(mime ? Buffer.from(JSON.stringify(mime)) : raw);
+        const mime = vertexChat ? VERTEX_AUDIO_MIME[s.toLowerCase()] : undefined;
+        emit(mime ? Buffer.from(JSON.stringify(mime)) : raw);
       } else {
-        out.push(raw);
+        emit(raw);
       }
     };
     const popStack = () => {
@@ -255,6 +384,17 @@ export class ModelBodyRewriter {
       if (depth <= 6) {
         this.#subKind = null;
         this.#subKey = null;
+      }
+      return depth;
+    };
+    const finishClosedObject = (closedDepth: number, afterEnd: number) => {
+      if (closedDepth !== 5) return;
+      if (this.#cap === CAP_PART_SKIP) {
+        from = afterEnd;
+        this.#cap = CAP_PASS;
+      } else if (this.#bufferingPart) {
+        take(afterEnd);
+        flushPartBuf();
       }
     };
     // a top-level key ended at `end`: decide what happens to its member
@@ -268,8 +408,10 @@ export class ModelBodyRewriter {
         this.#cap = CAP_NONE;
       } else {
         this.#toolsNext = key === "tools";
-        this.#messagesNext = this.#chat && key === "messages";
-        if (this.#messagesNext && !this.#modelSeen && !this.#forceVertex) this.#messagesBeforeModel = true;
+        this.#messagesNext = key === "messages";
+        if (this.#messagesNext && !this.#modelSeen && !this.#forceVertex && !this.#forceDenied) {
+          this.#messagesBeforeModel = true;
+        }
         this.#passKey(out);
         this.#cap = CAP_PASS;
         from = end;
@@ -290,6 +432,9 @@ export class ModelBodyRewriter {
           this.#modelSeen = true;
           if (!this.#forceVertex) {
             this.#vertex = typeof this.#model === "string" && entryOf(this.#plan, this.#model)?.upstream === "vertex";
+          }
+          if (!this.#forceDenied) {
+            this.#denied = deniedFor(this.#plan, this.#model);
           }
         }
         this.#holdKey = null;
@@ -375,16 +520,17 @@ export class ModelBodyRewriter {
               this.#keyParts = [];
               this.#keyLen = 0;
               from = i;
-            } else if (this.#cap === CAP_PASS && this.#chat && this.#vertex && this.#inMessages) {
+            } else if (this.#cap === CAP_PASS && ((this.#chat && this.#vertex) || this.#denied.size > 0) && this.#inMessages) {
               if (stack.length === 3) startSub(i, SUB_MSG_KEY);
               else if (stack.length === 5 && this.#inContent) startSub(i, SUB_PART_KEY);
-              else if (stack.length === 6 && this.#subKind !== null) startSub(i, SUB_INNER_KEY);
+              else if (stack.length === 6 && this.#chat && this.#vertex && this.#subKind !== null) startSub(i, SUB_INNER_KEY);
             }
             st = STR;
             i++;
           } else if (c === 0x7d && st === OBJ_FIRST) {
-            popStack();
+            const closedDepth = popStack();
             i++;
+            finishClosedObject(closedDepth, i);
             if (stack.length) {
               valueDone(i);
               st = AFTER;
@@ -437,17 +583,23 @@ export class ModelBodyRewriter {
               this.#messagesNext = false;
               this.#inMessages = c === 0x5b;
             }
-          } else if (this.#chat && this.#vertex && this.#inMessages) {
+          } else if (((this.#chat && this.#vertex) || this.#denied.size > 0) && this.#inMessages) {
             if (stack.length === 3 && this.#contentNext) {
               this.#contentNext = false;
               this.#inContent = c === 0x5b;
+            } else if (stack.length === 4 && this.#inContent && c === 0x7b && this.#denied.size > 0 && this.#cap === CAP_PASS) {
+              take(i);
+              this.#bufferingPart = true;
+              this.#partBuf = [];
+              this.#partBufLen = 0;
+              from = i;
             } else if (stack.length === 5 && this.#inContent) {
               if (c === 0x22 && this.#partKey === "type" && this.#cap === CAP_PASS) {
                 startSub(i, SUB_PART_TYPE);
-              } else if (c === 0x7b) {
+              } else if (c === 0x7b && this.#chat && this.#vertex) {
                 this.#subKind = this.#partKey === "file" ? "file" : this.#partKey === "input_audio" ? "input_audio" : null;
               }
-            } else if (stack.length === 6 && this.#subKind === "input_audio" && this.#subKey === "format" && c === 0x22 && this.#cap === CAP_PASS) {
+            } else if (stack.length === 6 && this.#chat && this.#vertex && this.#subKind === "input_audio" && this.#subKey === "format" && c === 0x22 && this.#cap === CAP_PASS) {
               startSub(i, SUB_AUDIO_FMT);
             }
           }
@@ -480,8 +632,9 @@ export class ModelBodyRewriter {
             st = top === 0x7d ? KEY : VALUE;
             i++;
           } else if (c === top) {
-            popStack();
+            const closedDepth = popStack();
             i++;
+            finishClosedObject(closedDepth, i);
             if (stack.length) valueDone(i);
             else st = END;
           } else throw new InvalidBody();

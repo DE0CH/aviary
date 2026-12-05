@@ -238,6 +238,7 @@ async fn do_boot(app: &App, machine: &str, req: &BootRequest) -> anyhow::Result<
         control_token: app.keys.control_token(row.id),
         reasoning: menu.reasoning(),
         harnesses: menu.harnesses(),
+        modalities: menu.modalities(),
         embedding: menu.embedding.clone(),
         settings: Some(menu.clone()),
     })
@@ -637,13 +638,14 @@ mod tests {
             route.harness_of(none.as_deref().unwrap_or(&route.default)),
             magpie_api::Harness::Antigravity
         );
-        // OpenRouter models in deploy settings resolve to Claude Code.
+        // OpenRouter models in deploy settings also run on Antigravity (dual-mode agy).
         for (session_m, expected_id) in [
             (
                 "aviary/deepseek/deepseek-v4.1-flash-1017",
                 "deepseek/deepseek-v4.1-flash-1017",
             ),
             ("aviary/z-ai/glm-5.3", "z-ai/glm-5.3"),
+            ("aviary/z-ai/glm-5.3-flash", "z-ai/glm-5.3-flash"),
         ] {
             let env: std::collections::BTreeMap<String, String> =
                 [("SESSION_MODEL".to_owned(), session_m.to_owned())]
@@ -653,7 +655,7 @@ mod tests {
             assert_eq!(got.as_deref(), Some(expected_id));
             assert_eq!(
                 route.harness_of(got.as_deref().unwrap()),
-                magpie_api::Harness::Claude
+                magpie_api::Harness::Antigravity
             );
         }
     }
