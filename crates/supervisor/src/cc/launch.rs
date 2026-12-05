@@ -250,9 +250,9 @@ pub fn fixed_env_with_effort(harness: Harness, models: &Models, effort: Option<&
     }
     if harness == Harness::Antigravity {
         // Native Antigravity models (e.g. `gemini-4-neon`) authenticate with `~/.gemini/antigravity-cli/antigravity-oauth-token`
-        // through the descriptor's HTTP(S)_PROXY. Non-native models (`maker/model`, e.g. DeepSeek/GLM on OpenRouter)
-        // run `agy` in Gemini API mode pointed at `http://model/v1/gemini/<effort>/<model>`, sharing the same local
-        // trajectory `.db` so switching between Neon and OpenRouter models resumes seamlessly via `session/load`.
+        // through the descriptor's HTTP(S)_PROXY. Gateway-routed models (`maker/model`) run `agy` in Gemini API mode
+        // pointed at `http://model/v1/gemini/<effort>/<model>`, sharing the same local trajectory `.db` so switching
+        // between native and gateway-routed models resumes seamlessly via `session/load`.
         let mut v = vec![
             ("HOME", AGENT_HOME.to_owned()),
             ("NO_PROXY", "localhost,127.0.0.1,::1".to_owned()),
