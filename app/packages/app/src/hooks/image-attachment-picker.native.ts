@@ -1,8 +1,11 @@
+import { File as ExpoFile } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import {
   normalizePickedImageAssetsWith,
+  normalizePickedLibraryAssetsWith,
   type ExpoImagePickerAssetLike,
   type PickedImageAttachmentInput,
+  type PickedLibraryMediaResult,
 } from "./picked-image-normalizer";
 
 export type {
@@ -10,6 +13,7 @@ export type {
   ExpoImagePickerAssetLike,
   PickedImageAttachmentInput,
   PickedImageSource,
+  PickedLibraryMediaResult,
 } from "./picked-image-normalizer";
 
 async function exportPickedImageAsPng(uri: string): Promise<string> {
@@ -32,6 +36,15 @@ export async function normalizePickedImageAssets(
   assets: readonly ExpoImagePickerAssetLike[],
 ): Promise<PickedImageAttachmentInput[]> {
   return normalizePickedImageAssetsWith(assets, exportPickedImageAsPng);
+}
+
+export async function normalizePickedLibraryAssets(
+  assets: readonly ExpoImagePickerAssetLike[],
+): Promise<PickedLibraryMediaResult> {
+  return normalizePickedLibraryAssetsWith(assets, {
+    exportAsPng: exportPickedImageAsPng,
+    readVideoBytes: (asset) => new ExpoFile(asset.uri).bytes(),
+  });
 }
 
 export async function pickImagesWithDesktopDialog(

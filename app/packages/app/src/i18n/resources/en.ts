@@ -159,6 +159,7 @@ export const en = {
     attachments: {
       takePhoto: "Take photo",
       addImage: "Add image",
+      addPhotoOrVideo: "Photo or video",
       pasteImage: "Paste image",
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",

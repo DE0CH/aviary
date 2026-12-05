@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { heightMotion, nextAnchoredScrollOffset, SPRINGS, withLeaving } from "./ease-height-motion";
+import {
+  heightMotion,
+  nextAnchoredScrollOffset,
+  nextHeightDelta,
+  SPRINGS,
+  withLeaving,
+} from "./ease-height-motion";
 
 describe("heightMotion", () => {
   const base = { to: 120, first: false, fromZero: false, curve: "ease" as const, reduceMotion: false };
@@ -108,7 +114,7 @@ describe("nextAnchoredScrollOffset", () => {
     ).toBe(100);
   });
 
-  it("falls back to non-negative clamping when viewport is not yet measured", () => {
+  it("falls back to non-negative clamping when viewport or content is not yet measured", () => {
     expect(
       nextAnchoredScrollOffset({
         current: 0,
@@ -117,5 +123,64 @@ describe("nextAnchoredScrollOffset", () => {
         viewportHeight: 0,
       }),
     ).toBe(80);
+    expect(
+      nextAnchoredScrollOffset({
+        current: 50,
+        delta: 30,
+        contentHeight: 0,
+        viewportHeight: 800,
+      }),
+    ).toBe(80);
+  });
+});
+
+describe("nextHeightDelta", () => {
+  it("reports the initial opening tick when fromZero is true even if before is null", () => {
+    expect(
+      nextHeightDelta({
+        now: 4.5,
+        before: null,
+        lastReported: 0,
+        fromZero: true,
+      }),
+    ).toBe(4.5);
+    expect(
+      nextHeightDelta({
+        now: 0,
+        before: null,
+        lastReported: 0,
+        fromZero: true,
+      }),
+    ).toBe(0);
+  });
+
+  it("ignores the initial mount height when fromZero is false", () => {
+    expect(
+      nextHeightDelta({
+        now: 120,
+        before: null,
+        lastReported: 0,
+        fromZero: false,
+      }),
+    ).toBe(0);
+  });
+
+  it("reports subsequent deltas relative to lastReported", () => {
+    expect(
+      nextHeightDelta({
+        now: 42,
+        before: 18,
+        lastReported: 18,
+        fromZero: true,
+      }),
+    ).toBe(24);
+    expect(
+      nextHeightDelta({
+        now: 10,
+        before: 42,
+        lastReported: 42,
+        fromZero: true,
+      }),
+    ).toBe(-32);
   });
 });

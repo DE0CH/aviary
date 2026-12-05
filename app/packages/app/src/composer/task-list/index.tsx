@@ -9,6 +9,7 @@ import {
   TaskStatusIcon,
   type ResolvedTaskStatus,
 } from "@/components/task-list-row";
+import { EaseHeight } from "@/components/ui/ease-height";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
@@ -83,6 +84,14 @@ const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: Todo
   const { t } = useTranslation();
   const summary = useMemo(() => summarizeSteps(tasks), [tasks]);
   const [expanded, setExpanded] = useState(false);
+  const [drawerMounted, setDrawerMounted] = useState(false);
+  if (expanded && !drawerMounted) setDrawerMounted(true);
+  const drawerShown = expanded || (!isWeb && drawerMounted);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const hideDrawer = useCallback(() => {
+    if (!expandedRef.current) setDrawerMounted(false);
+  }, []);
   const prevAllDoneRef = useRef(summary.allDone);
 
   // Auto-collapse when a running list transitions to all done.
@@ -109,16 +118,24 @@ const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: Todo
   return (
     <View style={styles.outer} testID="agent-task-list">
       <View style={styles.card}>
-        {expanded ? (
-          <ScrollView
-            style={styles.drawerScroll}
-            contentContainerStyle={styles.drawerContent}
-            testID="agent-task-list-drawer"
+        {drawerShown ? (
+          <EaseHeight
+            pin="top"
+            curve="open"
+            fromZero
+            leaving={!expanded}
+            onLeft={hideDrawer}
           >
-            {tasks.map((task, index) => (
-              <TaskListRow key={task.id ?? `${index}:${task.text}`} task={task} />
-            ))}
-          </ScrollView>
+            <ScrollView
+              style={styles.drawerScroll}
+              contentContainerStyle={styles.drawerContent}
+              testID="agent-task-list-drawer"
+            >
+              {tasks.map((task, index) => (
+                <TaskListRow key={task.id ?? `${index}:${task.text}`} task={task} />
+              ))}
+            </ScrollView>
+          </EaseHeight>
         ) : null}
         <View style={styles.progressTrack} accessibilityElementsHidden>
           <View style={[styles.progressFill, { width: `${summary.progressPct}%` }]} />
@@ -165,6 +182,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   drawerScroll: {
+    flexGrow: 0,
     maxHeight: 240,
     backgroundColor: theme.colors.surface0,
   },

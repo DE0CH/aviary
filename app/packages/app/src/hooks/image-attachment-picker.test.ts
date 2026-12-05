@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DesktopDialogBridge, DesktopDialogOpenOptions } from "@/desktop/host";
-import { normalizePickedImageAssets, pickImagesWithDesktopDialog } from "./image-attachment-picker";
+import {
+  normalizePickedImageAssets,
+  normalizePickedLibraryAssets,
+  pickImagesWithDesktopDialog,
+} from "./image-attachment-picker";
 
 function fakeDialogReturning(selection: string | string[] | null): {
   dialog: DesktopDialogBridge;
@@ -125,5 +129,22 @@ describe("image-attachment-picker", () => {
     await expect(pickImagesWithDesktopDialog({})).rejects.toThrow(
       "Desktop dialog API is not available.",
     );
+  });
+
+  it("splits web library selections into images and video file attachments", async () => {
+    const img = new File(["img"], "shot.png", { type: "image/png" });
+    const vid = new File(["mp4data"], "recording.mp4", { type: "video/mp4" });
+
+    const result = await normalizePickedLibraryAssets([
+      { uri: "blob:img", type: "image", mimeType: "image/png", fileName: "shot.png", file: img },
+      { uri: "blob:vid", type: "video", mimeType: "video/mp4", fileName: "recording.mp4", file: vid },
+    ]);
+
+    expect(result.images).toHaveLength(1);
+    expect(result.images[0]?.fileName).toBe("shot.png");
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.fileName).toBe("recording.mp4");
+    expect(result.files[0]?.mimeType).toBe("video/mp4");
+    expect(new TextDecoder().decode(await result.files[0]!.readBytes())).toBe("mp4data");
   });
 });

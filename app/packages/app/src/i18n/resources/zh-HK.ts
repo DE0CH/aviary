@@ -162,6 +162,7 @@ export const zhHK: TranslationResources = {
     attachments: {
       takePhoto: "影相",
       addImage: "新增圖片",
+      addPhotoOrVideo: "相片或影片",
       pasteImage: "貼上圖片",
       addFile: "Upload file",
       addIssueOrPr: "新增 issue 或 PR",
