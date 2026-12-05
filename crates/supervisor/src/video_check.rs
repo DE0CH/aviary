@@ -93,12 +93,23 @@ pub fn report(label: &str, v: &Verdict, others: &[String]) -> (String, i32) {
     }
 }
 
-/// Some harnesses talk to their own multimodal model directly instead of `/v1/chat/completions` on the model route
-/// (Antigravity / Gemini reads video and audio natively through `read_file`).
+/// Verdict that can be decided from the model list alone without hitting `/v1/chat/completions`:
+/// - Models whose declared `modalities` omit `"video"` or `"audio"` are known blind (and the model route may strip
+///   unsupported media parts, so a live probe would otherwise return a false positive).
+/// - Native Antigravity models (not routed through the gateway) talk to their own multimodal endpoint directly rather
+///   than `/v1/chat/completions`, and read video and audio natively through `read_file`.
 #[must_use]
 pub fn harness_verdict(models: Option<&gateway_api::models::Models>, model: &str) -> Option<Verdict> {
-    models
-        .is_some_and(|m| m.harness_of(model) == gateway_api::models::Harness::Antigravity)
+    let entry = models?.models.iter().find(|m| m.id == model)?;
+    if !entry.modalities.is_empty() {
+        match (entry.supports("video"), entry.supports("audio")) {
+            (false, false) => return Some(Verdict::Blind("model does not support input video or audio".into())),
+            (false, true) => return Some(Verdict::Blind("model does not support input video".into())),
+            (true, false) => return Some(Verdict::Blind("model does not support input audio".into())),
+            (true, true) => {}
+        }
+    }
+    (entry.harness == gateway_api::models::Harness::Antigravity && !crate::cc::launch::antigravity_uses_gateway(model))
         .then_some(Verdict::Sees)
 }
 
@@ -284,6 +295,13 @@ mod tests {
                     context_tokens: None,
                     harness: gateway_api::models::Harness::Antigravity,
                     visible_to: vec![],
+                    modalities: vec![
+                        "text".into(),
+                        "image".into(),
+                        "video".into(),
+                        "audio".into(),
+                        "file".into(),
+                    ],
                 },
                 gateway_api::models::Model {
                     id: "z-ai/glm-5.3".into(),
@@ -291,14 +309,55 @@ mod tests {
                     reasoning: Some("high".into()),
                     thinking: vec!["high".into()],
                     context_tokens: None,
+                    harness: gateway_api::models::Harness::Antigravity,
+                    visible_to: vec![],
+                    modalities: vec!["text".into()],
+                },
+                gateway_api::models::Model {
+                    id: "z-ai/glm-5.3-flash".into(),
+                    label: "GLM 5.3 Flash".into(),
+                    reasoning: Some("high".into()),
+                    thinking: vec!["high".into()],
+                    context_tokens: None,
+                    harness: gateway_api::models::Harness::Antigravity,
+                    visible_to: vec![],
+                    modalities: vec!["text".into(), "image".into(), "video".into()],
+                },
+                gateway_api::models::Model {
+                    id: "xiaomi/mimo-v2.6-pro".into(),
+                    label: "MiMo v2.6 Pro".into(),
+                    reasoning: Some("high".into()),
+                    thinking: vec!["high".into()],
+                    context_tokens: None,
+                    harness: gateway_api::models::Harness::Qwen,
+                    visible_to: vec![],
+                    modalities: vec!["text".into(), "image".into(), "video".into(), "audio".into()],
+                },
+                gateway_api::models::Model {
+                    id: "legacy/model".into(),
+                    label: "Legacy".into(),
+                    reasoning: None,
+                    thinking: vec![],
+                    context_tokens: None,
                     harness: gateway_api::models::Harness::Claude,
                     visible_to: vec![],
+                    modalities: vec![],
                 },
             ],
             embedding: None,
         };
         assert_eq!(harness_verdict(Some(&models), "gemini-4-neon"), Some(Verdict::Sees));
-        assert_eq!(harness_verdict(Some(&models), "z-ai/glm-5.3"), None);
+        assert!(matches!(
+            harness_verdict(Some(&models), "z-ai/glm-5.3"),
+            Some(Verdict::Blind(why)) if why.contains("video or audio")
+        ));
+        assert!(matches!(
+            harness_verdict(Some(&models), "z-ai/glm-5.3-flash"),
+            Some(Verdict::Blind(why)) if why.contains("input audio")
+        ));
+        // Gateway models with both video & audio still probe live
+        assert_eq!(harness_verdict(Some(&models), "xiaomi/mimo-v2.6-pro"), None);
+        assert_eq!(harness_verdict(Some(&models), "legacy/model"), None);
         assert_eq!(harness_verdict(None, "gemini-4-neon"), None);
     }
 }
