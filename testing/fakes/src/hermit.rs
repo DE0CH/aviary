@@ -593,6 +593,8 @@ impl FakeHermit {
             frozen_until: s.frozen_until,
             frozen_since: s.frozen_since,
             frozen_detail: s.frozen_detail.clone(),
+            frozen_phase: s.frozen_phase.clone(),
+            frozen_waking_since: s.frozen_waking_since,
         });
     }
 
@@ -714,6 +716,8 @@ impl FakeHermit {
             frozen_until: None,
             frozen_since: None,
             frozen_detail: None,
+            frozen_phase: None,
+            frozen_waking_since: None,
         };
         Self::event(&mut m, &s);
         m.sandboxes.push(Sbx {

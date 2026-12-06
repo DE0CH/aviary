@@ -3204,10 +3204,18 @@ export const en = {
       thinkingUnavailable: "Not for this model",
       move: {
         title: "Switch to {{model}}?",
+        routeTitle: "Switch to {{model}} ({{harness}})?",
         message:
           "This model works from a summary of the conversation so far. It writes the summary at the start of its next reply, and the full conversation stays available to it as a file. Your files are kept.",
-        continue: "Continue",
-        summarising: "Summarising the conversation so far…",
+        continue: "Switch on next send",
+        summarising: "Reading earlier chat & summarising…",
+        harnessAntigravity: "Antigravity",
+        harnessClaude: "Claude Code",
+        currentHarness: "Current harness",
+        summarisesHint: "↻ summarises chat",
+        handoffNext: "Next send switches to {{harness}} · {{model}} (summarises chat)",
+        handoffAfterReply: "After this reply: {{harness}} · {{model}} (summarises on next send)",
+        undo: "Undo",
       },
       level: {
         none: "None",
@@ -3225,6 +3233,10 @@ export const en = {
     },
     timeMachine: {
       title: "Waiting in Time Machine",
+      thawingTitle: "Thawing from Time Machine…",
+      stepHost: "Host",
+      stepRestore: "Restore",
+      stepReady: "Ready",
       meta: "Frozen · 0 compute · Send a message anytime to wake",
       thawsAt: "Thaws at {{time}} ({{remaining}})",
       wakeNow: "Wake now",

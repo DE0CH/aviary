@@ -310,10 +310,23 @@ fn url_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// Whether a model id is OpenRouter's (`maker/model`).
+/// Strips any harness disambiguation suffix (`@claude`) from a menu model id to obtain the upstream API model id.
+#[must_use]
+pub fn upstream_model_id(model: &str) -> &str {
+    model.strip_suffix("@claude").unwrap_or(model)
+}
+
+/// Whether a model id is OpenRouter's (`maker/model`, with optional `@claude` harness suffix).
 #[must_use]
 pub fn openrouter(model: &str) -> bool {
-    model.contains('/')
+    upstream_model_id(model).contains('/')
+}
+
+/// Whether a model id targets Google AI Studio's Gemini API directly (e.g. `gemini-4-neon@claude`).
+#[must_use]
+pub fn is_gemini_api(model: &str) -> bool {
+    let up = upstream_model_id(model);
+    !up.contains('/') && up.starts_with("gemini-")
 }
 
 #[cfg(test)]
@@ -475,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn deploy_settings_uses_antigravity_and_openrouter() {
+    fn deploy_settings_uses_antigravity_and_claude_code() {
         let deploy = include_str!("../../deploy/settings.json");
         let s = Settings::parse(deploy).unwrap();
         let ids: Vec<&str> = s.models.iter().map(|m| m.id.as_str()).collect();
@@ -486,22 +499,37 @@ mod tests {
                 "deepseek/deepseek-v4.1-flash-1017",
                 "z-ai/glm-5.3",
                 "z-ai/glm-5.3-flash",
+                "gemini-4-neon@claude",
+                "deepseek/deepseek-v4.1-flash-1017@claude",
+                "z-ai/glm-5.3@claude",
+                "z-ai/glm-5.3-flash@claude",
             ]
         );
-        for m in &s.models {
+        for m in &s.models[..4] {
             assert_eq!(m.harness.as_deref(), Some("antigravity"), "{}", m.id);
+        }
+        for m in &s.models[4..] {
+            assert_eq!(m.harness.as_deref(), Some("claude"), "{}", m.id);
         }
         let route = s.models_route();
         assert_eq!(route.default, "gemini-4-neon");
-        for m in &route.models {
+        for m in &route.models[..4] {
             assert_eq!(m.harness, gateway_api::models::Harness::Antigravity);
         }
+        for m in &route.models[4..] {
+            assert_eq!(m.harness, gateway_api::models::Harness::Claude);
+        }
         assert!(route.supports_modality("gemini-4-neon", "video"));
+        assert!(route.supports_modality("gemini-4-neon@claude", "video"));
         assert!(route.supports_modality("deepseek/deepseek-v4.1-flash-1017", "image"));
         assert!(!route.supports_modality("deepseek/deepseek-v4.1-flash-1017", "video"));
         assert!(!route.supports_modality("z-ai/glm-5.3", "image"));
+        assert!(!route.supports_modality("z-ai/glm-5.3@claude", "image"));
         assert!(route.supports_modality("z-ai/glm-5.3-flash", "image"));
         assert!(route.supports_modality("z-ai/glm-5.3-flash", "video"));
+        assert!(is_gemini_api("gemini-4-neon@claude"));
+        assert!(openrouter("z-ai/glm-5.3@claude"));
+        assert_eq!(upstream_model_id("z-ai/glm-5.3@claude"), "z-ai/glm-5.3");
         // round-trip through BootReply (harness & modalities carried out-of-band, never in settings JSON)
         let sent = serde_json::to_string(&s).unwrap();
         assert!(!sent.contains("antigravity"));

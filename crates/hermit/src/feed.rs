@@ -143,6 +143,8 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
         frozen_until: None,
         frozen_since: None,
         frozen_detail: None,
+        frozen_phase: None,
+        frozen_waking_since: None,
     })
 }
 

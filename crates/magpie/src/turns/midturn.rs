@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use aviary_pg::{Leader, Pool, Tx};
 use magpie_api::Timestamp;
-use magpie_api::conversations::{Conversation, PendingMessage};
+use magpie_api::conversations::{Conversation, PendingAttachment, PendingMessage};
 use magpie_api::errors::ErrorCode;
 use magpie_api::rows::RowFile;
 use magpie_api::sandbox::{SendAttached, SendMessage};
@@ -215,18 +215,71 @@ pub async fn attach(db: &impl Db, convs: &mut [Conversation]) -> Result<()> {
             &[&ids],
         )
         .await?;
-    let mut by_conv: HashMap<Uuid, Vec<PendingMessage>> = HashMap::new();
+    let mut parsed_rows: Vec<(Uuid, String, String, OffsetDateTime, String, Option<SendRequest>)> =
+        Vec::with_capacity(rows.len());
+    let mut image_ids: Vec<Uuid> = Vec::new();
     for r in rows {
         let request: Option<SendRequest> = r
             .get::<_, Option<serde_json::Value>>(5)
             .and_then(|v| serde_json::from_value(v).ok());
-        let attachments = request.as_ref().map_or(0, |m| m.images.len() + m.files.len());
-        by_conv.entry(r.get(0)).or_default().push(PendingMessage {
-            client_message_id: r.get(1),
-            text: r.get(2),
-            attachments: u32::try_from(attachments).unwrap_or(u32::MAX),
-            sent_at: Timestamp(r.get::<_, OffsetDateTime>(3)),
-            held: r.get::<_, String>(4) == "redeliver",
+        if let Some(req) = &request {
+            image_ids.extend(req.images.iter().map(|i| i.upload_id));
+        }
+        parsed_rows.push((r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), request));
+    }
+    let mut upload_meta: HashMap<Uuid, (String, String, u64)> = HashMap::new();
+    if !image_ids.is_empty() {
+        let urows = db
+            .query(
+                "select id, name, mime, size from uploads where id = any($1)",
+                &[&image_ids],
+            )
+            .await?;
+        for u in urows {
+            let id: Uuid = u.get(0);
+            let name: String = u.get(1);
+            let mime: String = u.get(2);
+            let size = u64::try_from(u.get::<_, i64>(3)).unwrap_or(0);
+            upload_meta.insert(id, (name, mime, size));
+        }
+    }
+    let mut by_conv: HashMap<Uuid, Vec<PendingMessage>> = HashMap::new();
+    for (conv_id, client_message_id, text, created_at, state, request) in parsed_rows {
+        let mut attachment_items = Vec::new();
+        if let Some(req) = &request {
+            for (idx, img) in req.images.iter().enumerate() {
+                let (name, mime, size) = upload_meta
+                    .get(&img.upload_id)
+                    .cloned()
+                    .unwrap_or_else(|| (format!("image-{}.png", idx + 1), "image/png".to_owned(), 0));
+                attachment_items.push(PendingAttachment {
+                    kind: "image".to_owned(),
+                    name,
+                    mime_type: Some(mime),
+                    size: (size > 0).then_some(size),
+                    upload_id: Some(img.upload_id),
+                    path: None,
+                });
+            }
+            for f in &req.files {
+                attachment_items.push(PendingAttachment {
+                    kind: "file".to_owned(),
+                    name: f.name.clone(),
+                    mime_type: (!f.mime_type.is_empty()).then(|| f.mime_type.clone()),
+                    size: (f.size > 0).then_some(f.size),
+                    upload_id: None,
+                    path: Some(f.path.clone()),
+                });
+            }
+        }
+        let attachments = u32::try_from(attachment_items.len()).unwrap_or(u32::MAX);
+        by_conv.entry(conv_id).or_default().push(PendingMessage {
+            client_message_id,
+            text,
+            attachments,
+            attachment_items,
+            sent_at: Timestamp(created_at),
+            held: state == "redeliver",
         });
     }
     for c in convs {

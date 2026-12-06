@@ -217,12 +217,23 @@ pub fn agent_snapshot(c: &Conversation, v: &View<'_>) -> Value {
         .pending_messages
         .iter()
         .map(|m| {
-            json!({"messageId": m.client_message_id, "text": m.text, "attachments": m.attachments,
-                   "sentAt": m.sent_at, "held": m.held})
+            let mut item = json!({
+                "messageId": m.client_message_id,
+                "text": m.text,
+                "attachments": m.attachments,
+                "sentAt": m.sent_at,
+                "held": m.held,
+            });
+            if !m.attachment_items.is_empty() {
+                item["attachmentItems"] = json!(m.attachment_items);
+            }
+            item
         })
         .collect();
     let mut snapshot = json!({
         "id": c.id, "provider": PROVIDER, "cwd": CWD, "workspaceId": workspace_id(&c.id), "model": model,
+        "pickedHarness": c.harness.as_str(),
+        "admittedHarness": c.admitted_harness.map(magpie_api::Harness::as_str),
         "pendingMessages": queue,
         // the deployment closed the conversation to messages: the sentence the app shows in place of its message box
         "closed": c.closed,
@@ -1132,6 +1143,8 @@ mod tests {
             since: None,
             until: None,
             detail: Some("GitHub CI · owner/repo run #42".into()),
+            phase: Some("restoring".into()),
+            waking_since: None,
         });
         let fw = workspace_descriptor(&frozen_conv, &view);
         let fa = agent_snapshot(&frozen_conv, &view);

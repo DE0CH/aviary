@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  groupModelsByHarness,
+  harnessBadge,
   levelForModel,
   menuDefaults,
   menuModels,
   menuState,
   menuWidth,
   movesHarness,
+  movesHarnessFrom,
+  pendingHarnessHandoff,
   runningModel,
   pickSettled,
   rememberLevel,
@@ -117,6 +121,29 @@ describe("a model of another harness", () => {
     { provider: "claude", id: "glm", label: "GLM" },
     { provider: "claude", id: "mimo", label: "MiMo", metadata: { harness: "qwen" } },
   ]);
+
+  it("groups models by harness and uses admittedHarness baseline to avoid false confirms on revert", () => {
+    const dual = menuModels([
+      { provider: "claude", id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true, metadata: { harness: "antigravity" } },
+      { provider: "claude", id: "z-ai/glm-5.3", label: "GLM 5.3", metadata: { harness: "antigravity" } },
+      { provider: "claude", id: "gemini-4-neon@claude", label: "Gemini 4 Neon", metadata: { harness: "claude" } },
+      { provider: "claude", id: "z-ai/glm-5.3@claude", label: "GLM 5.3", metadata: { harness: "claude" } },
+    ]);
+    const groups = groupModelsByHarness(dual);
+    expect(groups.map((g) => g.harness)).toEqual(["antigravity", "claude"]);
+    expect(harnessBadge("antigravity")).toBe("AG");
+    expect(harnessBadge("claude")).toBe("CC");
+
+    // Conversation admitted on antigravity, currently staged on claude:
+    // switching BACK to antigravity must NOT trigger a harness switch dialog!
+    expect(movesHarnessFrom(dual, "antigravity", "z-ai/glm-5.3@claude", "gemini-4-neon")).toBe(false);
+    expect(movesHarnessFrom(dual, "antigravity", "gemini-4-neon", "z-ai/glm-5.3@claude")).toBe(true);
+    expect(pendingHarnessHandoff(dual, "antigravity", "z-ai/glm-5.3@claude", true)).toMatchObject({
+      fromHarness: "antigravity",
+      toHarness: "claude",
+    });
+    expect(pendingHarnessHandoff(dual, "antigravity", "gemini-4-neon", true)).toBeNull();
+  });
 
   it("names its harness; the others are Claude Code's", () => {
     expect(models.map((model) => model.harness)).toEqual(["claude", "claude", "qwen"]);

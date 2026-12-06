@@ -1,29 +1,136 @@
 import { useCallback } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ArrowUp, Pencil, X } from "lucide-react-native";
+import { ArrowUp, Image as ImageIcon, Paperclip, Pencil, X } from "lucide-react-native";
+import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
+import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import { lazyArea } from "@/components/lazy-area";
 import type { QueuedComposerMessage } from "@/composer/actions";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { loadReplyChunk } from "@/loading/stages";
 import { PENDING_BUBBLE_OPACITY } from "@/yyc/outbox";
 import { cancelOutboxEntry } from "@/yyc/outbox-store";
-import type { ServerQueueItem } from "@/yyc/server-queue";
+import type { QueueAttachmentPreview, ServerQueueItem } from "@/yyc/server-queue";
 
 /**
  * The rows of the queue above the message box (the server's queue, and the app's own where the server keeps none).
- * Their own chunk (composer/index.tsx QueueRows): a queue shows only after a message is sent during a reply, so they
- * stay out of the first load (docs/paseo-ui.md "Budgets").
+ * Option A: compact inline 34px image thumbnails + file chips inside each queued row.
  */
 
-// The line under a queued message the server has not confirmed lives in the reply chunk, which has arrived before
-// anything can be sent (loading/stages.ts), so it draws offline too.
 const PendingSendLine = lazyArea(
   "pending-send",
   loadReplyChunk,
   (module) => module.PendingSendLine,
   null,
 );
+
+const MAX_INLINE_ATTACHMENTS = 4;
+
+function QueueImageThumb({ metadata, name }: { metadata: AttachmentMetadata; name: string }) {
+  const previewUrl = useAttachmentPreviewUrl(metadata);
+  if (previewUrl) {
+    return (
+      <Image
+        source={{ uri: previewUrl }}
+        style={styles.thumbImage}
+        accessibilityLabel={name}
+        testID="queue-attachment-thumb"
+      />
+    );
+  }
+  return (
+    <View style={styles.thumbPlaceholder} testID="queue-attachment-thumb">
+      <ThemedImageIcon size={14} uniProps={iconMutedMapping} />
+    </View>
+  );
+}
+
+function QueueAttachmentStrip({
+  items,
+  fallbackCount,
+  pending,
+}: {
+  items: readonly QueueAttachmentPreview[] | undefined;
+  fallbackCount: number;
+  pending?: boolean;
+}) {
+  const list = items ?? [];
+  if (list.length === 0 && fallbackCount <= 0) return null;
+  if (list.length === 0) {
+    return (
+      <View style={[styles.attachStrip, pending && styles.pendingDim]} testID="queue-attachment-strip">
+        <View style={styles.fileChip}>
+          <ThemedPaperclip size={12} uniProps={iconMutedMapping} />
+          <Text style={styles.fileChipText} numberOfLines={1}>
+            {fallbackCount === 1 ? "1 attachment" : `${fallbackCount} attachments`}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+  const visible = list.slice(0, MAX_INLINE_ATTACHMENTS);
+  const overflow = list.length - visible.length;
+  return (
+    <View style={[styles.attachStrip, pending && styles.pendingDim]} testID="queue-attachment-strip">
+      {visible.map((att, idx) =>
+        att.kind === "image" ? (
+          att.imageMetadata ? (
+            <QueueImageThumb key={`${att.name}-${idx}`} metadata={att.imageMetadata} name={att.name} />
+          ) : (
+            <View key={`${att.name}-${idx}`} style={styles.fileChip} testID="queue-attachment-chip">
+              <ThemedImageIcon size={12} uniProps={iconMutedMapping} />
+              <Text style={styles.fileChipText} numberOfLines={1}>
+                {att.name}
+              </Text>
+            </View>
+          )
+        ) : (
+          <View key={`${att.name}-${idx}`} style={styles.fileChip} testID="queue-attachment-chip">
+            <ThemedPaperclip size={12} uniProps={iconMutedMapping} />
+            <Text style={styles.fileChipText} numberOfLines={1}>
+              {att.name}
+            </Text>
+          </View>
+        ),
+      )}
+      {overflow > 0 ? (
+        <View style={styles.overflowBadge} testID="queue-attachment-overflow">
+          <Text style={styles.overflowText}>{`+${overflow}`}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function composerAttachmentsToPreviews(
+  attachments: readonly ComposerAttachment[],
+): QueueAttachmentPreview[] {
+  const out: QueueAttachmentPreview[] = [];
+  for (const att of attachments) {
+    if (att.kind === "image") {
+      out.push({
+        kind: "image",
+        name: att.metadata.fileName ?? "Image",
+        mimeType: att.metadata.mimeType,
+        size: att.metadata.byteSize ?? null,
+        uploadId: att.metadata.uploadId ?? null,
+        imageMetadata: att.metadata,
+      });
+    } else if (att.kind === "file") {
+      out.push({
+        kind: "file",
+        name: att.attachment.fileName,
+        mimeType: att.attachment.mimeType,
+        size: att.attachment.size,
+        path: att.attachment.path,
+      });
+    } else if (att.kind === "workspace_file") {
+      const name = att.path.split("/").pop() || att.path;
+      out.push({ kind: "file", name, path: att.path });
+    }
+  }
+  return out;
+}
 
 export interface ServerQueuedRowProps {
   item: ServerQueueItem;
@@ -35,8 +142,8 @@ export interface ServerQueuedRowProps {
 }
 
 /**
- * A message of the server's queue: its text, "send now" (the reply stops, so the queue's first message runs), and
- * for one the server holds until the reply ends, taking it back.
+ * A message of the server's queue: its attachments (inline 34px thumbnails + file chips) and text,
+ * "send now" (stops the running reply so the queued message runs), and take-back for held messages.
  */
 export function ServerQueuedRow({
   item,
@@ -52,14 +159,17 @@ export function ServerQueuedRow({
   const handleCancelPending = useCallback(() => {
     cancelOutboxEntry(item.id);
   }, [item.id]);
+  const hasText = item.text.trim().length > 0;
   if (item.pendingSinceMs !== undefined) {
-    // the server has not confirmed it (yyc/outbox.ts): faded, its line under the text, and 取消 takes it back
     return (
       <View style={styles.queueItem} testID="server-queue-item" aria-busy>
         <View style={styles.queueBody}>
-          <Text style={[styles.queueText, styles.queueTextPending]} numberOfLines={2} ellipsizeMode="tail">
-            {item.text}
-          </Text>
+          <QueueAttachmentStrip items={item.attachmentItems} fallbackCount={item.attachments} pending />
+          {hasText ? (
+            <Text style={[styles.queueText, styles.queueTextPending]} numberOfLines={2} ellipsizeMode="tail">
+              {item.text}
+            </Text>
+          ) : null}
           <PendingSendLine sinceMs={item.pendingSinceMs} compact />
         </View>
         <View style={styles.queueActions}>
@@ -78,9 +188,14 @@ export function ServerQueuedRow({
   }
   return (
     <View style={styles.queueItem} testID="server-queue-item">
-      <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
-        {item.text}
-      </Text>
+      <View style={styles.queueBody}>
+        <QueueAttachmentStrip items={item.attachmentItems} fallbackCount={item.attachments} />
+        {hasText ? (
+          <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
+            {item.text}
+          </Text>
+        ) : null}
+      </View>
       <View style={styles.queueActions}>
         {item.held ? (
           <Pressable
@@ -128,11 +243,18 @@ export function QueuedMessageRow({
   const handleSendNow = useCallback(() => {
     onSendNow(item.id);
   }, [onSendNow, item.id]);
+  const previews = composerAttachmentsToPreviews(item.attachments);
+  const hasText = item.text.trim().length > 0;
   return (
-    <View style={styles.queueItem}>
-      <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
-        {item.text}
-      </Text>
+    <View style={styles.queueItem} testID="client-queue-item">
+      <View style={styles.queueBody}>
+        <QueueAttachmentStrip items={previews} fallbackCount={item.attachments.length} />
+        {hasText ? (
+          <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
+            {item.text}
+          </Text>
+        ) : null}
+      </View>
       <View style={styles.queueActions}>
         <Pressable
           onPress={handleEdit}
@@ -158,7 +280,10 @@ export function QueuedMessageRow({
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedX = withUnistyles(X);
+const ThemedPaperclip = withUnistyles(Paperclip);
+const ThemedImageIcon = withUnistyles(ImageIcon);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+const iconMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const iconAccentForegroundMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
 
 const styles = StyleSheet.create((theme: Theme) => ({
@@ -177,9 +302,68 @@ const styles = StyleSheet.create((theme: Theme) => ({
   queueBody: {
     flex: 1,
     minWidth: 0,
+    gap: theme.spacing[1.5],
+  },
+  attachStrip: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  pendingDim: {
+    opacity: PENDING_BUBBLE_OPACITY,
+  },
+  thumbImage: {
+    width: 34,
+    height: 34,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+  },
+  thumbPlaceholder: {
+    width: 34,
+    height: 34,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fileChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    maxWidth: 160,
+    height: 28,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+  },
+  fileChipText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+  },
+  overflowBadge: {
+    height: 28,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  overflowText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
   },
   queueText: {
-    flex: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },

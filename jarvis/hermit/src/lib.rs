@@ -5,6 +5,7 @@
 //!   and the machines' boot ([`central`]), the sessions' truth from the router ([`reconcile`], [`jarvis`]).
 //! - `aviary-gateway` (each session machine): the machine's half of the gateway ([`machine`]).
 
+pub mod anthropic_gemini;
 pub mod app;
 pub mod central;
 pub mod db;

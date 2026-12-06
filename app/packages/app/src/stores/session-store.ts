@@ -75,10 +75,20 @@ export interface FrozenState {
   since: Date | null;
   until: Date | null;
   detail: string | null;
+  /** Server-tracked thaw phase (`"frozen"`, `"waking"`, `"host"`, `"restoring"`, `"ready"`), or null when idle-frozen. */
+  phase: string | null;
+  /** When the current thaw began, if thawing. */
+  wakingSince: Date | null;
 }
 
 export function normalizeFrozenState(
-  raw?: { since?: string | null; until?: string | null; detail?: string | null } | null,
+  raw?: {
+    since?: string | null;
+    until?: string | null;
+    detail?: string | null;
+    phase?: string | null;
+    wakingSince?: string | null;
+  } | null,
 ): FrozenState | null {
   if (!raw) return null;
   const parseDate = (v?: string | null): Date | null => {
@@ -90,6 +100,8 @@ export function normalizeFrozenState(
     since: parseDate(raw.since),
     until: parseDate(raw.until),
     detail: raw.detail?.trim() || null,
+    phase: raw.phase?.trim() || null,
+    wakingSince: parseDate(raw.wakingSince),
   };
 }
 
@@ -121,6 +133,8 @@ export interface Agent {
   cwd: string;
   workspaceId?: string;
   model: string | null;
+  pickedHarness?: string | null;
+  admittedHarness?: string | null;
   features?: AgentFeature[];
   thinkingOptionId?: string | null;
   requiresAttention?: boolean;

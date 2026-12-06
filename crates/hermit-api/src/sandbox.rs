@@ -263,6 +263,12 @@ pub struct Sandbox {
     /// While `frozen`: short human-readable description of what it waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_detail: Option<String>,
+    /// While `frozen`: thaw progress phase (`"frozen"`, `"waking"`, `"host"`, `"restoring"`, `"ready"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_phase: Option<String>,
+    /// While thawing from `frozen`: when the thaw began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_waking_since: Option<Timestamp>,
 }
 
 /// `POST /v1/conversations/{cid}/sandbox/freeze` body: freeze it, until `until` when given (it thaws then by itself;
@@ -467,6 +473,12 @@ pub struct SandboxEvent {
     /// While `frozen`: short human-readable description of what it waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_detail: Option<String>,
+    /// While `frozen`: thaw progress phase (`"frozen"`, `"waking"`, `"host"`, `"restoring"`, `"ready"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_phase: Option<String>,
+    /// While thawing from `frozen`: when the thaw began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_waking_since: Option<Timestamp>,
 }
 
 #[cfg(test)]

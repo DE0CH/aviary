@@ -149,6 +149,8 @@ pub fn frozen_from_sandbox(s: &Sandbox) -> Option<FrozenInfo> {
         since: s.frozen_since.map(|t| Timestamp(t.datetime())),
         until: s.frozen_until.map(|t| Timestamp(t.datetime())),
         detail: s.frozen_detail.clone(),
+        phase: s.frozen_phase.clone(),
+        waking_since: s.frozen_waking_since.map(|t| Timestamp(t.datetime())),
     })
 }
 
@@ -159,6 +161,8 @@ pub fn frozen_from_event(ev: &SandboxEvent) -> Option<FrozenInfo> {
         since: ev.frozen_since.map(|t| Timestamp(t.datetime())),
         until: ev.frozen_until.map(|t| Timestamp(t.datetime())),
         detail: ev.frozen_detail.clone(),
+        phase: ev.frozen_phase.clone(),
+        waking_since: ev.frozen_waking_since.map(|t| Timestamp(t.datetime())),
     })
 }
 

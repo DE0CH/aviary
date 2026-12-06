@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatElapsedSeconds,
   formatRemainingDuration,
   formatThawClock,
+  isTimeMachineThawing,
   shouldShowTimeMachineCard,
+  thawStepIndex,
 } from "./time-machine-text";
+
+const baseFrozen = { since: null, until: null, detail: null, phase: null, wakingSince: null };
 
 describe("shouldShowTimeMachineCard", () => {
   it("returns false when not frozen", () => {
@@ -11,28 +16,34 @@ describe("shouldShowTimeMachineCard", () => {
     expect(shouldShowTimeMachineCard(undefined, false)).toBe(false);
   });
 
-  it("stays quiet for idle auto-freeze without until or detail", () => {
+  it("stays quiet for idle auto-freeze without until, detail, or thawing phase", () => {
     expect(
-      shouldShowTimeMachineCard({ since: new Date("2026-12-02T10:00:00Z"), until: null, detail: null }, false),
+      shouldShowTimeMachineCard({ ...baseFrozen, since: new Date("2026-12-02T10:00:00Z") }, false),
     ).toBe(false);
   });
 
-  it("shows card when frozen during an active turn", () => {
-    expect(
-      shouldShowTimeMachineCard({ since: null, until: null, detail: null }, true),
-    ).toBe(true);
+  it("shows card when frozen during an active turn or actively thawing", () => {
+    expect(shouldShowTimeMachineCard(baseFrozen, true)).toBe(true);
+    expect(shouldShowTimeMachineCard({ ...baseFrozen, phase: "restoring" }, false)).toBe(true);
+    expect(isTimeMachineThawing({ ...baseFrozen, phase: "frozen" })).toBe(false);
+    expect(isTimeMachineThawing({ ...baseFrozen, phase: "host" })).toBe(true);
+    expect(thawStepIndex("waking")).toBe(0);
+    expect(thawStepIndex("host")).toBe(0);
+    expect(thawStepIndex("restoring")).toBe(1);
+    expect(thawStepIndex("ready")).toBe(2);
+    expect(formatElapsedSeconds(new Date("2026-12-02T10:00:00Z"), new Date("2026-12-02T10:01:08Z"))).toBe("1:08");
   });
 
   it("shows card when frozen with a scheduled thaw time or detail", () => {
     expect(
       shouldShowTimeMachineCard(
-        { since: null, until: new Date("2026-12-02T12:00:00Z"), detail: null },
+        { ...baseFrozen, until: new Date("2026-12-02T12:00:00Z") },
         false,
       ),
     ).toBe(true);
     expect(
       shouldShowTimeMachineCard(
-        { since: null, until: null, detail: "DE0CH/aviary run #99" },
+        { ...baseFrozen, detail: "DE0CH/aviary run #99" },
         false,
       ),
     ).toBe(true);

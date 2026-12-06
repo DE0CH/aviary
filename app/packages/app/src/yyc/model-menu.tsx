@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Text, useWindowDimensions, View } from "react-native";
+import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Info } from "lucide-react-native";
@@ -23,12 +23,14 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { useHarnessSwitchStore } from "@/yyc/harness-switch-store";
 import { useModelPickAvailable } from "@/yyc/me";
 import {
+  groupModelsByHarness,
+  harnessBadge,
   levelForModel,
   menuDefaults,
   menuModels,
   menuState,
   menuWidth,
-  movesHarness,
+  movesHarnessFrom,
   pickSettled,
   rememberLevel,
   runningModel,
@@ -42,7 +44,6 @@ import { LevelLabelProbe, ThinkingLevels } from "@/yyc/model-menu-levels";
 const ThemedInfo = withUnistyles(Info);
 const ThemedChevron = withUnistyles(ChevronDown);
 const mutedColor = (theme: { colors: { foregroundMuted: string } }) => ({ color: theme.colors.foregroundMuted });
-// a size up on a phone, where the button and the (i) are a finger's 44 px
 const mutedSmGlyph = densityIconProps("sm", mutedColor as (theme: Theme) => { color: string });
 
 interface Choice {
@@ -53,9 +54,14 @@ interface Choice {
   selectLevel: (level: string) => void;
   /** The running reply's model, when a model picked during the reply waits for the next one. */
   running?: MenuModel | null;
+  /** Server-reported harness of the conversation's last admitted turn (null for drafts). */
+  admittedHarness?: string | null;
+  /** Whether the conversation already has user messages (a cross-harness switch will summarise). */
+  hasMessages?: boolean;
+  /** Commit a cross-harness switch after in-popover confirmation. */
+  confirmHarnessSwitch?: (modelId: string) => void;
 }
 
-// The level last picked for each model (Deyao, 2026-11-13: a thinking level per model), kept on this device.
 const LEVELS_KEY = "yyc.levels-by-model";
 let levelsByModel: LevelsByModel | null = null;
 function rememberedLevels(): LevelsByModel {
@@ -83,13 +89,22 @@ function rememberPickedLevel(modelId: string | null | undefined, level: string):
   }
 }
 
-/** How long a pick is shown without the server's word before the server's state shows again. */
 const PICK_SHOWN_MS = 10_000;
-
-/** A draft that has been put on the defaults once (a draft's form otherwise opens on the last choice made). */
 const startedDrafts = new Set<string>();
 
-/** A new conversation's choice: the draft's form, started on the default model at its own level. */
+function harnessDisplayName(
+  harness: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string {
+  if (harness === "antigravity") {
+    return t("conversation.model.move.harnessAntigravity", { defaultValue: "Antigravity" });
+  }
+  if (harness === "claude") {
+    return t("conversation.model.move.harnessClaude", { defaultValue: "Claude Code" });
+  }
+  return harness;
+}
+
 function useDraftChoice(agentId: string, draft: DraftAgentControlsProps): Choice {
   const models = useMemo(() => menuModels(draft.models), [draft.models]);
   const { onSelectModel, onSelectThinkingOption, selectedModel, selectedThinkingOptionId } = draft;
@@ -100,7 +115,6 @@ function useDraftChoice(agentId: string, draft: DraftAgentControlsProps): Choice
     if (start.modelId && start.modelId !== selectedModel) onSelectModel(start.modelId);
     if (start.level && start.level !== selectedThinkingOptionId) onSelectThinkingOption(start.level);
   }, [agentId, models, onSelectModel, onSelectThinkingOption, selectedModel, selectedThinkingOptionId]);
-  // each model at the level last picked for it
   const selectModel = useCallback(
     (modelId: string) => {
       onSelectModel(modelId);
@@ -120,7 +134,6 @@ function useDraftChoice(agentId: string, draft: DraftAgentControlsProps): Choice
   return { models, modelId: selectedModel, level: selectedThinkingOptionId, selectModel, selectLevel };
 }
 
-/** A conversation's choice: kept with the conversation, used from its next message on. */
 function useConversationChoice(serverId: string, agentId: string): Choice {
   const toast = useToast();
   const agent = useSessionStore((state) => state.sessions[serverId]?.agents?.get(agentId) ?? null);
@@ -131,8 +144,6 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     () => menuModels((entries ?? []).find((entry) => entry.provider === provider)?.models),
     [entries, provider],
   );
-  // A pick shows the moment it is made (the server confirms a moment later; showing only its state made a click look
-  // dead), and is let go when the server's state is the pick, or after a while when it never becomes it.
   const server = useMemo(
     () => ({ modelId: agent?.model, level: agent?.thinkingOptionId }),
     [agent?.model, agent?.thinkingOptionId],
@@ -150,33 +161,52 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
   const refused = useCallback(
     (error: unknown) => {
       setPending(null);
+      useHarnessSwitchStore.getState().clear(agentId);
       toast.error(toErrorMessage(error));
     },
-    [toast],
+    [agentId, toast],
   );
   const shown = shownChoice(server, pending);
   const hasMessages = agent?.lastUserMessageAt != null;
-  const selectModel = useCallback(
-    (modelId: string) => {
+  const admittedHarness =
+    agent?.admittedHarness ?? menuState(models, agent?.runtimeInfo?.model ?? server.modelId, null).model?.harness ?? null;
+  const isRunning = agent?.status === "running" || agent?.turn.phase === "open";
+
+  const commitModel = useCallback(
+    (modelId: string, isCrossHarness: boolean) => {
       if (!client) return;
-      // each model at the level last picked for it
       const model = models.find((entry) => entry.id === modelId);
       const level = model ? levelForModel(model, rememberedLevels()) : null;
-      const pick = () => {
-        setPending({ modelId, ...(level ? { level } : {}) });
-        client
-          .setAgentModel(agentId, modelId)
-          .then(() => (level ? client.setAgentThinkingOption(agentId, level) : undefined))
-          .catch(refused);
-      };
-      // a model of another harness starts from a summary of the conversation: asked first, once it has messages
-      if (model && hasMessages && movesHarness(models, shown.modelId, modelId)) {
-        useHarnessSwitchStore.getState().ask({ agentId, modelLabel: model.label, confirm: pick });
-        return;
+      const prevModelId = menuState(models, shown.modelId, null).model?.id;
+      if (isCrossHarness) {
+        useHarnessSwitchStore.getState().recordMove(agentId, {
+          runningNow: isRunning,
+          previousModelId: prevModelId,
+        });
+      } else {
+        // Switching back to the admitted harness clears any pending carry-over cleanly.
+        useHarnessSwitchStore.getState().clear(agentId);
       }
-      pick();
+      setPending({ modelId, ...(level ? { level } : {}) });
+      client
+        .setAgentModel(agentId, modelId)
+        .then(() => (level ? client.setAgentThinkingOption(agentId, level) : undefined))
+        .catch(refused);
     },
-    [agentId, client, hasMessages, models, refused, shown.modelId],
+    [agentId, client, isRunning, models, refused, shown.modelId],
+  );
+
+  const selectModel = useCallback(
+    (modelId: string) => {
+      commitModel(modelId, false);
+    },
+    [commitModel],
+  );
+  const confirmHarnessSwitch = useCallback(
+    (modelId: string) => {
+      commitModel(modelId, true);
+    },
+    [commitModel],
   );
   const selectLevel = useCallback(
     (level: string) => {
@@ -187,9 +217,18 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     },
     [agentId, client, models, refused, shown.modelId],
   );
-  // a model picked during a reply is the next reply's: until this one ends, the model it runs on shows before it
   const running = runningModel(models, agent?.status === "running", agent?.runtimeInfo?.model, shown.modelId);
-  return { models, modelId: shown.modelId, level: shown.level, selectModel, selectLevel, running };
+  return {
+    models,
+    modelId: shown.modelId,
+    level: shown.level,
+    selectModel,
+    selectLevel,
+    running,
+    admittedHarness,
+    hasMessages,
+    confirmHarnessSwitch,
+  };
 }
 
 function DraftModelMenu({ agentId, draft }: { agentId: string; draft: DraftAgentControlsProps }) {
@@ -200,12 +239,6 @@ function ConversationModelMenu({ serverId, agentId }: { serverId: string; agentI
   return <ModelMenu choice={useConversationChoice(serverId, agentId)} />;
 }
 
-/**
- * Where Paseo's composer shows its model picker: one button naming the model and the thinking level, opening a menu of
- * the models and, under them, the thinking levels (docs/paseo-ui.md). The thinking row has the same positions for every
- * model; a level the chosen model lacks is disabled where it stands. Where the deployment does not let people pick
- * (yyc/me.ts `modelPick`), it is the model's name alone.
- */
 export function YycModelMenu(props: { serverId: string; agentId: string; draft: DraftAgentControlsProps | undefined }) {
   if (props.draft) return <DraftModelMenu agentId={props.agentId} draft={props.draft} />;
   return <ConversationModelMenu serverId={props.serverId} agentId={props.agentId} />;
@@ -216,22 +249,52 @@ function ModelMenu({ choice }: { choice: Choice }) {
   const canPick = useModelPickAvailable();
   const { width: windowWidth } = useWindowDimensions();
   const state = menuState(choice.models, choice.modelId, choice.level);
+  const groups = useMemo(() => groupModelsByHarness(state.models), [state.models]);
+  const multiHarness = groups.length > 1;
   const levelLabel = useCallback((level: string) => t(`conversation.model.level.${level}`, { defaultValue: level }), [t]);
-  // the widest level label as it renders (LevelLabelProbe), which the menu's width follows
   const [labelWidth, setLabelWidth] = useState<number | null>(null);
   const rowKey = state.row.join(" ");
   const rowLabels = useMemo(() => (rowKey ? rowKey.split(" ").map(levelLabel) : []), [rowKey, levelLabel]);
-  // A question about the pick (another harness) closes the menu: left open, its backdrop lay over the question and the
-  // first tap on 繼續 or 取消 only closed the menu (seen on a phone, 2026-11-18).
   const [open, setOpen] = useState(false);
-  const asking = useHarnessSwitchStore((store) => store.question !== null);
-  useEffect(() => {
-    if (asking) setOpen(false);
-  }, [asking]);
+  // Option A: in-popover confirmation state (zero competing modal sheets on iOS/web).
+  const [confirmTarget, setConfirmTarget] = useState<MenuModel | null>(null);
+
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next);
+    if (!next) setConfirmTarget(null);
+  }, []);
+
+  const handlePickModel = useCallback(
+    (entry: MenuModel) => {
+      if (
+        choice.hasMessages &&
+        choice.confirmHarnessSwitch &&
+        movesHarnessFrom(choice.models, choice.admittedHarness, choice.modelId, entry.id)
+      ) {
+        setConfirmTarget(entry);
+        return;
+      }
+      setConfirmTarget(null);
+      choice.selectModel(entry.id);
+    },
+    [choice],
+  );
+
+  const handleConfirmSwitch = useCallback(() => {
+    if (!confirmTarget || !choice.confirmHarnessSwitch) return;
+    const id = confirmTarget.id;
+    setConfirmTarget(null);
+    setOpen(false);
+    choice.confirmHarnessSwitch(id);
+  }, [choice, confirmTarget]);
+
+  const handleCancelConfirm = useCallback(() => {
+    setConfirmTarget(null);
+  }, []);
+
   if (!state.model) return null;
   const model = state.model;
   if (!canPick) {
-    // where people do not pick models, the model's name alone, as before
     return (
       <View style={styles.trigger} testID="yyc-model-label">
         <Text style={styles.label} numberOfLines={1}>
@@ -243,8 +306,10 @@ function ModelMenu({ choice }: { choice: Choice }) {
   const running = choice.running ?? null;
   const picked = state.level ? `${model.label} · ${levelLabel(state.level)}` : model.label;
   const summary = running ? t("conversation.model.runningThenPicked", { running: running.label, picked }) : picked;
+  const baselineHarness = choice.admittedHarness ?? model.harness;
+
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger
         testID="yyc-model-menu"
         style={styles.trigger}
@@ -259,6 +324,17 @@ function ModelMenu({ choice }: { choice: Choice }) {
         <Text style={styles.label} numberOfLines={1}>
           {model.label}
         </Text>
+        {multiHarness ? (
+          <View
+            style={[
+              styles.harnessBadge,
+              model.harness === "claude" ? styles.harnessBadgeCc : styles.harnessBadgeAg,
+            ]}
+            testID="yyc-model-harness-badge"
+          >
+            <Text style={styles.harnessBadgeText}>{harnessBadge(model.harness)}</Text>
+          </View>
+        ) : null}
         {state.level ? (
           <Text style={styles.level} numberOfLines={1}>
             {`· ${levelLabel(state.level)}`}
@@ -273,52 +349,124 @@ function ModelMenu({ choice }: { choice: Choice }) {
         width={menuWidth(labelWidth, state.row.length, windowWidth)}
         sheetTitle={t("conversation.model.title")}
       >
-        <View style={styles.heading}>
-          <Text style={styles.headingText}>{t("conversation.model.title")}</Text>
-          <Tooltip delayDuration={150} enabledOnDesktop enabledOnMobile>
-            <TooltipTrigger
-              accessibilityRole="button"
-              accessibilityLabel={t("conversation.model.infoLabel")}
-              hitSlop={isWeb ? undefined : 8}
-              style={styles.info}
-            >
-              <ThemedInfo uniProps={mutedSmGlyph} />
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <Text style={styles.tooltipText}>{t("conversation.model.info")}</Text>
-            </TooltipContent>
-          </Tooltip>
-        </View>
-        {state.models.map((entry) => (
-          <DropdownMenuItem
-            key={entry.id}
-            testID={`yyc-model-${entry.id}`}
-            selected={entry.id === model.id}
-            active={entry.id === model.id}
-            closeOnSelect={false}
-            onSelect={() => choice.selectModel(entry.id)}
-          >
-            {entry.label}
-          </DropdownMenuItem>
-        ))}
-        {state.row.length > 0 ? (
-          <>
-            <DropdownMenuSeparator />
-            <View style={styles.heading}>
-              <Text style={styles.headingText}>{t("conversation.model.thinking")}</Text>
-              {model.levels.length === 0 ? (
-                <Text style={styles.headingNote}>{t("conversation.model.thinkingUnavailable")}</Text>
-              ) : null}
+        {confirmTarget ? (
+          <View style={styles.confirmBox} testID="yyc-harness-switch-inline">
+            <View style={styles.confirmRoute}>
+              <View style={styles.routePill}>
+                <Text style={styles.routePillText}>{harnessDisplayName(baselineHarness, t)}</Text>
+              </View>
+              <Text style={styles.routeArrow}>→</Text>
+              <View style={[styles.routePill, styles.routePillTarget]}>
+                <Text style={styles.routePillText}>{harnessDisplayName(confirmTarget.harness, t)}</Text>
+              </View>
             </View>
-            <ThinkingLevels
-              row={state.row}
-              offered={model.levels}
-              picked={state.level}
-              label={levelLabel}
-              onPick={choice.selectLevel}
-            />
+            <Text style={styles.confirmTitle}>
+              {t("conversation.model.move.routeTitle", {
+                model: confirmTarget.label,
+                harness: harnessDisplayName(confirmTarget.harness, t),
+                defaultValue: `Switch to ${confirmTarget.label} (${harnessDisplayName(confirmTarget.harness, t)})?`,
+              })}
+            </Text>
+            <Text style={styles.confirmMessage}>{t("conversation.model.move.message")}</Text>
+            <View style={styles.confirmActions}>
+              <Pressable
+                onPress={handleCancelConfirm}
+                accessibilityRole="button"
+                testID="yyc-harness-switch-cancel"
+                style={({ pressed }) => [styles.confirmBtn, styles.confirmBtnSecondary, pressed && styles.btnPressed]}
+              >
+                <Text style={styles.confirmBtnText}>{t("common.actions.cancel")}</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleConfirmSwitch}
+                accessibilityRole="button"
+                testID="yyc-harness-switch-continue"
+                style={({ pressed }) => [styles.confirmBtn, styles.confirmBtnPrimary, pressed && styles.btnPressed]}
+              >
+                <Text style={styles.confirmBtnPrimaryText}>
+                  {t("conversation.model.move.continue", { defaultValue: "Switch on next send" })}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <>
+            {!multiHarness ? (
+              <View style={styles.heading}>
+                <Text style={styles.headingText}>{t("conversation.model.title")}</Text>
+                <Tooltip delayDuration={150} enabledOnDesktop enabledOnMobile>
+                  <TooltipTrigger
+                    accessibilityRole="button"
+                    accessibilityLabel={t("conversation.model.infoLabel")}
+                    hitSlop={isWeb ? undefined : 8}
+                    style={styles.info}
+                  >
+                    <ThemedInfo uniProps={mutedSmGlyph} />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    <Text style={styles.tooltipText}>{t("conversation.model.info")}</Text>
+                  </TooltipContent>
+                </Tooltip>
+              </View>
+            ) : null}
+
+            {groups.map((group, groupIndex) => {
+              const isOtherHarness = Boolean(
+                multiHarness && choice.hasMessages && baselineHarness && group.harness !== baselineHarness,
+              );
+              return (
+                <View key={group.harness}>
+                  {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
+                  {multiHarness ? (
+                    <View style={styles.sectionHeader}>
+                      <Text style={styles.sectionTitle}>
+                        {harnessDisplayName(group.harness, t).toUpperCase()}
+                      </Text>
+                      {choice.hasMessages ? (
+                        <Text style={isOtherHarness ? styles.sectionHintWarn : styles.sectionHint}>
+                          {isOtherHarness
+                            ? t("conversation.model.move.summarisesHint", { defaultValue: "↻ summarises chat" })
+                            : t("conversation.model.move.currentHarness", { defaultValue: "Current harness" })}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {group.models.map((entry) => (
+                    <DropdownMenuItem
+                      key={entry.id}
+                      testID={`yyc-model-${entry.id}`}
+                      selected={entry.id === model.id}
+                      active={entry.id === model.id}
+                      closeOnSelect={false}
+                      onSelect={() => handlePickModel(entry)}
+                    >
+                      {isOtherHarness ? `${entry.label}  ↻` : entry.label}
+                    </DropdownMenuItem>
+                  ))}
+                </View>
+              );
+            })}
+
+            {state.row.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <View style={styles.heading}>
+                  <Text style={styles.headingText}>{t("conversation.model.thinking")}</Text>
+                  {model.levels.length === 0 ? (
+                    <Text style={styles.headingNote}>{t("conversation.model.thinkingUnavailable")}</Text>
+                  ) : null}
+                </View>
+                <ThinkingLevels
+                  row={state.row}
+                  offered={model.levels}
+                  picked={state.level}
+                  label={levelLabel}
+                  onPick={choice.selectLevel}
+                />
+              </>
+            ) : null}
           </>
-        ) : null}
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -326,20 +474,16 @@ function ModelMenu({ choice }: { choice: Choice }) {
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    // the composer's left group aligns its children to the bottom, which put this one line of text below the centre of
-    // the attach button (+) beside it (Deyao, 2026-10-27): centred on the button instead
     alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
-    // The composer's control size (composer/input/presentation.tsx CONTROL_SIZE): a finger's 44 px on a phone.
     minHeight: touchSize(28),
     minWidth: 0,
     flexShrink: 1,
   },
-  // The model chip it replaces (composer/agent-controls/control.tsx toolbarValue).
   label: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
@@ -347,7 +491,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
-  // the running reply's model, before the picked one: quieter than it, and the first to give way in a narrow composer
   running: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
@@ -355,6 +498,26 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.6,
     flexShrink: 2,
     minWidth: 0,
+  },
+  harnessBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    flexShrink: 0,
+  },
+  harnessBadgeAg: {
+    backgroundColor: theme.colors.surface2,
+  },
+  harnessBadgeCc: {
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.accent,
+  },
+  harnessBadgeText: {
+    color: theme.colors.foreground,
+    fontSize: 10,
+    fontWeight: theme.fontWeight.semibold,
   },
   level: {
     color: theme.colors.foregroundMuted,
@@ -367,11 +530,33 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
-    // on a phone the (i)'s 44 px box sets the heading's height
     paddingTop: { xs: 0, md: theme.spacing[2] },
     paddingBottom: { xs: 0, md: theme.spacing[1] },
   },
-  // the (i): a finger's 44 px box on a phone, its glyph kept beside the heading's word
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[1],
+  },
+  sectionTitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.semibold,
+    letterSpacing: 0.4,
+  },
+  sectionHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: 11,
+  },
+  sectionHintWarn: {
+    color: theme.colors.accent,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+  },
   info: {
     width: touchSize(18),
     height: touchSize(18),
@@ -392,5 +577,80 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.popoverForeground,
     fontSize: theme.fontSize.sm,
     maxWidth: 260,
+  },
+  confirmBox: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    gap: theme.spacing[2],
+  },
+  confirmRoute: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  routePill: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: 2,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  routePillTarget: {
+    borderColor: theme.colors.accent,
+  },
+  routePillText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  routeArrow: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  confirmTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  confirmMessage: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.5,
+  },
+  confirmActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingTop: theme.spacing[1],
+  },
+  confirmBtn: {
+    flex: 1,
+    minHeight: touchSize(32),
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: theme.spacing[2],
+  },
+  confirmBtnSecondary: {
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  confirmBtnPrimary: {
+    backgroundColor: theme.colors.accent,
+  },
+  btnPressed: {
+    opacity: 0.8,
+  },
+  confirmBtnText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  confirmBtnPrimaryText: {
+    color: theme.colors.accentForeground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
   },
 }));

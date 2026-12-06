@@ -46,6 +46,45 @@
       "contextTokens": 1000000,
       "modalities": ["text", "image", "video"],
       "openrouter": { "providers": ["z-ai/fp8"] }
+    },
+    {
+      "id": "gemini-4-neon@claude",
+      "label": "Gemini 4 Neon",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": ["low", "medium", "high", "xhigh"],
+      "contextTokens": 1000000,
+      "modalities": ["text", "image", "video", "audio", "file"]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017@claude",
+      "label": "DeepSeek V4.1 Flash",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": ["none", "low", "high", "max"],
+      "contextTokens": 1000000,
+      "modalities": ["text", "image"],
+      "openrouter": { "providers": ["deepseek"] }
+    },
+    {
+      "id": "z-ai/glm-5.3@claude",
+      "label": "GLM 5.3",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": ["low", "high", "max"],
+      "contextTokens": 1000000,
+      "modalities": ["text"],
+      "openrouter": { "providers": ["z-ai/fp8"] }
+    },
+    {
+      "id": "z-ai/glm-5.3-flash@claude",
+      "label": "GLM 5.3 Flash",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": ["low", "high", "max"],
+      "contextTokens": 1000000,
+      "modalities": ["text", "image", "video"],
+      "openrouter": { "providers": ["z-ai/fp8"] }
     }
   ]
 }

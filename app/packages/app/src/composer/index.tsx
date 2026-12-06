@@ -7,6 +7,7 @@ import {
 import { ReplyDisplayLoadFailed } from "@/components/loading-frame";
 import { warmSandbox } from "@/yyc/warm";
 import { shouldShowTimeMachineCard } from "@/yyc/time-machine-text";
+import { HarnessHandoffStrip } from "@/yyc/harness-handoff-strip";
 import { uploadFraction, type UploadProgress } from "@/yyc/upload-progress";
 import {
   useComposerEditingSession,
@@ -132,6 +133,7 @@ import {
   serverQueueItems,
   withdrawQueuedMessage,
   type LeavingQueueItem,
+  type QueueAttachmentPreview,
   type SentMidTurn,
   type ServerQueueItem,
 } from "@/yyc/server-queue";
@@ -1585,17 +1587,40 @@ function ComposerContentImpl({
       const queued = midTurnRef.current && isAgentRunningRef.current;
       const clientMessageId = generateMessageId();
       const createdAtMs = Date.now();
+      const wirePayload = splitComposerAttachmentsForSubmit(sendAttachments, {
+        format: resolveComposerAttachmentSubmitFormat({ supportsForgeAttachments: supportsForgeSearch }),
+      });
       if (queued) {
+        if (sendAttachments.length > 0) {
+          sentQueueAttachmentsRef.current.set(clientMessageId, sendAttachments);
+        }
+        const attachmentItems: QueueAttachmentPreview[] = [
+          ...wirePayload.images.map((meta) => ({
+            kind: "image" as const,
+            name: meta.fileName ?? "Image",
+            mimeType: meta.mimeType,
+            size: meta.byteSize ?? null,
+            uploadId: meta.uploadId ?? null,
+            imageMetadata: meta,
+          })),
+          ...wirePayload.attachments
+            .filter((att) => att.type === "uploaded_file")
+            .map((att) => ({
+              kind: "file" as const,
+              name: att.fileName,
+              mimeType: att.mimeType,
+              size: att.size,
+              path: att.path,
+            })),
+        ];
         sentMidTurnRef.current({
           id: clientMessageId,
           text,
           attachments: sendAttachments.length,
+          ...(attachmentItems.length > 0 ? { attachmentItems } : {}),
           sentAtMs: createdAtMs,
         });
       }
-      const wirePayload = splitComposerAttachmentsForSubmit(sendAttachments, {
-        format: resolveComposerAttachmentSubmitFormat({ supportsForgeAttachments: supportsForgeSearch }),
-      });
       if (!queued) {
         const activeTurnId =
           activeTurnBehavior === "steer"
@@ -1696,6 +1721,7 @@ function ComposerContentImpl({
   // (yyc/server-queue.ts). `leaving`: the messages the list has dropped whose row has not come yet.
   const [leavingQueue, setLeavingQueue] = useState<readonly LeavingQueueItem[]>([]);
   const withdrawnQueueIdsRef = useRef<Set<string>>(new Set());
+  const sentQueueAttachmentsRef = useRef<Map<string, ComposerAttachment[]>>(new Map());
   // the outbox's messages sent during a reply (yyc/outbox.ts): listed as pending until the server confirms them, also
   // after a reload (when this page's own list of sent messages is empty)
   const outboxEntries = useOutboxEntries(serverId, agentId);
@@ -1707,12 +1733,34 @@ function ComposerContentImpl({
         ...sentMidTurn,
         ...queuedEntries
           .filter((e) => !known.has(e.id))
-          .map((e) => ({
-            id: e.id,
-            text: e.text,
-            attachments: e.images.length + e.attachments.length,
-            sentAtMs: e.createdAtMs,
-          })),
+          .map((e) => {
+            const attachmentItems: QueueAttachmentPreview[] = [
+              ...e.images.map((meta) => ({
+                kind: "image" as const,
+                name: meta.fileName ?? "Image",
+                mimeType: meta.mimeType,
+                size: meta.byteSize ?? null,
+                uploadId: meta.uploadId ?? null,
+                imageMetadata: meta,
+              })),
+              ...e.attachments
+                .filter((att): att is Extract<typeof att, { type: "uploaded_file" }> => att.type === "uploaded_file")
+                .map((att) => ({
+                  kind: "file" as const,
+                  name: att.fileName,
+                  mimeType: att.mimeType,
+                  size: att.size,
+                  path: att.path,
+                })),
+            ];
+            return {
+              id: e.id,
+              text: e.text,
+              attachments: e.images.length + e.attachments.length,
+              ...(attachmentItems.length > 0 ? { attachmentItems } : {}),
+              sentAtMs: e.createdAtMs,
+            };
+          }),
       ],
       unconfirmedQueued: new Set(
         queuedEntries.filter((e) => e.deliveredAtMs === undefined).map((e) => e.id),
@@ -2150,17 +2198,21 @@ function ComposerContentImpl({
         }
         if (textSourceRef.current.getSnapshot().trim().length > 0) return;
         replaceUserInput(entry.text);
-        if (entry.images.length > 0) {
+        if (entry.images.length > 0 || entry.attachments.length > 0) {
+          const restoredFiles: UserComposerAttachment[] = entry.attachments
+            .filter((att): att is Extract<typeof att, { type: "uploaded_file" }> => att.type === "uploaded_file")
+            .map((attachment) => ({ kind: "file" as const, attachment }));
           setSelectedAttachments((current) => [
             ...current,
             ...entry.images.map((metadata) => ({ kind: "image" as const, metadata })),
+            ...restoredFiles,
           ]);
         }
       }),
     [agentId, replaceUserInput, serverId, setSelectedAttachments, t],
   );
 
-  // a message the server holds until the reply ends: taken back, and its text put into the message box again
+  // a message the server holds until the reply ends: taken back, and its text + attachments put into the box again
   const handleTakeBack = useCallback(
     (id: string) => {
       const item = serverQueueList.find((m) => m.id === id);
@@ -2170,13 +2222,43 @@ function ComposerContentImpl({
       void withdrawQueuedMessage(agentId, id)
         .then(() => {
           replaceUserInput(item.text);
+          const remembered = sentQueueAttachmentsRef.current.get(id);
+          sentQueueAttachmentsRef.current.delete(id);
+          if (remembered && remembered.length > 0) {
+            setSelectedAttachments((current) => [
+              ...current,
+              ...composerWorkspaceAttachment.userAttachmentsOnly(remembered),
+            ]);
+          } else if (item.attachmentItems && item.attachmentItems.length > 0) {
+            const restored: UserComposerAttachment[] = [];
+            for (const att of item.attachmentItems) {
+              if (att.kind === "image" && att.imageMetadata) {
+                restored.push({ kind: "image", metadata: att.imageMetadata });
+              } else if (att.kind === "file" && att.path) {
+                restored.push({
+                  kind: "file",
+                  attachment: {
+                    type: "uploaded_file",
+                    id: att.path,
+                    fileName: att.name,
+                    mimeType: att.mimeType ?? "application/octet-stream",
+                    size: att.size ?? 0,
+                    path: att.path,
+                  },
+                });
+              }
+            }
+            if (restored.length > 0) {
+              setSelectedAttachments((current) => [...current, ...restored]);
+            }
+          }
         })
         .catch((error) => {
           withdrawnQueueIdsRef.current.delete(id);
           setSendError(error instanceof Error ? error.message : t("composer.errors.failedToSend"));
         });
     },
-    [agentId, replaceUserInput, serverQueueList, t],
+    [agentId, composerWorkspaceAttachment, replaceUserInput, serverQueueList, setSelectedAttachments, t],
   );
 
   const handleSendQueuedNow = useCallback(
@@ -2690,7 +2772,11 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
+  // Never cancel a running agent when the user taps the send button while an attachment is still uploading.
+  const submitLoadingPressHandler =
+    isAgentRunning && !isUploadingFile && pendingNativeImagePastes === 0 && !hasSendableContent
+      ? handleCancelAgent
+      : undefined;
   const sendErrorNode = useMemo(
     () =>
       sendError ? (
@@ -2729,6 +2815,9 @@ function ComposerContentImpl({
           <View style={inputAreaContentStyle}>
             {isFullscreen ? null : <ViewAsBox />}
             {isFullscreen ? null : queueList}
+            {!isFullscreen && hasAgent ? (
+              <HarnessHandoffStrip serverId={serverId} agentId={agentId} />
+            ) : null}
             {!isFullscreen && sendErrorNode}
 
             <ComposerAutocompleteBinding

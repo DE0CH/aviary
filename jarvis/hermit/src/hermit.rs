@@ -136,7 +136,18 @@ impl Server for App {
         if let Some(row) = db::newest(&self.pool, cid).await.map_err(internal)?
             && row.state != SandboxState::Gone
         {
-            // a use of a session waiting in the time machine (a message, an answer) thaws it: the router's resume
+            // a use of a session waiting in the time machine (a message, an answer, or Wake now) thaws it: mark waking
+            // immediately so the UI shows thawing progress right away, then ask the router to resume in the background.
+            let row = if row.state == SandboxState::Frozen {
+                db::update(&self.pool, row.id, |r| {
+                    db::mark_waking(r, OffsetDateTime::now_utc())
+                })
+                .await
+                .map_err(internal)?
+                .unwrap_or(row)
+            } else {
+                row
+            };
             self.thaw_if_frozen(&session.session_id);
             return Ok(answer(row.sandbox()));
         }

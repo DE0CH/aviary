@@ -266,6 +266,8 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     frozen_until: s.frozen_until,
                     frozen_since: s.frozen_since,
                     frozen_detail: s.frozen_detail.clone(),
+                    frozen_phase: s.frozen_phase.clone(),
+                    frozen_waking_since: s.frozen_waking_since,
                 });
                 evs
             }
@@ -333,5 +335,7 @@ fn synthetic_gone(conversation: Uuid, person: &str, sandbox: Uuid) -> SandboxEve
         frozen_until: None,
         frozen_since: None,
         frozen_detail: None,
+        frozen_phase: None,
+        frozen_waking_since: None,
     }
 }

@@ -61,6 +61,11 @@ pub struct Config {
     pub openrouter_url: String,
     /// `OPENROUTER_API` (store `openrouter`); without it an OpenRouter model's call is refused.
     pub openrouter_key: Option<String>,
+    /// Where direct Gemini API calls from Claude Code go: [`crate::anthropic_gemini::GEMINI_API_BASE`], or
+    /// `AVIARY_GEMINI_URL` (tests).
+    pub gemini_url: String,
+    /// `GEMINI_API_KEY`; without it, Gemini calls under Claude Code return a graceful 503 error.
+    pub gemini_api_key: Option<String>,
 }
 
 struct State {
@@ -458,11 +463,229 @@ async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body
     if model_of(&body).is_some_and(|m| crate::settings::openrouter(&m)) {
         return openrouter(state, method, pq, &parts.headers, &body).await;
     }
+    if model_of(&body).is_some_and(|m| crate::settings::is_gemini_api(&m)) {
+        return gemini_anthropic(state, path, &body).await;
+    }
     refuse(
         StatusCode::BAD_REQUEST,
         "unsupported_model",
-        "only OpenRouter models (maker/model) are routed through aviary-gateway",
+        "only OpenRouter models (maker/model) and Gemini API models (gemini-*) are routed through aviary-gateway",
     )
+}
+
+/// Translates an Anthropic Messages API call from Claude Code (`POST /v1/messages` or `/v1/messages/count_tokens`)
+/// for a Gemini model (`gemini-4-neon@claude`) into Google AI Studio Gemini v1beta API calls using `GEMINI_API_KEY`.
+async fn gemini_anthropic(state: &State, path: &str, body: &Bytes) -> Response<Body> {
+    let Some(key) = state.cfg.gemini_api_key.as_deref() else {
+        return full(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::anthropic_gemini::anthropic_error_json(
+                "unavailable",
+                "no Gemini API key on this machine (GEMINI_API_KEY)",
+            ),
+        );
+    };
+    if path == gateway_api::models::COUNT_TOKENS {
+        let (upstream_model, req_body) =
+            match crate::anthropic_gemini::anthropic_count_tokens_to_gemini(body) {
+                Ok(r) => r,
+                Err(msg) => {
+                    return full(
+                        StatusCode::BAD_REQUEST,
+                        crate::anthropic_gemini::anthropic_error_json(
+                            "invalid_request_error",
+                            &msg,
+                        ),
+                    );
+                }
+            };
+        let url = format!(
+            "{}/v1beta/models/{upstream_model}:countTokens",
+            state.cfg.gemini_url
+        );
+        let resp = match state
+            .http
+            .post(url)
+            .header("x-goog-api-key", key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(req_body.to_string())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "gemini API unreachable (count_tokens)");
+                return full(
+                    StatusCode::BAD_GATEWAY,
+                    crate::anthropic_gemini::anthropic_error_json(
+                        "api_error",
+                        "the Gemini API did not answer",
+                    ),
+                );
+            }
+        };
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let bytes = resp.bytes().await.unwrap_or_default();
+        if !status.is_success() {
+            return full(
+                status,
+                crate::anthropic_gemini::extract_gemini_error(status.as_u16(), &bytes),
+            );
+        }
+        let total = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("totalTokens").and_then(serde_json::Value::as_u64))
+            .unwrap_or(0);
+        return full(StatusCode::OK, json!({"input_tokens": total}));
+    }
+
+    let tr = match crate::anthropic_gemini::anthropic_to_gemini(body) {
+        Ok(r) => r,
+        Err(msg) => {
+            return full(
+                StatusCode::BAD_REQUEST,
+                crate::anthropic_gemini::anthropic_error_json("invalid_request_error", &msg),
+            );
+        }
+    };
+    let url = if tr.stream {
+        format!(
+            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+            state.cfg.gemini_url, tr.upstream_model
+        )
+    } else {
+        format!(
+            "{}/v1beta/models/{}:generateContent",
+            state.cfg.gemini_url, tr.upstream_model
+        )
+    };
+    let resp = match state
+        .http
+        .post(url)
+        .header("x-goog-api-key", key)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(tr.body.to_string())
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "gemini API unreachable");
+            return full(
+                StatusCode::BAD_GATEWAY,
+                crate::anthropic_gemini::anthropic_error_json(
+                    "api_error",
+                    "the Gemini API did not answer",
+                ),
+            );
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() {
+        let err_bytes = resp.bytes().await.unwrap_or_default();
+        return full(
+            status,
+            crate::anthropic_gemini::extract_gemini_error(status.as_u16(), &err_bytes),
+        );
+    }
+    let msg_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
+    if !tr.stream {
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(error = %e, "gemini API body read failed");
+                return full(
+                    StatusCode::BAD_GATEWAY,
+                    crate::anthropic_gemini::anthropic_error_json(
+                        "api_error",
+                        "the Gemini API closed early",
+                    ),
+                );
+            }
+        };
+        let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return full(
+                    StatusCode::BAD_GATEWAY,
+                    crate::anthropic_gemini::anthropic_error_json(
+                        "api_error",
+                        &format!("invalid Gemini API response: {e}"),
+                    ),
+                );
+            }
+        };
+        return full(
+            StatusCode::OK,
+            crate::anthropic_gemini::gemini_response_to_anthropic(
+                &tr.request_model,
+                &msg_id,
+                &parsed,
+            ),
+        );
+    }
+    let upstream = resp.bytes_stream();
+    let translated = futures_util::stream::unfold(
+        (
+            upstream,
+            crate::anthropic_gemini::GeminiToAnthropicStream::new(tr.request_model, msg_id),
+            false,
+        ),
+        |(mut upstream, mut translator, done)| async move {
+            use futures_util::StreamExt as _;
+            if done {
+                return None;
+            }
+            loop {
+                match upstream.next().await {
+                    Some(Ok(chunk)) => {
+                        let out = translator.push(&chunk);
+                        if !out.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(out))),
+                                (upstream, translator, false),
+                            ));
+                        }
+                    }
+                    Some(Err(e)) => {
+                        tracing::warn!(error = %e, "gemini API stream read error");
+                        let tail = translator.finish();
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(
+                                    tail,
+                                ))),
+                                (upstream, translator, true),
+                            ));
+                        }
+                        return None;
+                    }
+                    None => {
+                        let tail = translator.finish();
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(
+                                    tail,
+                                ))),
+                                (upstream, translator, true),
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+        },
+    );
+    let mut r = Response::new(http_body_util::StreamBody::new(translated).boxed());
+    *r.status_mut() = StatusCode::OK;
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
 }
 
 /// Translates a Gemini API call from `agy` (`GOOGLE_GEMINI_BASE_URL=http://model/v1/gemini/...`) to OpenRouter's
@@ -673,8 +896,12 @@ pub fn for_openrouter(body: &[u8], settings: &crate::settings::Settings) -> Opti
         .and_then(|m| m.as_str())
         .unwrap_or_default()
         .to_owned();
-    let listed = settings.model(&model);
-    let is_small = model == settings.small_model
+    let upstream = crate::settings::upstream_model_id(&model);
+    let listed = settings.model(&model).or_else(|| settings.model(upstream));
+    if upstream != model {
+        o.insert("model".to_owned(), json!(upstream));
+    }
+    let is_small = upstream == settings.small_model
         && !o.contains_key("tools")
         && !o.contains_key("thinking")
         && !o.contains_key("reasoning")
@@ -1095,6 +1322,8 @@ mod tests {
                 env: BTreeMap::new(),
                 openrouter_url: openrouter,
                 openrouter_key: openrouter_key.map(str::to_owned),
+                gemini_url: crate::anthropic_gemini::GEMINI_API_BASE.to_owned(),
+                gemini_api_key: None,
             },
             settings: settings_of(&boot),
             boot,
@@ -1151,12 +1380,20 @@ mod tests {
     #[tokio::test]
     async fn openrouter_turns_go_to_openrouter_and_other_models_are_refused() {
         let (client, seen_o) = gateway(Some("or-key")).await;
-        let glm = json!({"model": "z-ai/glm-5.3", "max_tokens": 64, "thinking": {"type": "disabled"},
+        let glm = json!({"model": "z-ai/glm-5.3@claude", "max_tokens": 64, "thinking": {"type": "disabled"},
             "output_config": {"effort": "high"}, "messages": [{"role": "user", "content": "hi"}]});
         assert_eq!(call(&client, &glm).await, StatusCode::OK);
-        let non_or = json!({"model": "gemini-4-neon", "max_tokens": 64,
+        // Gemini API model without GEMINI_API_KEY returns graceful 503
+        let gemini = json!({"model": "gemini-4-neon@claude", "max_tokens": 64,
             "messages": [{"role": "user", "content": "hi"}]});
-        assert_eq!(call(&client, &non_or).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            call(&client, &gemini).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Unknown non-OpenRouter, non-Gemini model is refused with 400
+        let unknown = json!({"model": "claude-opus-5-5", "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hi"}]});
+        assert_eq!(call(&client, &unknown).await, StatusCode::BAD_REQUEST);
 
         let o = seen_o.lock().unwrap().clone();
         assert_eq!(o.len(), 1);

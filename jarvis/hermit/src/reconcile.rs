@@ -74,15 +74,15 @@ pub async fn pass(app: &App) -> anyhow::Result<()> {
         let (reason, message) = match verdict(&row, state, now) {
             Verdict::Keep => continue,
             Verdict::Freeze => {
-                let (since, until, detail) = remote
+                let (since, until, detail, phase, waking_since) = remote
                     .map(Remote::frozen_meta)
-                    .unwrap_or((None, None, None));
+                    .unwrap_or((None, None, None, None, None));
                 let machine = row.machine.clone();
                 let changed = db::update(&app.pool, row.id, |r| {
                     if r.state == SandboxState::Gone || r.machine != machine {
                         return false;
                     }
-                    db::set_frozen(r, since, until, detail.clone())
+                    db::set_frozen(r, since, until, detail.clone(), phase.clone(), waking_since)
                 })
                 .await?;
                 if changed.is_some() {

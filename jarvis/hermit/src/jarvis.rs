@@ -72,6 +72,12 @@ pub struct TimeMachine {
     pub until: Option<String>,
     #[serde(default)]
     pub github: Option<GithubWait>,
+    /// Thaw progress phase reported by the router (`"frozen"`, `"waking"`, `"host"`, `"restoring"`, `"ready"`).
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// RFC3339 timestamp when the current thaw began.
+    #[serde(default)]
+    pub waking_since: Option<String>,
 }
 
 /// One session of `GET /api/remotes?harness=aviary`.
@@ -83,22 +89,27 @@ pub struct Remote {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub waiting: Option<String>,
+    #[serde(default)]
     pub time_machine: Option<TimeMachine>,
 }
 
+/// Parsed frozen/thaw metadata for a remote session.
+pub type FrozenRemoteMeta = (
+    Option<hermit_api::Timestamp>,
+    Option<hermit_api::Timestamp>,
+    Option<String>,
+    Option<String>,
+    Option<hermit_api::Timestamp>,
+);
+
 impl Remote {
-    /// Parses frozen wait metadata (`since`, `until`, human-readable detail) when `state == FROZEN`.
+    /// Parses frozen wait metadata (`since`, `until`, human-readable detail, thaw `phase`, `waking_since`)
+    /// when `state == FROZEN`.
     #[must_use]
-    pub fn frozen_meta(
-        &self,
-    ) -> (
-        Option<hermit_api::Timestamp>,
-        Option<hermit_api::Timestamp>,
-        Option<String>,
-    ) {
-        let Some(tm) = self.time_machine.as_ref() else {
-            return (None, None, None);
-        };
+    pub fn frozen_meta(&self) -> FrozenRemoteMeta {
         let parse_ts = |s: &Option<String>| {
             s.as_deref()
                 .filter(|x| !x.is_empty())
@@ -108,9 +119,10 @@ impl Remote {
                 })
                 .map(hermit_api::Timestamp::from_datetime)
         };
-        let since = parse_ts(&tm.since);
-        let until = parse_ts(&tm.until);
-        let detail = tm.github.as_ref().and_then(|g| {
+        let tm = self.time_machine.as_ref();
+        let since = tm.and_then(|t| parse_ts(&t.since));
+        let until = tm.and_then(|t| parse_ts(&t.until));
+        let detail = tm.and_then(|t| t.github.as_ref()).and_then(|g| {
             if g.repo.is_empty() {
                 return None;
             }
@@ -123,7 +135,31 @@ impl Remote {
                 Some(g.repo.clone())
             }
         });
-        (since, until, detail)
+        let phase = tm
+            .and_then(|t| t.phase.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                if !self.busy {
+                    return None;
+                }
+                let w = self.waiting.as_deref().unwrap_or("").to_ascii_lowercase();
+                if w.contains("host") || w.contains("instance") || w.contains("placing") {
+                    Some("host".to_owned())
+                } else if w.contains("restor")
+                    || w.contains("thaw")
+                    || w.contains("snapshot")
+                    || w.contains("image")
+                {
+                    Some("restoring".to_owned())
+                } else if w.contains("ready") || w.contains("supervisor") {
+                    Some("ready".to_owned())
+                } else {
+                    Some("waking".to_owned())
+                }
+            });
+        let waking_since = tm.and_then(|t| parse_ts(&t.waking_since));
+        (since, until, detail, phase, waking_since)
     }
 }
 

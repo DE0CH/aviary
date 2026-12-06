@@ -1,4 +1,5 @@
-import type { AgentPendingMessage } from "@getpaseo/protocol/messages";
+import type { AgentPendingAttachment, AgentPendingMessage } from "@getpaseo/protocol/messages";
+import type { AttachmentMetadata } from "@/attachments/types";
 import { api } from "@/yyc/api";
 
 /**
@@ -6,6 +7,18 @@ import { api } from "@/yyc/api";
  * aviary's magpie). The app sends such a message at once and shows the server's list above the message box; nothing
  * is queued in the app, so the queue is the same on every device and survives a reload.
  */
+
+/** One attachment carried by a queued message (Option A inline thumbnails + file chips). */
+export interface QueueAttachmentPreview {
+  kind: "image" | "file";
+  name: string;
+  mimeType?: string | null;
+  size?: number | null;
+  uploadId?: string | null;
+  path?: string | null;
+  /** Local image metadata when queued from this device (renders a 34px thumbnail via `useAttachmentPreviewUrl`). */
+  imageMetadata?: AttachmentMetadata;
+}
 
 /** A message of the queue as the composer lists it. */
 export interface ServerQueueItem {
@@ -15,6 +28,8 @@ export interface ServerQueueItem {
   held: boolean;
   /** How many images and files it carries. */
   attachments: number;
+  /** Structured attachment previews (thumbnails / file chips). */
+  attachmentItems?: readonly QueueAttachmentPreview[];
   /** Sent from this page and not in the server's list yet (shown at once, so nothing blinks). */
   sending: boolean;
   /** The server has not confirmed it (yyc/outbox.ts): drawn faded with the time it was sent. */
@@ -26,6 +41,7 @@ export interface SentMidTurn {
   id: string;
   text: string;
   attachments: number;
+  attachmentItems?: readonly QueueAttachmentPreview[];
   sentAtMs: number;
 }
 
@@ -37,6 +53,7 @@ export interface LeavingQueueItem {
   id: string;
   text: string;
   attachments: number;
+  attachmentItems?: readonly QueueAttachmentPreview[];
   leftAtMs: number;
 }
 
@@ -44,6 +61,44 @@ export interface LeavingQueueItem {
 export const LEAVING_SHOWN_MS = 4000;
 
 const NONE: ReadonlySet<string> = new Set();
+
+function mergeAttachmentItems(
+  serverItems: readonly AgentPendingAttachment[] | undefined,
+  localItems: readonly QueueAttachmentPreview[] | undefined,
+): readonly QueueAttachmentPreview[] | undefined {
+  if ((!serverItems || serverItems.length === 0) && (!localItems || localItems.length === 0)) {
+    return undefined;
+  }
+  if (!serverItems || serverItems.length === 0) {
+    return localItems;
+  }
+  const localImages = (localItems ?? []).filter((item) => item.kind === "image" && item.imageMetadata);
+  let imageCursor = 0;
+  return serverItems.map((item) => {
+    if (item.kind === "image") {
+      const matched =
+        (item.uploadId
+          ? localImages.find((l) => l.uploadId === item.uploadId || l.imageMetadata?.uploadId === item.uploadId)
+          : undefined) ?? localImages[imageCursor];
+      imageCursor += 1;
+      return {
+        kind: "image",
+        name: item.name,
+        mimeType: item.mimeType ?? null,
+        size: item.size ?? null,
+        uploadId: item.uploadId ?? null,
+        ...(matched?.imageMetadata ? { imageMetadata: matched.imageMetadata } : {}),
+      };
+    }
+    return {
+      kind: "file",
+      name: item.name,
+      mimeType: item.mimeType ?? null,
+      size: item.size ?? null,
+      path: item.path ?? null,
+    };
+  });
+}
 
 /**
  * The queue to show: the server's list, then the messages that have just left it and are not in the chat yet, then
@@ -64,19 +119,37 @@ export function serverQueueItems(
   /** Sent messages the server has not confirmed (the outbox): listed however long they wait. */
   unconfirmed: ReadonlySet<string> = NONE,
 ): ServerQueueItem[] {
+  const localById = new Map<string, readonly QueueAttachmentPreview[]>();
+  for (const m of sent) {
+    if (m.attachmentItems && m.attachmentItems.length > 0) {
+      localById.set(m.id, m.attachmentItems);
+    }
+  }
   const listed = new Set((server ?? []).map((m) => m.messageId));
   const items: ServerQueueItem[] = (server ?? [])
     .filter((m) => !onTimeline.has(m.messageId))
-    .map((m) => ({
-      id: m.messageId,
-      text: m.text,
-      held: m.held === true,
-      attachments: m.attachments ?? 0,
-      sending: false,
-    }));
+    .map((m) => {
+      const attachmentItems = mergeAttachmentItems(m.attachmentItems, localById.get(m.messageId));
+      return {
+        id: m.messageId,
+        text: m.text,
+        held: m.held === true,
+        attachments: m.attachments ?? attachmentItems?.length ?? 0,
+        ...(attachmentItems ? { attachmentItems } : {}),
+        sending: false,
+      };
+    });
   for (const m of leaving) {
     if (listed.has(m.id) || onTimeline.has(m.id) || nowMs - m.leftAtMs >= LEAVING_SHOWN_MS) continue;
-    items.push({ id: m.id, text: m.text, held: false, attachments: m.attachments, sending: false });
+    const attachmentItems = m.attachmentItems ?? localById.get(m.id);
+    items.push({
+      id: m.id,
+      text: m.text,
+      held: false,
+      attachments: m.attachments,
+      ...(attachmentItems ? { attachmentItems } : {}),
+      sending: false,
+    });
     listed.add(m.id);
   }
   for (const m of sent) {
@@ -88,6 +161,7 @@ export function serverQueueItems(
       text: m.text,
       held: false,
       attachments: m.attachments,
+      ...(m.attachmentItems && m.attachmentItems.length > 0 ? { attachmentItems: m.attachmentItems } : {}),
       sending: true,
       ...(pending ? { pendingSinceMs: m.sentAtMs } : {}),
     });
@@ -115,7 +189,14 @@ export function leavingQueueItems(
   const known = new Set(next.map((m) => m.id));
   for (const m of before ?? []) {
     if (gone(m.messageId) || known.has(m.messageId)) continue;
-    next.push({ id: m.messageId, text: m.text, attachments: m.attachments ?? 0, leftAtMs: nowMs });
+    const attachmentItems = mergeAttachmentItems(m.attachmentItems, undefined);
+    next.push({
+      id: m.messageId,
+      text: m.text,
+      attachments: m.attachments ?? 0,
+      ...(attachmentItems ? { attachmentItems } : {}),
+      leftAtMs: nowMs,
+    });
   }
   const same = next.length === leaving.length && next.every((m, i) => m === leaving[i]);
   return same ? leaving : next;

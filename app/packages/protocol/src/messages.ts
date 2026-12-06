@@ -874,10 +874,22 @@ const AgentActiveTurnPayloadSchema = z.object({
  * YYC AI (aviary's pigeon): one message of a conversation's queue, sent while a reply ran and not in the conversation
  * yet. `held`: it waits for the reply to end (it has attachments) and can still be taken back.
  */
+export const AgentPendingAttachmentSchema = z.object({
+  kind: z.enum(["image", "file"]),
+  name: z.string(),
+  mimeType: z.string().nullable().optional(),
+  size: z.number().int().nonnegative().nullable().optional(),
+  uploadId: z.string().nullable().optional(),
+  path: z.string().nullable().optional(),
+});
+
+export type AgentPendingAttachment = z.infer<typeof AgentPendingAttachmentSchema>;
+
 export const AgentPendingMessageSchema = z.object({
   messageId: z.string(),
   text: z.string(),
   attachments: z.number().int().nonnegative().optional(),
+  attachmentItems: z.array(AgentPendingAttachmentSchema).optional(),
   sentAt: z.string().optional(),
   held: z.boolean().optional(),
 });
@@ -888,6 +900,8 @@ export const FrozenStateSchema = z.object({
   since: z.string().nullable().optional(),
   until: z.string().nullable().optional(),
   detail: z.string().nullable().optional(),
+  phase: z.string().nullable().optional(),
+  wakingSince: z.string().nullable().optional(),
 });
 
 export type FrozenStatePayload = z.infer<typeof FrozenStateSchema>;
@@ -898,6 +912,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   model: z.string().nullable(),
+  pickedHarness: z.string().nullable().optional(),
+  admittedHarness: z.string().nullable().optional(),
   features: z.array(AgentFeatureSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),
   effectiveThinkingOptionId: z.string().nullable().optional(),

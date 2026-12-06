@@ -35,4 +35,28 @@ describe("a conversation moved to another harness", () => {
     store.getState().seen("a1", false);
     expect(store.getState().moves.a1).toBeUndefined();
   });
+
+  it("handles mid-turn switch without firing on the old running turn, and clears on revert", () => {
+    const store = useHarnessSwitchStore;
+    store.getState().recordMove("a2", { runningNow: true, previousModelId: "gemini-4-neon" });
+    expect(store.getState().moves.a2?.phase).toBe("waiting-for-idle");
+    // Old turn is still running -> stays waiting-for-idle (never prematurely flips to running)
+    store.getState().seen("a2", true);
+    expect(store.getState().moves.a2?.phase).toBe("waiting-for-idle");
+    // Old turn finishes -> arms as waiting for the next user turn
+    store.getState().seen("a2", false);
+    expect(store.getState().moves.a2?.phase).toBe("waiting");
+    // New turn starts -> running
+    store.getState().seen("a2", true);
+    expect(store.getState().moves.a2?.phase).toBe("running");
+    // New turn finishes -> cleared
+    store.getState().seen("a2", false);
+    expect(store.getState().moves.a2).toBeUndefined();
+
+    // Reverting before send clears the pending move immediately
+    store.getState().recordMove("a3", { runningNow: false, previousModelId: "gemini-4-neon" });
+    expect(store.getState().moves.a3?.phase).toBe("waiting");
+    store.getState().clear("a3");
+    expect(store.getState().moves.a3).toBeUndefined();
+  });
 });

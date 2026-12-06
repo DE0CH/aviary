@@ -3150,10 +3150,18 @@ export const zhHK: TranslationResources = {
       thinkingUnavailable: "此模型不適用",
       move: {
         title: "切換至 {{model}}？",
+        routeTitle: "切換至 {{model}}（{{harness}}）？",
         message:
           "此模型會根據至今對話的摘要繼續。它會在下一個回覆開頭寫出摘要，完整對話亦會以檔案形式供它查閱。你的檔案會保留。",
-        continue: "繼續",
-        summarising: "正在總結至今的對話…",
+        continue: "下次傳訊時切換",
+        summarising: "正在讀取先前的對話並總結…",
+        harnessAntigravity: "Antigravity",
+        harnessClaude: "Claude Code",
+        currentHarness: "目前執行環境",
+        summarisesHint: "↻ 總結對話",
+        handoffNext: "下次傳訊將切換至 {{harness}} · {{model}}（會先總結對話）",
+        handoffAfterReply: "此回覆結束後：{{harness}} · {{model}}（下次傳訊時總結）",
+        undo: "還原",
       },
       level: {
         none: "無",
@@ -3171,6 +3179,10 @@ export const zhHK: TranslationResources = {
     },
     timeMachine: {
       title: "時間機器等待中",
+      thawingTitle: "正在從時間機器喚醒…",
+      stepHost: "主機",
+      stepRestore: "還原",
+      stepReady: "就緒",
       meta: "已凍結 · 零運算 · 隨時傳訊即可喚醒",
       thawsAt: "將於 {{time}} 喚醒（{{remaining}}）",
       wakeNow: "立即喚醒",

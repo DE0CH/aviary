@@ -176,6 +176,10 @@ struct FrozenMeta {
     until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waking_since: Option<Timestamp>,
 }
 
 impl SandboxRow {
@@ -242,6 +246,8 @@ impl SandboxRow {
             frozen_until: frozen.until,
             frozen_since: frozen.since,
             frozen_detail: frozen.detail,
+            frozen_phase: frozen.phase,
+            frozen_waking_since: frozen.waking_since,
         }
     }
 
@@ -265,6 +271,8 @@ impl SandboxRow {
             frozen_until: frozen.until,
             frozen_since: frozen.since,
             frozen_detail: frozen.detail,
+            frozen_phase: frozen.phase,
+            frozen_waking_since: frozen.waking_since,
         }
     }
 }
@@ -453,13 +461,37 @@ pub fn set_frozen(
     since: Option<Timestamp>,
     until: Option<Timestamp>,
     detail: Option<String>,
+    phase: Option<String>,
+    waking_since: Option<Timestamp>,
 ) -> bool {
+    let prev = row.frozen_meta();
+    let now = OffsetDateTime::now_utc();
+    // Preserve a recently recorded local "waking" phase for up to 30s until the router's reconcile reports it.
+    let (phase, waking_since) = match (phase, prev.phase.as_deref()) {
+        (Some(p), _) => (
+            Some(p),
+            waking_since
+                .or(prev.waking_since)
+                .or_else(|| Some(Timestamp::from_datetime(now))),
+        ),
+        (None, Some(p))
+            if p != "frozen"
+                && prev
+                    .waking_since
+                    .is_some_and(|w| now - w.datetime() < time::Duration::seconds(30)) =>
+        {
+            (Some(p.to_owned()), prev.waking_since)
+        }
+        (None, _) => (None, None),
+    };
     let next = FrozenMeta {
         since,
         until,
         detail,
+        phase,
+        waking_since,
     };
-    if row.state == SandboxState::Frozen && row.frozen_meta() == next {
+    if row.state == SandboxState::Frozen && prev == next {
         return false;
     }
     row.state = SandboxState::Frozen;
@@ -469,6 +501,28 @@ pub fn set_frozen(
     }
     if let Some(map) = row.boot.as_object_mut()
         && let Ok(v) = serde_json::to_value(next)
+    {
+        map.insert("_frozen".to_owned(), v);
+    }
+    true
+}
+
+/// Records that a frozen sandbox has started waking (so UI immediately reflects thawing without waiting for reconcile).
+pub fn mark_waking(row: &mut SandboxRow, now: OffsetDateTime) -> bool {
+    if row.state != SandboxState::Frozen {
+        return false;
+    }
+    let mut meta = row.frozen_meta();
+    if meta.phase.as_deref().is_some_and(|p| p != "frozen") {
+        return false;
+    }
+    meta.phase = Some("waking".to_owned());
+    meta.waking_since = Some(Timestamp::from_datetime(now));
+    if !row.boot.is_object() {
+        row.boot = Value::Object(serde_json::Map::new());
+    }
+    if let Some(map) = row.boot.as_object_mut()
+        && let Ok(v) = serde_json::to_value(meta)
     {
         map.insert("_frozen".to_owned(), v);
     }

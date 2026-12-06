@@ -225,6 +225,8 @@ const StoredFrozenStateSchema = z.strictObject({
   since: IsoDateSchema.nullable().optional(),
   until: IsoDateSchema.nullable().optional(),
   detail: z.string().nullable().optional(),
+  phase: z.string().nullable().optional(),
+  wakingSince: IsoDateSchema.nullable().optional(),
 });
 
 const StoredAgentSnapshotSchema = z.strictObject({
@@ -621,6 +623,8 @@ function serializeFrozenState(
     since: frozen.since?.toISOString() ?? null,
     until: frozen.until?.toISOString() ?? null,
     detail: frozen.detail ?? null,
+    phase: frozen.phase ?? null,
+    wakingSince: frozen.wakingSince?.toISOString() ?? null,
   };
 }
 

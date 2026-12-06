@@ -18,6 +18,50 @@ export interface MenuModel {
 /** The harness of a model that names none. */
 export const DEFAULT_HARNESS = "claude";
 
+/** Display order when a deployment offers models across more than one harness. */
+export const HARNESS_ORDER = ["antigravity", "claude", "qwen"] as const;
+
+export interface ModelGroup {
+  harness: string;
+  models: MenuModel[];
+}
+
+/** Groups `models` by harness in `HARNESS_ORDER` (any unknown harness appended in encounter order). */
+export function groupModelsByHarness(models: readonly MenuModel[]): ModelGroup[] {
+  const buckets = new Map<string, MenuModel[]>();
+  for (const m of models) {
+    const list = buckets.get(m.harness);
+    if (list) list.push(m);
+    else buckets.set(m.harness, [m]);
+  }
+  const ordered: ModelGroup[] = [];
+  for (const h of HARNESS_ORDER) {
+    const list = buckets.get(h);
+    if (list && list.length > 0) {
+      ordered.push({ harness: h, models: list });
+      buckets.delete(h);
+    }
+  }
+  for (const [h, list] of buckets) {
+    if (list.length > 0) ordered.push({ harness: h, models: list });
+  }
+  return ordered;
+}
+
+/** Short 2-letter badge for a harness in the composer trigger when multiple harnesses exist. */
+export function harnessBadge(harness: string): string {
+  switch (harness) {
+    case "antigravity":
+      return "AG";
+    case "claude":
+      return "CC";
+    case "qwen":
+      return "QW";
+    default:
+      return harness.slice(0, 2).toUpperCase();
+  }
+}
+
 export interface MenuState {
   models: MenuModel[];
   /** The chosen model: the one named, else the default, else the first. */
@@ -101,6 +145,45 @@ export function movesHarness(models: MenuModel[], fromId: string | null | undefi
   const from = menuState(models, fromId, null).model;
   const to = models.find((entry) => entry.id === toId);
   return from !== null && to !== undefined && from.harness !== to.harness;
+}
+
+/**
+ * Whether picking `toId` switches away from the conversation's actual active harness (`admittedHarness` from server,
+ * falling back to `fromModelId`'s harness when the server hasn't reported `admittedHarness`).
+ * Comparing against `admittedHarness` ensures changing your mind back before sending does not ask again.
+ */
+export function movesHarnessFrom(
+  models: MenuModel[],
+  admittedHarness: string | null | undefined,
+  fromModelId: string | null | undefined,
+  toId: string,
+): boolean {
+  const to = models.find((entry) => entry.id === toId);
+  if (!to) return false;
+  const baseline = admittedHarness || menuState(models, fromModelId, null).model?.harness || null;
+  return baseline !== null && baseline !== to.harness;
+}
+
+export interface PendingHarnessHandoff {
+  fromHarness: string;
+  toHarness: string;
+  model: MenuModel;
+}
+
+/**
+ * Server-derived pending harness handoff: non-null whenever a conversation with messages has picked a model on a
+ * different harness than its last admitted turn (`admittedHarness`), surviving reloads and multi-device use.
+ */
+export function pendingHarnessHandoff(
+  models: MenuModel[],
+  admittedHarness: string | null | undefined,
+  pickedModelId: string | null | undefined,
+  hasMessages: boolean,
+): PendingHarnessHandoff | null {
+  if (!hasMessages || !admittedHarness) return null;
+  const picked = menuState(models, pickedModelId, null).model;
+  if (!picked || picked.harness === admittedHarness) return null;
+  return { fromHarness: admittedHarness, toHarness: picked.harness, model: picked };
 }
 
 /** What a new conversation starts on: the default model at its own level. */

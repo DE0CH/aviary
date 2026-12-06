@@ -68,6 +68,11 @@ pub struct Conversation {
     /// Claude Code while none was picked.
     #[serde(default, skip_serializing_if = "Harness::is_default")]
     pub harness: Harness,
+    /// The harness of the most recently admitted turn (or the conversation's initial harness if none ran yet).
+    /// Comparing `harness` against `admitted_harness` tells the client whether the next send will trigger a
+    /// cross-harness summary carry-over (survives reloads and reverting before send).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admitted_harness: Option<Harness>,
     /// Set while the deployment has closed the conversation to the person's messages (hermit's route: a session
     /// that is paused elsewhere): the sentence the app shows in place of its message box. M7 answers 409
     /// `conversation_closed` meanwhile.
@@ -119,6 +124,32 @@ pub struct FrozenInfo {
     /// Human-readable description of what the frozen wait is watching for, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Server-tracked thaw phase (`"frozen"`, `"waking"`, `"host"`, `"restoring"`, `"ready"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// When the current thaw attempt started, if thawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waking_since: Option<Timestamp>,
+}
+
+/// One attachment carried by a queued (`PendingMessage`) message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAttachment {
+    /// `"image"` or `"file"`.
+    pub kind: String,
+    /// Display filename.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Upload id for images (so the client can preview or restore on take-back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_id: Option<Uuid>,
+    /// Upload path for files (so the client can restore on take-back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A message sent while a turn ran, still waiting.
@@ -131,6 +162,9 @@ pub struct PendingMessage {
     pub text: String,
     /// How many images and files it carries.
     pub attachments: u32,
+    /// Structured previews/refs for each attached image or file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_items: Vec<PendingAttachment>,
     /// When the person sent it.
     pub sent_at: Timestamp,
     /// It waits for the running turn to end and then starts a turn of its own (the turn could not take it, or it

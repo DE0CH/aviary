@@ -36,6 +36,16 @@ async fn main() -> anyhow::Result<()> {
         openrouter_key: std::env::var("OPENROUTER_API")
             .ok()
             .filter(|v| !v.is_empty()),
+        gemini_url: std::env::var("AVIARY_GEMINI_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map_or_else(
+                || jarvis_aviary::anthropic_gemini::GEMINI_API_BASE.to_owned(),
+                |v| v.trim_end_matches('/').to_owned(),
+            ),
+        gemini_api_key: std::env::var("GEMINI_API_KEY")
+            .ok()
+            .filter(|v| !v.is_empty()),
         env: jarvis_aviary::wire::BOOT_ENV_NAMES
             .iter()
             .filter_map(|k| {

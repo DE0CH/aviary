@@ -391,6 +391,8 @@ impl SandboxRow {
             },
             frozen_since: None,
             frozen_detail: None,
+            frozen_phase: None,
+            frozen_waking_since: None,
         }
     }
 

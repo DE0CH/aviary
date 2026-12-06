@@ -1,19 +1,48 @@
 import type { FrozenState } from "@/stores/session-store";
 
+export type ThawStepIndex = 0 | 1 | 2;
+
+/** Whether the server reports the frozen sandbox is actively thawing (not idle-frozen). */
+export function isTimeMachineThawing(frozen: FrozenState | null | undefined): boolean {
+  return Boolean(frozen?.phase && frozen.phase !== "frozen");
+}
+
 /**
- * Decides whether to show the inline Time Machine card above the composer (Option B).
+ * Maps a server thaw phase (`waking` / `host` / `restoring` / `ready`) to the 3-step rail index:
+ * 0 = Host, 1 = Restore, 2 = Ready.
+ */
+export function thawStepIndex(phase: string | null | undefined): ThawStepIndex {
+  switch (phase) {
+    case "restoring":
+      return 1;
+    case "ready":
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+/** Formats elapsed seconds since `since` as `m:ss` (e.g. `0:08`, `1:24`). */
+export function formatElapsedSeconds(since: Date, now: Date = new Date()): string {
+  const secs = Math.max(0, Math.floor((now.getTime() - since.getTime()) / 1000));
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}:${rem < 10 ? "0" : ""}${rem}`;
+}
+
+/**
+ * Decides whether to show the inline Time Machine card above the composer (Option A).
  *
- * Shown for explicit Time Machine waits: an active turn that is frozen, a timed wait (`until`),
- * or a condition wait with a human-readable `detail` (e.g. GitHub CI).
- * Quiet idle auto-freeze (no running turn, no `until`, no `detail`) stays quiet: sidebar snowflake
- * plus a subtle composer placeholder only.
+ * Shown for explicit Time Machine waits (active turn, timed wait `until`, condition `detail`),
+ * AND whenever a frozen sandbox is actively thawing (`phase` is non-frozen).
+ * Quiet idle auto-freeze stays quiet: sidebar snowflake + composer placeholder only.
  */
 export function shouldShowTimeMachineCard(
   frozen: FrozenState | null | undefined,
   isRunning: boolean,
 ): boolean {
   if (!frozen) return false;
-  return isRunning || frozen.until !== null || Boolean(frozen.detail);
+  return isRunning || isTimeMachineThawing(frozen) || frozen.until !== null || Boolean(frozen.detail);
 }
 
 /**

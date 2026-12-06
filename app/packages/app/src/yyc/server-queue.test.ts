@@ -90,4 +90,44 @@ describe("the conversation's queue, kept by the server", () => {
     expect(serverQueueItems(server, sent, 1200).find((m) => m.id === "m4")?.pendingSinceMs).toBeUndefined();
     expect(serverQueueItems(server, sent, later).map((m) => m.id)).toEqual(["m2", "m3"]);
   });
+
+  it("preserves attachment previews and enriches server image items with local thumbnail metadata", () => {
+    const imgMeta = {
+      id: "img-1",
+      mimeType: "image/png",
+      storageType: "web-indexeddb" as const,
+      storageKey: "k1",
+      fileName: "shot.png",
+      createdAt: 1000,
+      uploadId: "u-1",
+    };
+    const sent = [
+      {
+        id: "m5",
+        text: "",
+        attachments: 2,
+        attachmentItems: [
+          { kind: "image" as const, name: "shot.png", uploadId: "u-1", imageMetadata: imgMeta },
+          { kind: "file" as const, name: "spec.pdf", path: "/uploads/spec.pdf" },
+        ],
+        sentAtMs: 1000,
+      },
+    ];
+    const srv = [
+      {
+        messageId: "m5",
+        text: "",
+        attachments: 2,
+        attachmentItems: [
+          { kind: "image" as const, name: "shot.png", uploadId: "u-1" },
+          { kind: "file" as const, name: "spec.pdf", path: "/uploads/spec.pdf" },
+        ],
+        held: true,
+      },
+    ];
+    const merged = serverQueueItems(srv, sent, 1100);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].attachmentItems?.[0].imageMetadata).toEqual(imgMeta);
+    expect(merged[0].attachmentItems?.[1].name).toBe("spec.pdf");
+  });
 });
