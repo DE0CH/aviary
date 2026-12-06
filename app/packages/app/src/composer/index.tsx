@@ -7,7 +7,6 @@ import {
 import { ReplyDisplayLoadFailed } from "@/components/loading-frame";
 import { warmSandbox } from "@/yyc/warm";
 import { shouldShowTimeMachineCard } from "@/yyc/time-machine-text";
-import { HarnessHandoffStrip } from "@/yyc/harness-handoff-strip";
 import { uploadFraction, type UploadProgress } from "@/yyc/upload-progress";
 import {
   useComposerEditingSession,
@@ -342,6 +341,13 @@ const QueuedMessageRow = lazyArea(
   "queue-rows",
   () => import("./queue-rows"),
   (module) => module.QueuedMessageRow,
+  null,
+);
+// The harness-handoff strip shows only during a cross-harness switch, so it stays out of the entry bundle.
+const HarnessHandoffStrip = lazyArea(
+  "harness-handoff-strip",
+  () => import("@/yyc/harness-handoff-strip"),
+  (module) => module.HarnessHandoffStrip,
   null,
 );
 // The forge's brand icon in the attach menu (only where the server searches a forge; never in YYC) is its own chunk

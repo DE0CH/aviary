@@ -1,5 +1,12 @@
 import { SandboxPreparingChip } from "@/yyc/sandbox-chip";
-import { TimeMachineCard } from "@/yyc/time-machine-card";
+import { lazyArea } from "@/components/lazy-area";
+
+const TimeMachineCard = lazyArea(
+  "time-machine-card",
+  () => import("@/yyc/time-machine-card"),
+  (module) => module.TimeMachineCard,
+  null,
+);
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
