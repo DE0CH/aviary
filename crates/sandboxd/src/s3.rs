@@ -14,6 +14,88 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
+/// A page-mapped byte buffer bypassing sandboxd's small fixed Rust heap arena (`MEMORY.md`), freed on drop.
+struct MmapBuf {
+    ptr: *mut u8,
+    cap: usize,
+    len: usize,
+}
+
+// SAFETY: MmapBuf owns an exclusive private anonymous mapping; moving ownership across threads is sound.
+unsafe impl Send for MmapBuf {}
+
+impl MmapBuf {
+    fn new(cap: usize) -> Result<Self, String> {
+        let alloc = cap.max(1);
+        // SAFETY: anonymous private mapping, checked against MAP_FAILED below, unmapped in Drop.
+        let p = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                alloc,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return Err(format!("mmap({alloc}) failed"));
+        }
+        Ok(Self { ptr: p.cast::<u8>(), cap: alloc, len: 0 })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: self.ptr is valid for self.cap bytes and self.len <= self.cap.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn as_full_mut(&mut self) -> &mut [u8] {
+        // SAFETY: self.ptr is exclusively owned and valid for self.cap bytes.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.cap) }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn set_len(&mut self, n: usize) {
+        assert!(n <= self.cap);
+        self.len = n;
+    }
+
+    fn push_slice(&mut self, src: &[u8]) -> Result<(), String> {
+        if self.len + src.len() > self.cap {
+            return Err(format!("buffer overflow ({} + {} > {})", self.len, src.len(), self.cap));
+        }
+        // SAFETY: range [self.len..self.len + src.len()] is within the exclusive mapping.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(self.len), src.len());
+        }
+        self.len += src.len();
+        Ok(())
+    }
+}
+
+impl std::io::Write for MmapBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.push_slice(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for MmapBuf {
+    fn drop(&mut self) {
+        // SAFETY: self.ptr and self.cap came from a successful libc::mmap in MmapBuf::new.
+        unsafe {
+            let _ = libc::munmap(self.ptr.cast(), self.cap);
+        }
+    }
+}
+
 /// What a request is signed with.
 pub struct Creds<'a> {
     pub access_key_id: &'a str,
@@ -346,7 +428,7 @@ fn request_inner(
     }
     let mut so = child.stdout.take().ok_or("curl's stdout")?;
     let mut held: Vec<u8> = Vec::new();
-    let mut buf = vec![0u8; 1 << 16];
+    let mut buf = [0u8; 16 << 10];
     loop {
         let n = so.read(&mut buf).map_err(|e| format!("curl's stdout: {e}"))?;
         if n == 0 {
@@ -419,20 +501,23 @@ fn head_size(c: &AuthCreds, t: &Target) -> Option<u64> {
     header_value(&headers, "content-length")?.parse::<u64>().ok()
 }
 
-/// Downloads a single inclusive byte range `[start..=end]` with retries.
-fn get_range(c: &AuthCreds, t: &Target, start: u64, end: u64) -> Result<Vec<u8>, String> {
+/// Downloads a single inclusive byte range `[start..=end]` into an [`MmapBuf`] with retries.
+fn get_range(c: &AuthCreds, t: &Target, start: u64, end: u64) -> Result<MmapBuf, String> {
     let expected = (end - start + 1) as usize;
     let range_hdr = format!("bytes={start}-{end}");
     let mut last_err = String::new();
+    let mut data = MmapBuf::new(expected)?;
     for attempt in 1..=MAX_ATTEMPTS {
-        let mut data = Vec::with_capacity(expected);
+        data.clear();
         match request(c, t, "GET", &[], &[("range", &range_hdr)], None, &mut data) {
             Ok((206 | 200, tail)) => {
-                data.extend_from_slice(&tail);
-                if data.len() == expected {
+                if let Err(e) = data.push_slice(&tail) {
+                    last_err = format!("range {start}-{end}: {e}");
+                } else if data.as_slice().len() == expected {
                     return Ok(data);
+                } else {
+                    last_err = format!("range {start}-{end}: got {} bytes, want {expected}", data.as_slice().len());
                 }
-                last_err = format!("range {start}-{end}: got {} bytes, want {expected}", data.len());
             }
             Ok((code, tail)) => {
                 last_err = format!("range {start}-{end}: {}", why(code, &tail));
@@ -468,7 +553,7 @@ fn get(c: &AuthCreds, t: &Target, out: &mut dyn std::io::Write) -> Result<(), St
     struct Shared {
         next_fetch: usize,
         next_write: usize,
-        ready: BTreeMap<usize, Vec<u8>>,
+        ready: BTreeMap<usize, MmapBuf>,
         err: Option<String>,
     }
 
@@ -533,7 +618,7 @@ fn get(c: &AuthCreds, t: &Target, out: &mut dyn std::io::Write) -> Result<(), St
                     st = cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
-            if let Err(e) = out.write_all(&data) {
+            if let Err(e) = out.write_all(data.as_slice()) {
                 let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 st.err.get_or_insert_with(|| format!("writing: {e}"));
                 cv.notify_all();
@@ -544,8 +629,8 @@ fn get(c: &AuthCreds, t: &Target, out: &mut dyn std::io::Write) -> Result<(), St
     })
 }
 
-/// stdin to `object`, concurrent multipart (4 × 16 MiB parts); the upload is aborted on any failure, so a half object
-/// never exists.
+/// stdin to `object`, concurrent multipart (4 × 16 MiB mmap parts); the upload is aborted on any failure, so a half
+/// object never exists.
 fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64, String> {
     let mut sink = std::io::sink();
     let (code, body) = request(c, t, "POST", &[("uploads", "")], &[], None, &mut sink)?;
@@ -557,10 +642,11 @@ fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64,
         msg
     };
 
-    let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (work_tx, work_rx) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+    let (free_tx, free_rx) = std::sync::mpsc::channel::<MmapBuf>();
+    let (work_tx, work_rx) = std::sync::mpsc::channel::<(usize, MmapBuf)>();
     for _ in 0..PUT_WORKERS {
-        let _ = free_tx.send(vec![0u8; PART]);
+        let buf = MmapBuf::new(PART).map_err(abort)?;
+        let _ = free_tx.send(buf);
     }
     let work_rx = Mutex::new(work_rx);
     let results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
@@ -580,11 +666,12 @@ fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64,
                     let item = { work_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv().ok() };
                     let Some((part_num, mut buf)) = item else { break };
                     if failed.load(Ordering::Relaxed) {
+                        buf.clear();
                         let _ = free_tx.send(buf);
                         continue;
                     }
                     let num = part_num.to_string();
-                    match upload_part_retry(c, t, id, &num, &buf) {
+                    match upload_part_retry(c, t, id, &num, buf.as_slice()) {
                         Ok(etag) => {
                             results.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((part_num, etag));
                         }
@@ -596,7 +683,7 @@ fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64,
                             }
                         }
                     }
-                    buf.resize(PART, 0);
+                    buf.clear();
                     let _ = free_tx.send(buf);
                 }
             });
@@ -613,14 +700,13 @@ fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64,
             let Ok(mut buf) = free_rx.recv() else {
                 break;
             };
-            buf.resize(PART, 0);
-            match fill(input, &mut buf) {
+            match fill(input, buf.as_full_mut()) {
                 Ok(n) => {
                     if n == 0 && part_num > 0 {
                         break;
                     }
                     part_num += 1;
-                    buf.truncate(n);
+                    buf.set_len(n);
                     total += n as u64;
                     if work_tx.send((part_num, buf)).is_err() {
                         break;
