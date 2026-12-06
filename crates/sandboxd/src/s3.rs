@@ -1,12 +1,100 @@
 //! S3 for a frozen sandbox's two objects (jarvis4 docs/PLAN-fabric.md, "How a frozen image travels"), with no AWS CLI
-//! on the host: `sandboxd s3-put s3://<bucket>/<key>` uploads stdin as a multipart upload of unknown length (64 MiB
-//! parts, each held in this stage's own memory, never the daemon's), `sandboxd s3-get s3://<bucket>/<key>` writes the
-//! object to stdout. Requests are signed here (SigV4, [`sign`]: pure, checked against AWS's published example) and sent
-//! with curl, as the host's image fetches are. Credentials come from the stage's environment
-//! (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_DEFAULT_REGION`): short-lived ones for
-//! these objects only. `SBX_S3_ENDPOINT` (tests) names another endpoint, addressed path-style.
+//! on the host: `sandboxd s3-put s3://<bucket>/<key>` uploads stdin as a concurrent multipart upload of unknown length
+//! (4 × 16 MiB parts in this stage's own memory, never the daemon's), `sandboxd s3-get s3://<bucket>/<key>` writes the
+//! object to stdout (8 × 8 MiB concurrent Range GETs when the object is larger than 8 MiB, streaming fallback for
+//! smaller objects or endpoints without HEAD/Range). Supports both standard S3 buckets and S3 Express One Zone
+//! directory buckets (`--<az-id>--x-s3`, via `CreateSession` + `s3express` SigV4). Requests are signed here (SigV4,
+//! [`sign`]: pure, checked against AWS's published example) and sent with curl, as the host's image fetches are.
+//! Credentials come from the stage's environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+//! `AWS_DEFAULT_REGION`): short-lived ones for these objects only. `SBX_S3_ENDPOINT` (tests) names another endpoint,
+//! addressed path-style.
 
 use ring::hmac;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+
+/// A page-mapped byte buffer bypassing sandboxd's small fixed Rust heap arena (`MEMORY.md`), freed on drop.
+struct MmapBuf {
+    ptr: *mut u8,
+    cap: usize,
+    len: usize,
+}
+
+// SAFETY: MmapBuf owns an exclusive private anonymous mapping; moving ownership across threads is sound.
+unsafe impl Send for MmapBuf {}
+
+impl MmapBuf {
+    fn new(cap: usize) -> Result<Self, String> {
+        let alloc = cap.max(1);
+        // SAFETY: anonymous private mapping, checked against MAP_FAILED below, unmapped in Drop.
+        let p = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                alloc,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return Err(format!("mmap({alloc}) failed"));
+        }
+        Ok(Self { ptr: p.cast::<u8>(), cap: alloc, len: 0 })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        // SAFETY: self.ptr is valid for self.cap bytes and self.len <= self.cap.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn as_full_mut(&mut self) -> &mut [u8] {
+        // SAFETY: self.ptr is exclusively owned and valid for self.cap bytes.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.cap) }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn set_len(&mut self, n: usize) {
+        assert!(n <= self.cap);
+        self.len = n;
+    }
+
+    fn push_slice(&mut self, src: &[u8]) -> Result<(), String> {
+        if self.len + src.len() > self.cap {
+            return Err(format!("buffer overflow ({} + {} > {})", self.len, src.len(), self.cap));
+        }
+        // SAFETY: range [self.len..self.len + src.len()] is within the exclusive mapping.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(self.len), src.len());
+        }
+        self.len += src.len();
+        Ok(())
+    }
+}
+
+impl std::io::Write for MmapBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.push_slice(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for MmapBuf {
+    fn drop(&mut self) {
+        // SAFETY: self.ptr and self.cap came from a successful libc::mmap in MmapBuf::new.
+        unsafe {
+            let _ = libc::munmap(self.ptr.cast(), self.cap);
+        }
+    }
+}
 
 /// What a request is signed with.
 pub struct Creds<'a> {
@@ -14,6 +102,37 @@ pub struct Creds<'a> {
     pub secret_access_key: &'a str,
     pub session_token: Option<&'a str>,
     pub region: &'a str,
+}
+
+/// Resolved request credentials: either standard STS (`x-amz-security-token`) or an S3 Express session
+/// (`x-amz-s3session-token`).
+struct AuthCreds {
+    access_key_id: String,
+    secret_access_key: String,
+    security_token: Option<String>,
+    s3session_token: Option<String>,
+    region: String,
+}
+
+impl AuthCreds {
+    fn from_base(c: &Creds<'_>) -> Self {
+        Self {
+            access_key_id: c.access_key_id.to_owned(),
+            secret_access_key: c.secret_access_key.to_owned(),
+            security_token: c.session_token.map(str::to_owned),
+            s3session_token: None,
+            region: c.region.to_owned(),
+        }
+    }
+
+    fn as_creds(&self) -> Creds<'_> {
+        Creds {
+            access_key_id: &self.access_key_id,
+            secret_access_key: &self.secret_access_key,
+            session_token: self.security_token.as_deref(),
+            region: &self.region,
+        }
+    }
 }
 
 /// The hex of SHA-256 over `b`.
@@ -48,9 +167,8 @@ pub fn uri_encode(s: &str, keep_slash: bool) -> String {
     o
 }
 
-/// The `Authorization` header of a request: `method` `path` (already absolute, not yet encoded), `query` pairs (not
-/// yet encoded), `headers` (lowercase names, `host` among them; every one is signed), the payload's hash (or
-/// `UNSIGNED-PAYLOAD`) and the time (`YYYYMMDDTHHMMSSZ`).
+/// The `Authorization` header of a standard S3 SigV4 request.
+#[cfg(test)]
 pub fn sign(
     method: &str,
     path: &str,
@@ -59,6 +177,21 @@ pub fn sign(
     payload_hash: &str,
     amz_date: &str,
     c: &Creds<'_>,
+) -> String {
+    sign_service(method, path, query, headers, payload_hash, amz_date, c, "s3")
+}
+
+/// The `Authorization` header of a SigV4 request for `service` (`"s3"` or `"s3express"`).
+#[allow(clippy::too_many_arguments)]
+pub fn sign_service(
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    payload_hash: &str,
+    amz_date: &str,
+    c: &Creds<'_>,
+    service: &str,
 ) -> String {
     let mut q: Vec<(String, String)> =
         query.iter().map(|(k, v)| (uri_encode(k, false), uri_encode(v, false))).collect();
@@ -75,26 +208,50 @@ pub fn sign(
     let signed = h.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
     let canonical = format!("{method}\n{}\n{cq}\n{ch}\n{signed}\n{payload_hash}", uri_encode(path, true));
     let date = &amz_date[..8];
-    let scope = format!("{date}/{}/s3/aws4_request", c.region);
+    let scope = format!("{date}/{}/{service}/aws4_request", c.region);
     let to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", sha256_hex(canonical.as_bytes()));
     let k = hmac(format!("AWS4{}", c.secret_access_key).as_bytes(), date.as_bytes());
     let k = hmac(&k, c.region.as_bytes());
-    let k = hmac(&k, b"s3");
+    let k = hmac(&k, service.as_bytes());
     let k = hmac(&k, b"aws4_request");
     let sig = hex(&hmac(&k, to_sign.as_bytes()));
     format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={sig}", c.access_key_id)
 }
 
+/// If `bucket` is an S3 Express One Zone directory bucket (`<base>--<az-id>--x-s3`), returns `<az-id>`.
+pub fn s3express_az(bucket: &str) -> Option<&str> {
+    let prefix = bucket.strip_suffix("--x-s3")?;
+    let (base, az) = prefix.rsplit_once("--")?;
+    if base.is_empty()
+        || az.is_empty()
+        || !az.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    Some(az)
+}
+
 // ---- the stages -----------------------------------------------------------------------------------------------------
 
-/// One part of an upload (S3 allows 10 000: 640 GiB, beyond any sandbox's memory and scratch).
-const PART: usize = 64 << 20;
+/// One part of a concurrent multipart upload (4 × 16 MiB = 64 MiB peak buffer; S3 allows 10 000 parts = 160 GiB).
+const PART: usize = 16 << 20;
+const PUT_WORKERS: usize = 4;
 
-/// Where an object is: the URL curl asks, the `host` it sends, the path signed.
+/// One chunk of a concurrent range download (8 × 8 MiB = 64 MiB peak buffer).
+const GET_CHUNK: u64 = 8 << 20;
+const GET_WORKERS: usize = 8;
+
+/// Maximum attempts for a single idempotent part PUT or range GET before failing.
+const MAX_ATTEMPTS: usize = 3;
+
+/// Where an object is: the URL curl asks, the `host` it sends, the path signed, and the SigV4 service name.
+#[derive(Clone)]
 struct Target {
     url_base: String,
     host: String,
     path: String,
+    service: &'static str,
+    is_express: bool,
 }
 
 fn target(object: &str, region: &str, endpoint: Option<&str>) -> Result<Target, String> {
@@ -104,11 +261,33 @@ fn target(object: &str, region: &str, endpoint: Option<&str>) -> Result<Target, 
     Ok(if let Some(e) = endpoint {
         let host = e.split_once("://").map_or(e, |(_, h)| h).trim_end_matches('/').to_owned();
         let path = format!("/{bucket}/{key}");
-        Target { url_base: format!("{}{}", e.trim_end_matches('/'), uri_encode(&path, true)), host, path }
+        Target {
+            url_base: format!("{}{}", e.trim_end_matches('/'), uri_encode(&path, true)),
+            host,
+            path,
+            service: "s3",
+            is_express: false,
+        }
+    } else if let Some(az) = s3express_az(bucket) {
+        let host = format!("{bucket}.s3express-{az}.{region}.amazonaws.com");
+        let path = format!("/{key}");
+        Target {
+            url_base: format!("https://{host}{}", uri_encode(&path, true)),
+            host,
+            path,
+            service: "s3express",
+            is_express: true,
+        }
     } else {
         let host = format!("{bucket}.s3.{region}.amazonaws.com");
         let path = format!("/{key}");
-        Target { url_base: format!("https://{host}{}", uri_encode(&path, true)), host, path }
+        Target {
+            url_base: format!("https://{host}{}", uri_encode(&path, true)),
+            host,
+            path,
+            service: "s3",
+            is_express: false,
+        }
     })
 }
 
@@ -119,37 +298,89 @@ fn amz_now() -> String {
     format!("{}Z", &s[..15])
 }
 
+/// Calls S3 Express `CreateSession` (`GET /?session`) to obtain a short-lived directory-bucket session token.
+fn create_express_session(base: &Creds<'_>, t: &Target, write: bool) -> Result<AuthCreds, String> {
+    let session_target = Target {
+        url_base: format!("https://{}/", t.host),
+        host: t.host.clone(),
+        path: "/".to_owned(),
+        service: "s3express",
+        is_express: true,
+    };
+    let mode = if write { "ReadWrite" } else { "ReadOnly" };
+    let auth = AuthCreds::from_base(base);
+    let mut body = Vec::new();
+    let (code, tail) = request_inner(
+        &auth,
+        &session_target,
+        "GET",
+        &[("session", "")],
+        &[("x-amz-create-session-mode", mode)],
+        None,
+        &mut body,
+        false,
+        false,
+    )?;
+    body.extend_from_slice(&tail);
+    if code != 200 {
+        return Err(format!("S3 Express CreateSession failed: {}", why(code, &body)));
+    }
+    let ak = xml_tag(&body, "AccessKeyId").ok_or("S3 Express CreateSession: missing AccessKeyId")?;
+    let sk = xml_tag(&body, "SecretAccessKey").ok_or("S3 Express CreateSession: missing SecretAccessKey")?;
+    let st = xml_tag(&body, "SessionToken").ok_or("S3 Express CreateSession: missing SessionToken")?;
+    Ok(AuthCreds {
+        access_key_id: ak,
+        secret_access_key: sk,
+        security_token: None,
+        s3session_token: Some(st),
+        region: base.region.to_owned(),
+    })
+}
+
+fn resolve_auth(base: &Creds<'_>, t: &Target, write: bool) -> Result<AuthCreds, String> {
+    if t.is_express { create_express_session(base, t, write) } else { Ok(AuthCreds::from_base(base)) }
+}
+
 /// One signed request with curl; `body` goes on its stdin. The status and the response body.
 fn request(
-    c: &Creds<'_>,
+    c: &AuthCreds,
     t: &Target,
     method: &str,
     query: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
     body: Option<&[u8]>,
     out: &mut dyn std::io::Write,
 ) -> Result<(u16, Vec<u8>), String> {
-    request_inner(c, t, method, query, body, out, false)
+    request_inner(c, t, method, query, extra_headers, body, out, false, method == "GET")
 }
 
-/// [`request`], with the response's headers before its body when `with_headers` (curl `-i`). The body (all of it
-/// passes through `out` but the last 64 bytes, which come back with the status).
+/// [`request`], with optional response headers (`-i`) and streaming mode (when `stream_body` is true, curl uses
+/// `--fail` and all but the trailing status line is flushed directly to `out`).
+#[allow(clippy::too_many_arguments)]
 fn request_inner(
-    c: &Creds<'_>,
+    c: &AuthCreds,
     t: &Target,
     method: &str,
     query: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
     body: Option<&[u8]>,
     out: &mut dyn std::io::Write,
     with_headers: bool,
+    stream_body: bool,
 ) -> Result<(u16, Vec<u8>), String> {
     use std::io::{Read as _, Write as _};
     let date = amz_now();
     let mut headers: Vec<(&str, &str)> =
         vec![("host", &t.host), ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"), ("x-amz-date", &date)];
-    if let Some(tok) = c.session_token {
+    if let Some(tok) = c.security_token.as_deref() {
         headers.push(("x-amz-security-token", tok));
     }
-    let auth = sign(method, &t.path, query, &headers, "UNSIGNED-PAYLOAD", &date, c);
+    if let Some(tok) = c.s3session_token.as_deref() {
+        headers.push(("x-amz-s3session-token", tok));
+    }
+    headers.extend_from_slice(extra_headers);
+    let creds = c.as_creds();
+    let auth = sign_service(method, &t.path, query, &headers, "UNSIGNED-PAYLOAD", &date, &creds, t.service);
     let mut url = t.url_base.clone();
     if !query.is_empty() {
         url.push('?');
@@ -157,7 +388,7 @@ fn request_inner(
             &query
                 .iter()
                 .map(|(k, v)| {
-                    if v.is_empty() && *k == "uploads" {
+                    if v.is_empty() && matches!(*k, "uploads" | "session") {
                         (*k).to_owned()
                     } else {
                         format!("{}={}", uri_encode(k, false), uri_encode(v, false))
@@ -168,11 +399,16 @@ fn request_inner(
         );
     }
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sS", "-X", method, "-w", "\n%{http_code}", "--max-time", "900"]);
-    if with_headers {
+    cmd.args(["-sS", "-w", "\n%{http_code}", "--max-time", "900"]);
+    if method == "HEAD" {
+        cmd.arg("--head");
+    } else {
+        cmd.args(["-X", method]);
+    }
+    if with_headers && method != "HEAD" {
         cmd.arg("-i");
     }
-    if method == "GET" {
+    if stream_body {
         cmd.arg("--fail");
     }
     for (k, v) in headers.iter().filter(|(k, _)| *k != "host") {
@@ -190,20 +426,16 @@ fn request_inner(
     if let (Some(b), Some(mut i)) = (body, child.stdin.take()) {
         i.write_all(b).map_err(|e| format!("curl's stdin: {e}"))?;
     }
-    // the response: a GET's body streams to `out`; the last line is the status curl adds
     let mut so = child.stdout.take().ok_or("curl's stdout")?;
     let mut held: Vec<u8> = Vec::new();
-    let mut buf = vec![0u8; 1 << 16];
-    let streaming = method == "GET";
+    let mut buf = [0u8; 16 << 10];
     loop {
         let n = so.read(&mut buf).map_err(|e| format!("curl's stdout: {e}"))?;
         if n == 0 {
             break;
         }
         held.extend_from_slice(&buf[..n]);
-        // a GET's body streams on (curl --fail: an error answer never reaches it), keeping the tail where curl
-        // writes the status; any other answer is small and kept whole
-        if streaming && held.len() > 64 {
+        if stream_body && held.len() > 64 {
             let keep = held.len() - 64;
             out.write_all(&held[..keep]).map_err(|e| format!("writing: {e}"))?;
             held.drain(..keep);
@@ -237,6 +469,14 @@ fn xml_tag(body: &[u8], tag: &str) -> Option<String> {
     Some(s[a..b].to_owned())
 }
 
+fn header_value(headers: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(headers);
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+    })
+}
+
 /// Reads until `buf` is full or the input ends.
 fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut n = 0;
@@ -251,40 +491,261 @@ fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
-/// stdin to `object`, multipart; the upload is aborted on any failure, so a half object never exists.
-fn put(c: &Creds<'_>, t: &Target, input: &mut impl std::io::Read, part: &mut [u8]) -> Result<u64, String> {
+/// `HEAD <object>` to read `Content-Length`; returns `None` when unsupported or absent (caller falls back to stream GET).
+fn head_size(c: &AuthCreds, t: &Target) -> Option<u64> {
     let mut sink = std::io::sink();
-    let (code, body) = request(c, t, "POST", &[("uploads", "")], None, &mut sink)?;
+    let (code, headers) = request_inner(c, t, "HEAD", &[], &[], None, &mut sink, true, false).ok()?;
+    if code != 200 {
+        return None;
+    }
+    header_value(&headers, "content-length")?.parse::<u64>().ok()
+}
+
+/// Downloads a single inclusive byte range `[start..=end]` into an [`MmapBuf`] with retries.
+fn get_range(c: &AuthCreds, t: &Target, start: u64, end: u64) -> Result<MmapBuf, String> {
+    let expected = (end - start + 1) as usize;
+    let range_hdr = format!("bytes={start}-{end}");
+    let mut last_err = String::new();
+    let mut data = MmapBuf::new(expected)?;
+    for attempt in 1..=MAX_ATTEMPTS {
+        data.clear();
+        match request(c, t, "GET", &[], &[("range", &range_hdr)], None, &mut data) {
+            Ok((206 | 200, tail)) => {
+                if let Err(e) = data.push_slice(&tail) {
+                    last_err = format!("range {start}-{end}: {e}");
+                } else if data.as_slice().len() == expected {
+                    return Ok(data);
+                } else {
+                    last_err = format!("range {start}-{end}: got {} bytes, want {expected}", data.as_slice().len());
+                }
+            }
+            Ok((code, tail)) => {
+                last_err = format!("range {start}-{end}: {}", why(code, &tail));
+                if (400..500).contains(&code) && code != 429 && code != 408 {
+                    return Err(last_err);
+                }
+            }
+            Err(e) => last_err = format!("range {start}-{end}: {e}"),
+        }
+        if attempt < MAX_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+        }
+    }
+    Err(last_err)
+}
+
+/// Downloads `object` to `out`, using `GET_WORKERS` concurrent 8 MiB range requests for objects > 8 MiB.
+fn get(c: &AuthCreds, t: &Target, out: &mut dyn std::io::Write) -> Result<(), String> {
+    let total = match head_size(c, t) {
+        Some(sz) if sz > GET_CHUNK => sz,
+        _ => {
+            return match request(c, t, "GET", &[], &[], None, out) {
+                Ok((200, rest)) => out.write_all(&rest).and_then(|()| out.flush()).map_err(|e| e.to_string()),
+                Ok((code, rest)) => Err(why(code, &rest)),
+                Err(e) => Err(e),
+            };
+        }
+    };
+
+    let num_chunks = total.div_ceil(GET_CHUNK) as usize;
+    let workers = GET_WORKERS.min(num_chunks);
+
+    struct Shared {
+        next_fetch: usize,
+        next_write: usize,
+        ready: BTreeMap<usize, MmapBuf>,
+        err: Option<String>,
+    }
+
+    let state = Mutex::new(Shared { next_fetch: 0, next_write: 0, ready: BTreeMap::new(), err: None });
+    let cv = Condvar::new();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let idx = {
+                        let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        loop {
+                            if st.err.is_some() || st.next_fetch >= num_chunks {
+                                return;
+                            }
+                            // Bound total in-flight + buffered chunks to GET_WORKERS (<= 64 MiB peak).
+                            if st.next_fetch < st.next_write + GET_WORKERS {
+                                let i = st.next_fetch;
+                                st.next_fetch += 1;
+                                break i;
+                            }
+                            st = cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    };
+                    let start = idx as u64 * GET_CHUNK;
+                    let end = (start + GET_CHUNK - 1).min(total - 1);
+                    match get_range(c, t, start, end) {
+                        Ok(data) => {
+                            let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if st.err.is_none() {
+                                st.ready.insert(idx, data);
+                            }
+                            cv.notify_all();
+                        }
+                        Err(e) => {
+                            let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if st.err.is_none() {
+                                st.err = Some(e);
+                            }
+                            cv.notify_all();
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+
+        // Writer loop on main thread: drains completed chunks in strict sequential order.
+        for idx in 0..num_chunks {
+            let data = {
+                let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                loop {
+                    if let Some(e) = st.err.clone() {
+                        return Err(e);
+                    }
+                    if let Some(d) = st.ready.remove(&idx) {
+                        st.next_write = idx + 1;
+                        cv.notify_all();
+                        break d;
+                    }
+                    st = cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            if let Err(e) = out.write_all(data.as_slice()) {
+                let mut st = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.err.get_or_insert_with(|| format!("writing: {e}"));
+                cv.notify_all();
+                return Err(format!("writing: {e}"));
+            }
+        }
+        out.flush().map_err(|e| format!("writing: {e}"))
+    })
+}
+
+/// stdin to `object`, concurrent multipart (4 × 16 MiB mmap parts); the upload is aborted on any failure, so a half
+/// object never exists.
+fn put(c: &AuthCreds, t: &Target, input: &mut impl std::io::Read) -> Result<u64, String> {
+    let mut sink = std::io::sink();
+    let (code, body) = request(c, t, "POST", &[("uploads", "")], &[], None, &mut sink)?;
     let (200, Some(id)) = (code, xml_tag(&body, "UploadId")) else {
         return Err(format!("starting the upload: {}", why(code, &body)));
     };
-    let abort = |why: String| {
-        let _ = request(c, t, "DELETE", &[("uploadId", &id)], None, &mut std::io::sink());
-        why
+    let abort = |msg: String| {
+        let _ = request(c, t, "DELETE", &[("uploadId", &id)], &[], None, &mut std::io::sink());
+        msg
     };
-    let mut parts: Vec<String> = Vec::new();
-    let mut total = 0u64;
-    loop {
-        let n = fill(input, part).map_err(|e| abort(format!("reading: {e}")))?;
-        if n == 0 && !parts.is_empty() {
-            break;
-        }
-        let num = (parts.len() + 1).to_string();
-        // the ETag is a response header: ask for headers on stdout with the body
-        let etag = upload_part(c, t, &id, &num, &part[..n]).map_err(abort)?;
-        parts.push(etag);
-        total += n as u64;
-        if n < part.len() {
-            break;
-        }
+
+    let (free_tx, free_rx) = std::sync::mpsc::channel::<MmapBuf>();
+    let (work_tx, work_rx) = std::sync::mpsc::channel::<(usize, MmapBuf)>();
+    for _ in 0..PUT_WORKERS {
+        let buf = MmapBuf::new(PART).map_err(abort)?;
+        let _ = free_tx.send(buf);
     }
+    let work_rx = Mutex::new(work_rx);
+    let results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let failed = AtomicBool::new(false);
+
+    let total = std::thread::scope(|scope| -> Result<u64, String> {
+        for _ in 0..PUT_WORKERS {
+            let free_tx = free_tx.clone();
+            let work_rx = &work_rx;
+            let results = &results;
+            let first_err = &first_err;
+            let failed = &failed;
+            let id = &id;
+            scope.spawn(move || {
+                loop {
+                    let item = { work_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv().ok() };
+                    let Some((part_num, mut buf)) = item else { break };
+                    if failed.load(Ordering::Relaxed) {
+                        buf.clear();
+                        let _ = free_tx.send(buf);
+                        continue;
+                    }
+                    let num = part_num.to_string();
+                    match upload_part_retry(c, t, id, &num, buf.as_slice()) {
+                        Ok(etag) => {
+                            results.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((part_num, etag));
+                        }
+                        Err(e) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut fe = first_err.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if fe.is_none() {
+                                *fe = Some(e);
+                            }
+                        }
+                    }
+                    buf.clear();
+                    let _ = free_tx.send(buf);
+                }
+            });
+        }
+        drop(free_tx);
+
+        let mut total = 0u64;
+        let mut part_num = 0usize;
+        let mut read_err: Option<String> = None;
+        loop {
+            if failed.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(mut buf) = free_rx.recv() else {
+                break;
+            };
+            match fill(input, buf.as_full_mut()) {
+                Ok(n) => {
+                    if n == 0 && part_num > 0 {
+                        break;
+                    }
+                    part_num += 1;
+                    buf.set_len(n);
+                    total += n as u64;
+                    if work_tx.send((part_num, buf)).is_err() {
+                        break;
+                    }
+                    if n < PART {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    failed.store(true, Ordering::Relaxed);
+                    read_err = Some(format!("reading: {e}"));
+                    break;
+                }
+            }
+        }
+        drop(work_tx);
+        drop(free_rx);
+        // Scope waits for all workers to finish here.
+        if let Some(e) = read_err {
+            return Err(e);
+        }
+        Ok(total)
+    })
+    .map_err(abort)?;
+
+    if let Some(e) = first_err.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return Err(abort(e));
+    }
+
+    let mut parts = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    parts.sort_by_key(|(num, _)| *num);
+
     let mut xml = String::from("<CompleteMultipartUpload>");
-    for (i, e) in parts.iter().enumerate() {
+    for (num, e) in &parts {
         use core::fmt::Write as _;
-        let _ = write!(xml, "<Part><PartNumber>{}</PartNumber><ETag>{e}</ETag></Part>", i + 1);
+        let _ = write!(xml, "<Part><PartNumber>{num}</PartNumber><ETag>{e}</ETag></Part>");
     }
     xml.push_str("</CompleteMultipartUpload>");
-    let (code, body) = request(c, t, "POST", &[("uploadId", &id)], Some(xml.as_bytes()), &mut sink)?;
+    let (code, body) = request(c, t, "POST", &[("uploadId", &id)], &[], Some(xml.as_bytes()), &mut sink)?;
     // S3 can answer 200 with an error in the body
     if code != 200 || xml_tag(&body, "Code").is_some() {
         return Err(abort(format!("completing the upload: {}", why(code, &body))));
@@ -292,12 +753,27 @@ fn put(c: &Creds<'_>, t: &Target, input: &mut impl std::io::Read, part: &mut [u8
     Ok(total)
 }
 
+fn upload_part_retry(c: &AuthCreds, t: &Target, id: &str, num: &str, data: &[u8]) -> Result<String, String> {
+    let mut last_err = String::new();
+    for attempt in 1..=MAX_ATTEMPTS {
+        match upload_part(c, t, id, num, data) {
+            Ok(etag) => return Ok(etag),
+            Err(e) => {
+                last_err = e;
+                if attempt < MAX_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 /// One part; its ETag (from the response headers, which curl prints with `-i`).
-fn upload_part(c: &Creds<'_>, t: &Target, id: &str, num: &str, data: &[u8]) -> Result<String, String> {
-    // a response with headers: request() passes the body through; here the headers are the answer
+fn upload_part(c: &AuthCreds, t: &Target, id: &str, num: &str, data: &[u8]) -> Result<String, String> {
     let mut got: Vec<u8> = Vec::new();
-    let t2 = Target { url_base: t.url_base.clone(), host: t.host.clone(), path: t.path.clone() };
-    let (code, rest) = request_with_headers(c, &t2, &[("partNumber", num), ("uploadId", id)], data, &mut got)?;
+    let (code, rest) =
+        request_inner(c, t, "PUT", &[("partNumber", num), ("uploadId", id)], &[], Some(data), &mut got, true, false)?;
     if code != 200 {
         return Err(format!("part {num}: {}", why(code, &rest)));
     }
@@ -309,21 +785,9 @@ fn upload_part(c: &Creds<'_>, t: &Target, id: &str, num: &str, data: &[u8]) -> R
         .ok_or_else(|| format!("part {num}: no ETag"))
 }
 
-/// A PUT whose response headers are wanted (`-i`): they come through `out` with the body.
-fn request_with_headers(
-    c: &Creds<'_>,
-    t: &Target,
-    query: &[(&str, &str)],
-    body: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<(u16, Vec<u8>), String> {
-    // `-i` is passed by marking the method; request() adds it for PUT parts
-    request_inner(c, t, "PUT", query, Some(body), out, true)
-}
-
 /// `sandboxd s3-put|s3-get <object>`: the exit code (0, or 1 with the reason on stderr).
-pub fn main(get: bool, args: &[String]) -> i32 {
-    let name = if get { "s3-get" } else { "s3-put" };
+pub fn main(get_mode: bool, args: &[String]) -> i32 {
+    let name = if get_mode { "s3-get" } else { "s3-put" };
     let [object] = args else {
         eprintln!("usage: sandboxd {name} s3://<bucket>/<key>");
         return 2;
@@ -333,7 +797,8 @@ pub fn main(get: bool, args: &[String]) -> i32 {
         return 2;
     };
     let region = region.unwrap_or_else(|| "us-east-1".to_owned());
-    let c = Creds { access_key_id: &id, secret_access_key: &secret, session_token: token.as_deref(), region: &region };
+    let base =
+        Creds { access_key_id: &id, secret_access_key: &secret, session_token: token.as_deref(), region: &region };
     let t = match target(object, &region, endpoint.as_deref()) {
         Ok(t) => t,
         Err(e) => {
@@ -341,36 +806,18 @@ pub fn main(get: bool, args: &[String]) -> i32 {
             return 2;
         }
     };
-    let r = if get {
-        let mut out = std::io::stdout().lock();
-        match request(&c, &t, "GET", &[], None, &mut out) {
-            Ok((200, rest)) => {
-                use std::io::Write as _;
-                out.write_all(&rest).and_then(|()| out.flush()).map_err(|e| e.to_string()).map(|()| 0)
-            }
-            Ok((code, rest)) => Err(why(code, &rest)),
-            Err(e) => Err(e),
-        }
-    } else {
-        // the part buffer, mapped here (this process only)
-        // SAFETY: an anonymous private mapping, checked for MAP_FAILED below, used by this process only.
-        let p = unsafe {
-            libc::mmap(
-                core::ptr::null_mut(),
-                PART,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if p == libc::MAP_FAILED {
-            eprintln!("sandboxd s3-put: no memory for a part");
+    let auth = match resolve_auth(&base, &t, !get_mode) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("sandboxd {name}: {e}");
             return 1;
         }
-        // SAFETY: the mapping is PART bytes, readable and writable, and lives until the process ends.
-        let part = unsafe { core::slice::from_raw_parts_mut(p.cast::<u8>(), PART) };
-        put(&c, &t, &mut std::io::stdin().lock(), part).map(|n| {
+    };
+    let r = if get_mode {
+        let mut out = std::io::stdout().lock();
+        get(&auth, &t, &mut out).map(|()| 0)
+    } else {
+        put(&auth, &t, &mut std::io::stdin().lock()).map(|n| {
             eprintln!("sandboxd s3-put: {n} bytes");
             0
         })
@@ -423,5 +870,46 @@ mod tests {
         assert_eq!(uri_encode("frozen/sbx-1/01a1.scratch", true), "frozen/sbx-1/01a1.scratch");
         assert_eq!(uri_encode("a b+c/d", false), "a%20b%2Bc%2Fd");
         assert_eq!(uri_encode("uploads", false), "uploads");
+    }
+
+    #[test]
+    fn s3_express_buckets_route_to_zonal_endpoint_and_s3express_service() {
+        assert_eq!(s3express_az("jarvis4-fabric-freeze--euc1-az2--x-s3"), Some("euc1-az2"));
+        assert_eq!(s3express_az("jarvis4-fabric-images-795109470764"), None);
+        assert_eq!(s3express_az("--euc1-az2--x-s3"), None);
+
+        let t = target("s3://jarvis4-fabric-freeze--euc1-az2--x-s3/frozen/s1/f1", "eu-central-1", None).unwrap();
+        assert_eq!(t.host, "jarvis4-fabric-freeze--euc1-az2--x-s3.s3express-euc1-az2.eu-central-1.amazonaws.com");
+        assert_eq!(t.path, "/frozen/s1/f1");
+        assert_eq!(t.service, "s3express");
+        assert!(t.is_express);
+
+        let std_t = target("s3://jarvis4-fabric-images-795109470764/frozen/s1/f1", "eu-central-1", None).unwrap();
+        assert_eq!(std_t.host, "jarvis4-fabric-images-795109470764.s3.eu-central-1.amazonaws.com");
+        assert_eq!(std_t.service, "s3");
+        assert!(!std_t.is_express);
+
+        let c = Creds {
+            access_key_id: "AKIAEXAMPLE",
+            secret_access_key: "secret",
+            session_token: None,
+            region: "eu-central-1",
+        };
+        let auth = sign_service(
+            "GET",
+            "/",
+            &[("session", "")],
+            &[
+                ("host", &t.host),
+                ("x-amz-content-sha256", "UNSIGNED-PAYLOAD"),
+                ("x-amz-create-session-mode", "ReadOnly"),
+                ("x-amz-date", "20261206T000000Z"),
+            ],
+            "UNSIGNED-PAYLOAD",
+            "20261206T000000Z",
+            &c,
+            "s3express",
+        );
+        assert!(auth.contains("/20261206/eu-central-1/s3express/aws4_request,"));
     }
 }

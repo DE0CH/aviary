@@ -317,6 +317,9 @@ pub struct AwsJson {
     /// unavailable. Absent or false: On-Demand only (YYC AI).
     #[serde(default)]
     pub spot: bool,
+    /// The EC2 instance type `fabric-aws` writes into the launch template (`m7i.xlarge` when absent).
+    #[serde(default)]
+    pub instance_type: Option<String>,
 }
 
 impl AwsJson {

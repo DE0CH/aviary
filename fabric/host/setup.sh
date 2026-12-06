@@ -68,7 +68,7 @@ cat > /etc/systemd/system/sbx-jfs.service <<'EOF'
 [Unit]
 Description=JuiceFS: the sandboxes' /workspace (/var/lib/sbx/jfs)
 # after sandboxd: the metadata store (Postgres in the cluster) is reached over sandboxd's WireGuard (wg0)
-After=network-online.target sbx-userdata.service sandboxd.service
+After=network-online.target sbx-userdata.service sbx-nvme.service sandboxd.service
 Wants=network-online.target
 ConditionPathExists=/etc/sbx/juicefs.env
 # keeps remounting however often juicefs exits
@@ -162,7 +162,7 @@ chmod 755 /usr/local/sbin/sbx-cgroup
 cat > /etc/systemd/system/sandboxd.service <<'EOF'
 [Unit]
 Description=sandboxd (hermit's sandbox host agent, crates/sandboxd/docs/HOST.md)
-After=network-online.target run-sbx-ckpt.mount sbx-userdata.service
+After=network-online.target run-sbx-ckpt.mount sbx-userdata.service sbx-nvme.service
 Wants=network-online.target
 Requires=run-sbx-ckpt.mount
 ConditionPathExists=/etc/sbx/host.json
@@ -243,12 +243,62 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+  cat > /usr/local/sbin/sbx-nvme <<'EOF'
+#!/bin/bash
+# Mounts an EC2 local NVMe instance store (e.g. m7id.xlarge's 237 GB NVMe) for sandbox scratch and JuiceFS cache.
+# Idempotent no-op when the host has no spare local NVMe disk (e.g. m7i.xlarge or non-AWS hosts).
+set -euo pipefail
+mountpoint -q /mnt/sbx-nvme && exit 0
+root_src=$(findmnt -no SOURCE / || true)
+root_disk=$(lsblk -no PKNAME "$root_src" 2>/dev/null || true)
+dev=""
+for d in /dev/nvme*n1; do
+  [ -b "$d" ] || continue
+  base=$(basename "$d")
+  [ "$base" = "$root_disk" ] && continue
+  # Skip any disk that already has partitions or mounts (EBS root or secondary data volumes)
+  if lsblk -no MOUNTPOINT "$d" | grep -q . || [ "$(lsblk -no TYPE "$d" | wc -l)" -gt 1 ]; then
+    continue
+  fi
+  # Prefer Amazon EC2 NVMe Instance Storage when model string is available
+  model=$(cat "/sys/block/$base/device/model" 2>/dev/null || true)
+  if [[ "$model" == *"Instance Storage"* ]] || [ -z "$dev" ]; then
+    dev="$d"
+    [[ "$model" == *"Instance Storage"* ]] && break
+  fi
+done
+[ -n "$dev" ] || exit 0
+if ! blkid "$dev" >/dev/null 2>&1; then
+  mkfs.ext4 -F -m 0 -q "$dev"
+fi
+mkdir -p /mnt/sbx-nvme
+mount -o noatime,nodiratime,discard "$dev" /mnt/sbx-nvme
+install -d -m 700 /mnt/sbx-nvme/scratch /var/lib/sbx/scratch
+install -d -m 755 /mnt/sbx-nvme/jfs-cache /var/cache/sbx-jfs
+mountpoint -q /var/lib/sbx/scratch || mount --bind /mnt/sbx-nvme/scratch /var/lib/sbx/scratch
+mountpoint -q /var/cache/sbx-jfs || mount --bind /mnt/sbx-nvme/jfs-cache /var/cache/sbx-jfs
+echo "sbx-nvme: mounted $dev at /mnt/sbx-nvme -> /var/lib/sbx/scratch and /var/cache/sbx-jfs"
+EOF
+  chmod 755 /usr/local/sbin/sbx-nvme
+  cat > /etc/systemd/system/sbx-nvme.service <<'EOF'
+[Unit]
+Description=Mount EC2 local NVMe instance store for sandboxd scratch and JuiceFS cache
+DefaultDependencies=no
+After=local-fs.target
+Before=sandboxd.service sbx-jfs.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sbx-nvme
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+EOF
   rm -f /etc/sbx/wg.key   # per instance, from user data
 fi
 
 systemctl daemon-reload
 systemctl enable -q run-sbx-ckpt.mount sandboxd.service sbx-jfs.service
-[ "$ROLE" = burst ] && systemctl enable -q sbx-userdata.service
+[ "$ROLE" = burst ] && systemctl enable -q sbx-userdata.service sbx-nvme.service
 systemctl start run-sbx-ckpt.mount
 
 # pre-pull the sandbox image (unpacked once per digest; every sandbox shares it)
