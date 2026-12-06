@@ -115,10 +115,26 @@ impl std::fmt::Debug for ObjectCredentials {
     }
 }
 
-/// The session policy of [`Ec2::object_credentials`]: these objects only, to write (with aborting a multipart
-/// upload) or to read.
+/// The session policy of [`Ec2::object_credentials`]: for standard S3 buckets, these objects only to write (with
+/// aborting a multipart upload) or to read; for S3 Express One Zone directory buckets (`--x-s3`), `CreateSession`
+/// scoped to that bucket in `ReadWrite` or `ReadOnly` mode.
 #[must_use]
 pub fn object_policy(bucket: &str, keys: &[String], write: bool) -> String {
+    if bucket.ends_with("--x-s3") {
+        let mode = if write { "ReadWrite" } else { "ReadOnly" };
+        return serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": "s3express:CreateSession",
+                "Resource": format!("arn:aws:s3express:*:*:bucket/{bucket}"),
+                "Condition": {
+                    "StringEquals": { "s3express:SessionMode": mode }
+                }
+            }]
+        })
+        .to_string();
+    }
     let actions: &[&str] = if write {
         &["s3:PutObject", "s3:AbortMultipartUpload"]
     } else {
@@ -484,6 +500,28 @@ mod object_policy_tests {
         );
         let r: serde_json::Value = serde_json::from_str(&object_policy("b", &keys, false)).unwrap();
         assert_eq!(r["Statement"][0]["Action"], serde_json::json!(["s3:GetObject"]));
+
+        let ew: serde_json::Value =
+            serde_json::from_str(&object_policy("jarvis4-fabric-freeze--euc1-az2--x-s3", &keys, true)).unwrap();
+        assert_eq!(
+            ew["Statement"][0]["Action"],
+            serde_json::json!("s3express:CreateSession")
+        );
+        assert_eq!(
+            ew["Statement"][0]["Resource"],
+            serde_json::json!("arn:aws:s3express:*:*:bucket/jarvis4-fabric-freeze--euc1-az2--x-s3")
+        );
+        assert_eq!(
+            ew["Statement"][0]["Condition"]["StringEquals"]["s3express:SessionMode"],
+            "ReadWrite"
+        );
+
+        let er: serde_json::Value =
+            serde_json::from_str(&object_policy("jarvis4-fabric-freeze--euc1-az2--x-s3", &keys, false)).unwrap();
+        assert_eq!(
+            er["Statement"][0]["Condition"]["StringEquals"]["s3express:SessionMode"],
+            "ReadOnly"
+        );
     }
 }
 
