@@ -178,13 +178,28 @@ def fake_s3(root):
             if self.command == "DELETE" and "uploadId" in q:
                 uploads.pop(q["uploadId"][0], None)
                 return self.reply(204)
+            if self.command == "HEAD":
+                if not os.path.exists(path):
+                    return self.reply(404)
+                self.send_response(200)
+                self.send_header("Content-Length", str(os.path.getsize(path)))
+                self.end_headers()
+                return
             if self.command == "GET":
                 if not os.path.exists(path):
                     return self.reply(404, b"<Error><Code>NoSuchKey</Code></Error>")
-                return self.reply(200, open(path, "rb").read())
+                data = open(path, "rb").read()
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    lo, hi = rng[6:].split("-", 1)
+                    a = int(lo)
+                    b = int(hi) if hi else len(data) - 1
+                    chunk = data[a:b + 1]
+                    return self.reply(206, chunk, headers=[("Content-Range", f"bytes {a}-{a + len(chunk) - 1}/{len(data)}")])
+                return self.reply(200, data)
             return self.reply(400, b"<Error><Code>BadRequest</Code></Error>")
 
-        do_GET = do_PUT = do_POST = do_DELETE = handle_one
+        do_HEAD = do_GET = do_PUT = do_POST = do_DELETE = handle_one
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", S3_PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -333,8 +348,8 @@ def functional(A, B, G, cl, intruder):
           "frozen: gone from A, its scratch too")
     mem = open(f"{base}/s3/fabric-images/frozen/sbx-z/01a1", "rb").read()
     scr = open(f"{base}/s3/fabric-images/frozen/sbx-z/01a1.scratch", "rb").read()
-    check(len(mem) > (1 << 20) and b"gVprcp01" not in mem and b"kept across the freeze" not in scr,
-          "both objects stored, sealed (neither the stream nor the files readable)")
+    check(0 < len(mem) < (1 << 20) and len(scr) > 0 and b"gVprcp01" not in mem and b"kept across the freeze" not in scr,
+          "both objects stored, compressed and sealed (neither the stream nor the files readable)")
     s, r = cl.call(B.ip, "POST", "/v1/sandboxes/sbx-z/thaw", {"spec": spec("z", "10.98.0.40"), "frozen": dict(frozen, key="a5" * 32)})
     check(s == 502 and [x["name"] for x in cl.call(B.ip, "GET", "/v1/sandboxes")[1]["sandboxes"]] == [],
           f"a thaw under another key: 502, nothing left ({s} {r})")
