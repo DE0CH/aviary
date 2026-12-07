@@ -2926,3 +2926,102 @@ async fn spot_interruption_retires_host_and_evacuates_sandboxes_to_s3() {
     assert!(rr.frozen_until.is_some_and(|u| u <= time::OffsetDateTime::now_utc()));
     assert!(fr.frozen_until.is_some_and(|u| u > time::OffsetDateTime::now_utc()));
 }
+
+/// When a Spot interruption notice hits a host while a fresh sandbox is still `starting` (e.g. waiting in `supervisor`
+/// phase), the start task tears down the partial sandbox on the dying Spot host and re-places it onto a healthy
+/// replacement host instead of dying with `host_lost`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spot_interruption_while_starting_relocates_sandbox_to_replacement_host() {
+    let rig = Rig::new(
+        "fabric_spot_starting",
+        |v| {
+            v["fabric"]["aws"]["spot"] = json!(true);
+            v["fabric"]["freeze"] = json!({"bucket": "frozen-images"});
+            v["fabric"]["migration"]["minAgeSeconds"] = json!(315_360_000);
+        },
+        manual(),
+    )
+    .await;
+    let (r, g) = rig.replica("hermit-a").await;
+    let a = one_host(&rig, &g, &r).await;
+
+    // Insert a fresh sandbox mid-start (`phase = 'supervisor'`) on Spot host `a` with no supervisor answering yet.
+    let id = Uuid::now_v7();
+    let name = format!("sbx-{}", &id.simple().to_string()[..16]);
+    let ip: IpAddr = "198.18.0.40".parse().unwrap();
+    let image = rig.h.config.image_digest.clone();
+    let spec = Spec {
+        name: name.clone(),
+        ip: ip.to_string(),
+        image: image.trim_start_matches("sha256:").into(),
+        image_ref: None,
+        env: sandboxd_api::Env::default(),
+        cpu: 1.0,
+        memory: 2 * GIB,
+        cpu_features: String::new(),
+        workspace: None,
+        pids: None,
+        scratch_bytes: None,
+        mounts: Vec::new(),
+        drive: None,
+    };
+    rig.fleet.sim(&a).sandboxes.lock().unwrap().insert(
+        name.clone(),
+        OnHost {
+            spec,
+            state: HostState::Running,
+            alive: Some(true),
+            sending: false,
+            scratch_used: Some(0),
+            created_at: iso_now(),
+        },
+    );
+    rig.h
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "insert into sandboxes (id, conversation_id, person, status, phase, name, token_kid, host, ip, image, cpu,
+               memory_bytes, start_deadline, expires_at, hard_expires_at, created_at)
+             values ($1, $2, $3, 'starting', 'supervisor', $4, 1, $5, $6, $7, 1, $8, now() + interval '1 hour',
+               now() + interval '8 hours', now() + interval '9 hours', now())",
+            &[
+                &id,
+                &Uuid::now_v7(),
+                &STAFF,
+                &name,
+                &a,
+                &ip,
+                &image,
+                &i64::try_from(2 * GIB).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+
+    // Spot interruption retires host `a` and launches/activates replacement host `b`.
+    rig.fleet.sim(&a).set(|h| h.spot_interrupted = true);
+    let rep = pass(&g, &r).await;
+    assert!(
+        rep.retired.contains(&a),
+        "host should retire on spot interruption: {rep:?}"
+    );
+    pass(&g, &r).await;
+    let b = rig.aws(rig.ec2.launched() - 1);
+    assert_ne!(a, b);
+    assert_eq!(rig.host_status(&b).await, "active");
+
+    // Start task observes `a` is Spot-interrupted, destroys the partial sandbox on `a`, and boots on `b`.
+    let claim = ::hermit::tasks::take(r.core(), id, ::hermit::tasks::Kind::Start)
+        .await
+        .unwrap()
+        .unwrap();
+    ::hermit::tasks::run(r.core(), claim);
+    assert!(
+        eventually(|| async { row(&rig, id).await.status == SandboxState::Ready }).await,
+        "starting sandbox should relocate and reach ready on replacement host"
+    );
+    assert_eq!(row(&rig, id).await.host.as_deref(), Some(b.as_str()));
+    assert!(rig.fleet.sim(&a).sandboxes.lock().unwrap().is_empty());
+}

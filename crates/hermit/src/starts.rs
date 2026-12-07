@@ -75,6 +75,7 @@ pub async fn run(core: Arc<Core>, claim: Claim) {
         phase_seen: None,
         create_tries: 0,
         ip_retry_done: false,
+        was_thaw: false,
         place_failing_since: None,
     };
     s.run().await;
@@ -92,6 +93,8 @@ struct Start {
     /// Creates that found sandboxd unreachable (3 tries in all, 11.2 step 5).
     create_tries: u32,
     ip_retry_done: bool,
+    /// Whether `creating` ran a thaw/resume (so its live memory must not be discarded during `supervisor` wait).
+    was_thaw: bool,
     /// When placement started failing (a fabric error, not "no slot"): bounded by `hostWaitSeconds`.
     place_failing_since: Option<tokio::time::Instant>,
 }
@@ -539,6 +542,12 @@ impl Start {
         let (Some(host), Some(ip)) = (row.host.clone(), row.ip) else {
             return self.next(SandboxPhase::Placing, "", vec![]).await;
         };
+        // A fresh start or S3 thaw assigned to a Spot-interrupted host must relocate before create/thaw rather than
+        // booting on an instance EC2 is about to terminate.
+        let pinned_on_host = row.frozen.as_ref().is_some_and(|f| f.host.is_some());
+        if !pinned_on_host && self.host_spot_interrupted(&host).await {
+            return self.relocate_from_spot(row, &host).await;
+        }
         let Some(env) = self.boot_env(row) else {
             return Step::Fail(Fail::new(
                 ReleaseReason::StartFailed,
@@ -564,6 +573,7 @@ impl Start {
             workspace: row.conversation_id,
             project: row.project_id,
         };
+        self.was_thaw = row.frozen.is_some();
         // a frozen sandbox is thawed in place of a create (jarvis4 docs/PLAN-fabric.md); one still paused on its host
         // (frozen.host: the placement kept that host and its address) is resumed there, an evicted one restored from
         // the bucket. Once it runs it is frozen no more.
@@ -575,6 +585,9 @@ impl Start {
             Some(f) => self.core.providers.fabric.thaw(&spec, f).await,
             None => self.core.providers.fabric.create(&spec).await,
         };
+        if made.is_err() && !pinned_on_host && self.host_spot_interrupted(&spec.host).await {
+            return self.relocate_from_spot(row, &spec.host).await;
+        }
         match made {
             Ok(()) => self.next(SandboxPhase::Supervisor, "frozen = null", vec![]).await,
             Err(CreateError::Busy) => {
@@ -638,8 +651,54 @@ impl Start {
             if self.forced_pending(row.id).await {
                 return Step::Next;
             }
+            if !self.was_thaw
+                && let Some(host) = row.host.as_deref()
+                && self.host_spot_interrupted(host).await
+            {
+                return self.relocate_from_spot(row, host).await;
+            }
             tokio::time::sleep(self.core.timings.health_poll).await;
         }
+    }
+
+    /// Whether `host` is retiring due to an EC2 Spot interruption notice.
+    async fn host_spot_interrupted(&self, host: &str) -> bool {
+        crate::fabric::hosts::get(&self.core.pool, host)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|h| {
+                h.status == crate::fabric::hosts::HostStatus::Retiring
+                    && h.info.as_ref().is_some_and(|i| i.spot_interrupted)
+            })
+    }
+
+    /// Abandons a start on a Spot-interrupted host and returns to `Placing` so it boots cleanly on a replacement
+    /// host instead of dying with `host_lost` when EC2 terminates the Spot instance.
+    async fn relocate_from_spot(&mut self, row: &SandboxRow, host: &str) -> Step {
+        let effect = match self.claim.guard(&self.core).await {
+            Ok(Some(g)) => g,
+            Ok(None) => return Step::Stop,
+            Err(e) => return e.into(),
+        };
+        tracing::warn!(
+            sandbox = %row.id,
+            host,
+            phase = ?row.phase,
+            "host retiring on Spot interruption while starting; re-placing sandbox"
+        );
+        let _ = self.core.providers.fabric.destroy(Some(host), None, &row.name).await;
+        drop(effect);
+        self.create_tries = 0;
+        self.ip_retry_done = false;
+        self.was_thaw = false;
+        // Keep the IP when relocating an S3 thaw (restored network expects its address); clear both for a fresh start.
+        let sets = if row.frozen.is_some() {
+            "host = null"
+        } else {
+            "host = null, ip = null"
+        };
+        self.next(SandboxPhase::Placing, sets, vec![]).await
     }
 
     /// Whether a forced or lost release is pending on the row now (a wait ends early: the main loop ends the start).
