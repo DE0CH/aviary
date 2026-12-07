@@ -150,15 +150,16 @@ export function EaseHeight({
     const prevHeight = measuredHeightRef.current;
     measuredHeightRef.current = nextHeight;
     if (leavingRef.current) return;
-    if (unclipWhenSettled && !first.current && !clipped) return;
     if (followLayoutRef.current && !first.current) {
       // A nested EaseHeight is driving the motion; track the measured outer height directly so we
-      // don't launch a second cascading spring on every layout tick at 120 Hz.
+      // don't launch a second cascading spring on every layout tick at 120 Hz, and keep height.value
+      // (and row-anchor keepTop deltas) in sync even when the outer wrapper is already unclipped.
       animGenRef.current += 1;
       height.value = Math.max(0, nextHeight);
       if (!clipped && !unclipWhenSettled) setClipped(true);
       return;
     }
+    if (unclipWhenSettled && !first.current && !clipped) return;
     if (!first.current && prevHeight !== null && Math.abs(nextHeight - prevHeight) < 0.5 && !isAnimatingRef.current) {
       return;
     }
