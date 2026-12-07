@@ -47,7 +47,7 @@ pub struct HostMem {
 }
 
 impl HostMem {
-    /// Total host-charged memory including NVMe swap spill.
+    /// Total host-charged memory including `NVMe` swap spill.
     #[must_use]
     pub const fn used(self) -> u64 {
         self.current.saturating_add(self.swap)
@@ -250,9 +250,9 @@ pub trait GuardHost: Send + Sync + 'static {
     fn claude_pid(&self) -> Option<i32>;
     /// Sends SIGKILL to a single process.
     fn kill(&self, pid: i32);
-    /// Sends SIGKILL to a worker process group (`-pgid`) and the victim PID.
-    fn kill_group(&self, pid: i32, pgid: i32) {
-        let _ = pgid;
+    /// Sends SIGKILL to a worker process group (`-group`) and the victim PID.
+    fn kill_group(&self, pid: i32, group: i32) {
+        let _ = group;
         self.kill(pid);
     }
     /// After the kill: report it (activity event; for Claude Code, end the turn with `run.oom`).
@@ -441,10 +441,10 @@ mod tests {
             std::fs::write(d.join("statm"), format!("100000 {} 10 1 0 5 0\n", rss / page_size())).unwrap();
             std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
         }
-        fn process_in_group(&self, pid: i32, pgid: i32, comm: &str, rss: u64) {
+        fn process_in_group(&self, pid: i32, group: i32, comm: &str, rss: u64) {
             self.process(pid, comm, rss);
             let d = self.root.join(pid.to_string());
-            std::fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 {pgid} {pgid} 0 -1 0\n")).unwrap();
+            std::fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 {group} {group} 0 -1 0\n")).unwrap();
         }
     }
 
@@ -469,8 +469,8 @@ mod tests {
         fn kill(&self, pid: i32) {
             self.killed.lock().unwrap().push(pid);
         }
-        fn kill_group(&self, pid: i32, pgid: i32) {
-            self.killed_groups.lock().unwrap().push((pid, pgid));
+        fn kill_group(&self, pid: i32, group: i32) {
+            self.killed_groups.lock().unwrap().push((pid, group));
         }
         fn killed(&self, kill: &Kill) {
             self.reported.lock().unwrap().push(kill.clone());

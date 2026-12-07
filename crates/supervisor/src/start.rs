@@ -269,11 +269,11 @@ impl GuardHost for GuardLink {
             libc::kill(pid, libc::SIGKILL);
         }
     }
-    fn kill_group(&self, pid: i32, pgid: i32) {
-        // SAFETY: kill(2) has no memory effects; pgid > 1 is validated by choose_kill_target.
+    fn kill_group(&self, pid: i32, group: i32) {
+        // SAFETY: kill(2) has no memory effects; group > 1 is validated by choose_kill_target.
         #[allow(unsafe_code)]
         unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+            libc::kill(-group, libc::SIGKILL);
             libc::kill(pid, libc::SIGKILL);
         }
     }
