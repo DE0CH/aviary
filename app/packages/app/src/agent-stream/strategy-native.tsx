@@ -480,10 +480,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
     if (
       !isUserScrollActiveRef.current &&
-      programmaticScrollEventBudgetRef.current > 0 &&
-      contentOffset.y <= 8
+      (activeAnchorsRef.current > 0 ||
+        (programmaticScrollEventBudgetRef.current > 0 && contentOffset.y <= 8))
     ) {
-      programmaticScrollEventBudgetRef.current -= 1;
+      if (programmaticScrollEventBudgetRef.current > 0) {
+        programmaticScrollEventBudgetRef.current -= 1;
+      }
     } else {
       programmaticScrollEventBudgetRef.current = 0;
       bottomAnchorController.handleScrollNearBottomChange({
@@ -634,7 +636,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         activeAnchorsRef.current = Math.max(0, activeAnchorsRef.current - 1);
         if (activeAnchorsRef.current === 0) {
           anchorOffset.value = null;
-          contentHeightSV.value = streamViewportMetricsRef.current.contentHeight;
           setIsRowAnchoring(false);
         }
       },
@@ -738,7 +739,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       onScrollEndDrag={handleScrollEndDrag}
       onMomentumScrollBegin={handleMomentumScrollBegin}
       onMomentumScrollEnd={handleMomentumScrollEnd}
-      scrollEventThrottle={16}
+      scrollEventThrottle={1}
       onContentSizeChange={handleContentSizeChange}
       maintainVisibleContentPosition={maintainVisibleContentPosition}
       // Tall Markdown rows exhaust a shallow window during flings. Keep the initial

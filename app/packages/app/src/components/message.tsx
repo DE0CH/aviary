@@ -17,7 +17,7 @@ import { TaskListRow } from "@/components/task-list-row";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { EaseHeight } from "@/components/ui/ease-height";
-import { RowAnchorContext, useRowAnchor } from "@/agent-stream/row-anchor";
+import { RowAnchorContext, useRowAnchor, type RowAnchor } from "@/agent-stream/row-anchor";
 import { useStopFollowing } from "@/agent-stream/stop-following";
 import { isNative, isWeb } from "@/constants/platform";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
@@ -1545,6 +1545,8 @@ interface ExpandableBadgeProps {
   isLastInSequence?: boolean;
   disableOuterSpacing?: boolean;
   borderlessWhenExpanded?: boolean;
+  /** When true (e.g. bottom-most thinking block), keep bottom-following and let details open into view instead of scrolling them below the viewport. */
+  revealInPlace?: boolean;
   testID?: string;
 }
 
@@ -1908,6 +1910,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   isLastInSequence = false,
   disableOuterSpacing,
   borderlessWhenExpanded = false,
+  revealInPlace = false,
   testID,
 }: ExpandableBadgeProps) {
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -1918,7 +1921,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const hasDetailContent = Boolean(renderDetails);
   // On a phone the details ease open below the header and ease closed before they go, the header held still
   // (components/ui/ease-height.tsx, agent-stream/row-anchor.tsx; Deyao, 2026-11-20). Web opens and closes at once.
-  const rowAnchor = useRowAnchor();
+  const parentRowAnchor = useRowAnchor();
+  const rowAnchor = revealInPlace ? null : parentRowAnchor;
   const stopFollowing = useStopFollowing();
   const [detailsMounted, setDetailsMounted] = useState(isExpanded);
   if (isExpanded && !detailsMounted) setDetailsMounted(true);
@@ -1930,6 +1934,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     if (!isExpandedRef.current) setDetailsMounted(false);
   }, []);
   const anchoredRef = useRef(false);
+  const childAnimatingCountRef = useRef(0);
+  const [childAnimating, setChildAnimating] = useState(false);
   const setAnchored = useCallback(
     (next: boolean) => {
       if (anchoredRef.current === next) return;
@@ -1942,6 +1948,27 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     },
     [rowAnchor],
   );
+  // Nested badges (e.g. a tool call inside an open OverviewToolCallGroupView) still pre-lock the list's
+  // anchor synchronously on tap so maintainVisibleContentPosition pauses before frame 1, and tell the outer
+  // EaseHeight to follow layout directly instead of launching a second cascading spring at 120 Hz.
+  const nestedRowAnchor = useMemo<RowAnchor | null>(() => {
+    if (!rowAnchor) return null;
+    return {
+      beginAnchor: () => {
+        childAnimatingCountRef.current += 1;
+        if (childAnimatingCountRef.current === 1) setChildAnimating(true);
+        rowAnchor.beginAnchor();
+      },
+      endAnchor: () => {
+        childAnimatingCountRef.current = Math.max(0, childAnimatingCountRef.current - 1);
+        if (childAnimatingCountRef.current === 0) setChildAnimating(false);
+        rowAnchor.endAnchor();
+      },
+      keepTop: () => {
+        "worklet";
+      },
+    };
+  }, [rowAnchor]);
   useEffect(() => () => setAnchored(false), [setAnchored]);
   useEffect(() => {
     if (!detailContent && anchoredRef.current) {
@@ -1949,12 +1976,14 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     }
   }, [detailContent, setAnchored]);
   const handleToggle = useCallback(() => {
-    stopFollowing?.("opened-details");
-    if (!isWeb && hasDetailContent) {
+    if (!revealInPlace) {
+      stopFollowing?.("opened-details");
+    }
+    if (!isWeb && hasDetailContent && rowAnchor) {
       setAnchored(true);
     }
     onToggle?.();
-  }, [hasDetailContent, onToggle, setAnchored, stopFollowing]);
+  }, [hasDetailContent, onToggle, revealInPlace, rowAnchor, setAnchored, stopFollowing]);
   const detailWrapperRef = useRef<View | null>(null);
 
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
@@ -2254,6 +2283,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           onLeft={hideDetails}
           onHeightDelta={rowAnchor?.keepTop}
           onAnimatingChange={rowAnchor ? setAnchored : undefined}
+          followLayoutImmediately={childAnimating}
         >
           <Pressable
             ref={detailWrapperRef}
@@ -2261,8 +2291,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             onHoverIn={handleDetailHoverIn}
             onHoverOut={handleDetailHoverOut}
           >
-            {/* a badge opened inside these details grows them, and this box gives the growth back: only once */}
-            <RowAnchorContext.Provider value={null}>{detailContent}</RowAnchorContext.Provider>
+            {/* Nested badges pre-lock the anchor on tap, while only this outermost box feeds keepTop deltas. */}
+            <RowAnchorContext.Provider value={nestedRowAnchor}>{detailContent}</RowAnchorContext.Provider>
           </Pressable>
         </EaseHeight>
       ) : null}
@@ -2281,6 +2311,7 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   if (previous.isLastInSequence !== next.isLastInSequence) return false;
   if (previous.disableOuterSpacing !== next.disableOuterSpacing) return false;
   if (previous.borderlessWhenExpanded !== next.borderlessWhenExpanded) return false;
+  if (previous.revealInPlace !== next.revealInPlace) return false;
   if (previous.testID !== next.testID) return false;
   if (previous.onToggle !== next.onToggle) return false;
   if (previous.onOpenFile !== next.onOpenFile) return false;
@@ -2304,8 +2335,10 @@ interface ToolCallProps {
   disableOuterSpacing?: boolean;
   onInlineDetailsHoverChange?: (hovered: boolean) => void;
   onInlineDetailsExpandedChange?: (expanded: boolean) => void;
+  onToggleExpanded?: (expanded: boolean) => void;
   onOpenFilePath?: (filePath: string) => void;
   defaultExpanded?: boolean;
+  revealInPlace?: boolean;
   maxDetailHeight?: number;
 }
 
@@ -2324,13 +2357,17 @@ export const ToolCall = memo(function ToolCall({
   disableOuterSpacing,
   onInlineDetailsHoverChange,
   onInlineDetailsExpandedChange,
+  onToggleExpanded,
   onOpenFilePath,
   defaultExpanded,
+  revealInPlace = false,
   maxDetailHeight = 400,
 }: ToolCallProps) {
   // A tool call opens in place on every screen; on a phone its height opens on a spring with its header held still
   // (ExpandableBadge; Deyao, 2026-11-20, chosen from mocks over the bottom sheet it opened in before).
   const [isExpanded, setIsExpanded] = useState(defaultExpanded ?? false);
+  const isExpandedRef = useRef(isExpanded);
+  isExpandedRef.current = isExpanded;
 
   const effectiveDetail = useMemo<ToolCallDetail | undefined>(() => {
     if (detail) {
@@ -2370,7 +2407,12 @@ export const ToolCall = memo(function ToolCall({
     return () => onOpenFilePath(openFilePath);
   }, [presentation.openFilePath, onOpenFilePath]);
 
-  const handleToggle = useCallback(() => setIsExpanded((prev) => !prev), []);
+  const handleToggle = useCallback(() => {
+    const next = !isExpandedRef.current;
+    isExpandedRef.current = next;
+    setIsExpanded(next);
+    onToggleExpanded?.(next);
+  }, [onToggleExpanded]);
 
   useEffect(() => {
     if (!onInlineDetailsHoverChange || isExpanded) {
@@ -2438,6 +2480,7 @@ export const ToolCall = memo(function ToolCall({
       isError={status === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}
+      revealInPlace={revealInPlace}
       onDetailHoverChange={onInlineDetailsHoverChange}
     />
   );
@@ -2457,7 +2500,9 @@ function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.isLastInSequence !== next.isLastInSequence) return false;
   if (previous.disableOuterSpacing !== next.disableOuterSpacing) return false;
   if (previous.onOpenFilePath !== next.onOpenFilePath) return false;
+  if (previous.onToggleExpanded !== next.onToggleExpanded) return false;
   if (previous.defaultExpanded !== next.defaultExpanded) return false;
+  if (previous.revealInPlace !== next.revealInPlace) return false;
   if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
   return true;
 }

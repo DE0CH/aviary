@@ -18,6 +18,10 @@ import {
 import { useAppSettings } from "@/hooks/use-settings";
 import { SIDEBAR_ROW_LINE_HEIGHT } from "@/styles/density";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
+import {
+  computeTrailingActionVisibility,
+  type SidebarWorkspaceTrailingPresentation,
+} from "@/components/sidebar/trailing-action-visibility";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 
@@ -224,6 +228,10 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     top: 0,
     right: 0,
   },
+  // Reserve room beside the permanent touch kebab so trailing timestamps stay visible without overlapping the dots.
+  trailingContentWithKebab: {
+    paddingRight: 22,
+  },
 }));
 
 export function SidebarWorkspaceShortcutBadge({ number }: { number: number }) {
@@ -234,7 +242,7 @@ export function SidebarWorkspaceShortcutBadge({ number }: { number: number }) {
   );
 }
 
-export type SidebarWorkspaceTrailingPresentation = "visible" | "hidden" | "absent";
+export type { SidebarWorkspaceTrailingPresentation };
 
 /**
  * What the trailing slot shows for a row. Derived in one place because three row renderers
@@ -243,8 +251,8 @@ export type SidebarWorkspaceTrailingPresentation = "visible" | "hidden" | "absen
  * others stopped.
  *
  * The trailing content survives the kebab on hover and fades under the scrim instead of
- * blinking out. Touch has no hover, so its permanent kebab still hides the content outright
- * rather than scrimming an unhovered row whose background doesn't match the gradient.
+ * blinking out. On touch platforms (phone portrait web and native apps), the permanent kebab
+ * sits beside the trailing content so relative timestamps remain visible in every orientation.
  */
 export function resolveTrailingActionVisibility({
   workspace,
@@ -267,27 +275,13 @@ export function resolveTrailingActionVisibility({
   renderSlot: boolean;
   reserveSlotWidth: boolean;
 } {
-  const hasTrailing = hasSidebarWorkspaceTrailing({ workspace, trailing });
-  const showKebab = Boolean(hasMenu && (isHovered || isTouchPlatform)) && !showShortcut;
-  // Touch permanently replaces the stats with the menu. Only temporary shortcut hints
-  // conceal content while retaining its width, so desktop rows do not shift.
-  const hasContent = hasTrailing && !(hasMenu && isTouchPlatform);
-  let trailingPresentation: SidebarWorkspaceTrailingPresentation = "absent";
-  if (hasContent) trailingPresentation = showShortcut ? "hidden" : "visible";
-  return {
-    trailingPresentation,
-    showKebab,
-    // The scrim paints the row's own hover background, so it can only be drawn on a hovered
-    // row — over an unhovered one the gradient fades to the wrong color. That is also why
-    // touch, which shows the kebab without ever hovering, never gets one.
-    showScrim: showKebab && isHovered,
-    renderSlot: hasMenu || hasTrailing,
-    // The slot only holds width for something that permanently sits in it. Trailing content
-    // does; the kebab only does on touch, where there is no hover for it to appear on and so
-    // no scrim to let it overlay the title. Everywhere else the width goes back to the title
-    // and the kebab fades in over its tail.
-    reserveSlotWidth: hasContent || (hasMenu && isTouchPlatform),
-  };
+  return computeTrailingActionVisibility({
+    hasTrailing: hasSidebarWorkspaceTrailing({ workspace, trailing }),
+    hasMenu,
+    isHovered,
+    isTouchPlatform,
+    showShortcut,
+  });
 }
 
 export function SidebarWorkspaceTrailingActionSlot({
@@ -319,7 +313,15 @@ export function SidebarWorkspaceTrailingActionBase({
 }) {
   if (presentation === "absent") return null;
   return (
-    <View style={presentation === "hidden" ? sidebarWorkspaceRowStyles.hidden : undefined}>
+    <View
+      style={
+        presentation === "hidden"
+          ? sidebarWorkspaceRowStyles.hidden
+          : presentation === "visible-with-kebab"
+            ? sidebarWorkspaceRowStyles.trailingContentWithKebab
+            : undefined
+      }
+    >
       {children}
     </View>
   );

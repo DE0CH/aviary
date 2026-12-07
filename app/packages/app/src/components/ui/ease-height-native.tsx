@@ -37,6 +37,8 @@ export interface EaseHeightProps {
   onAnimatingChange?: (animating: boolean) => void;
   /** Return to normal flow (unclipped) once the initial open/arrival animation settles. */
   unclipWhenSettled?: boolean;
+  /** Follow measured layout height directly without starting a new spring (e.g. while a nested EaseHeight animates). */
+  followLayoutImmediately?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -51,6 +53,7 @@ export function EaseHeight({
   onHeightDelta,
   onAnimatingChange,
   unclipWhenSettled = false,
+  followLayoutImmediately = false,
   style,
   testID,
 }: EaseHeightProps) {
@@ -63,11 +66,13 @@ export function EaseHeight({
   const leavingRef = useRef(leaving);
   const onLeftRef = useRef(onLeft);
   const onAnimatingChangeRef = useRef(onAnimatingChange);
+  const followLayoutRef = useRef(followLayoutImmediately);
   const isAnimatingRef = useRef(false);
   const animGenRef = useRef(0);
 
   onLeftRef.current = onLeft;
   onAnimatingChangeRef.current = onAnimatingChange;
+  followLayoutRef.current = followLayoutImmediately;
 
   const setAnimating = (next: boolean) => {
     if (isAnimatingRef.current === next) return;
@@ -146,6 +151,14 @@ export function EaseHeight({
     measuredHeightRef.current = nextHeight;
     if (leavingRef.current) return;
     if (unclipWhenSettled && !first.current && !clipped) return;
+    if (followLayoutRef.current && !first.current) {
+      // A nested EaseHeight is driving the motion; track the measured outer height directly so we
+      // don't launch a second cascading spring on every layout tick at 120 Hz.
+      animGenRef.current += 1;
+      height.value = Math.max(0, nextHeight);
+      if (!clipped && !unclipWhenSettled) setClipped(true);
+      return;
+    }
     if (!first.current && prevHeight !== null && Math.abs(nextHeight - prevHeight) < 0.5 && !isAnimatingRef.current) {
       return;
     }

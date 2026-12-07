@@ -4,7 +4,8 @@
  * Uses `MarkdownRenderer` for MEMORY.md / AGENTS.md and `ProjectUploadManager` (tus resumable uploads).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { openServerFile } from "@/yyc/open-file";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router, type Href } from "expo-router";
 import {
@@ -421,11 +422,7 @@ export function ProjectSidePanel({
                       accessibilityLabel={`下載 ${entry.name}`}
                       onPress={() => {
                         const url = projectFileRawUrl(projectId, entry.name, false);
-                        if (Platform.OS === "web" && typeof window !== "undefined") {
-                          window.open(url, "_blank", "noopener,noreferrer");
-                        } else {
-                          void Linking.openURL(url);
-                        }
+                        void openServerFile(url, entry.name).catch(() => undefined);
                       }}
                       style={({ pressed }) => [styles.iconAction, pressed && styles.pressed]}
                     >

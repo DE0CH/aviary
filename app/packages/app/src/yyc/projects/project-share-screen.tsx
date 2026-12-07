@@ -4,7 +4,8 @@
  * (never any private conversations), with a one-click 「複製到我的專案」 button.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { Linking, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { openServerFile } from "@/yyc/open-file";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router, useLocalSearchParams, type Href } from "expo-router";
 import { Copy, Download, FileText, Folder } from "lucide-react-native";
@@ -206,11 +207,7 @@ export function ProjectShareScreen() {
                                 accessibilityLabel={`下載 ${entry.name}`}
                                 onPress={() => {
                                   const url = projectShareFileRawUrl(shareId, entry.name, false);
-                                  if (Platform.OS === "web" && typeof window !== "undefined") {
-                                    window.open(url, "_blank", "noopener,noreferrer");
-                                  } else {
-                                    void Linking.openURL(url);
-                                  }
+                                  void openServerFile(url, entry.name).catch(() => undefined);
                                 }}
                                 style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
                               >

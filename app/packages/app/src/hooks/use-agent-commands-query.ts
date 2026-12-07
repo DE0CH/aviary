@@ -72,7 +72,12 @@ export function useAgentCommandsQuery({
       return fetchAgentCommands({ client, agentId, draftConfig });
     },
     enabled: queryEnabled && !!client && isConnected && (!!agentId || !!draftConfig),
-    staleTime: draftConfig ? DRAFT_COMMANDS_STALE_TIME : SESSION_COMMANDS_STALE_TIME,
+    staleTime: (query) =>
+      draftConfig
+        ? DRAFT_COMMANDS_STALE_TIME
+        : query.state.data && query.state.data.length > 0
+          ? SESSION_COMMANDS_STALE_TIME
+          : 0,
     retry: 3,
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 5000),
   });

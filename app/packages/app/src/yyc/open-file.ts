@@ -6,13 +6,34 @@ import { accessHeaders } from "@/yyc/access-token";
 import { absoluteUrl } from "@/yyc/api";
 import { siteOrigin } from "@/yyc/site";
 
+function isInlineFileUrl(url: string): boolean {
+  const queryStart = url.indexOf("?");
+  if (queryStart < 0) return false;
+  const hashStart = url.indexOf("#", queryStart);
+  const query = hashStart >= 0 ? url.slice(queryStart + 1, hashStart) : url.slice(queryStart + 1);
+  return new URLSearchParams(query).get("inline") === "1";
+}
+
 /**
- * Opens a file the server hands out (a sent file, a path a reply names, a shared conversation's file). The browser
- * opens the URL with Access's cookie. The iOS app downloads it with its Access token first (Safari would not have
- * one) and offers it in the share sheet, which previews it and saves it to Files.
+ * Opens a file the server hands out (a sent file, a path a reply names, a shared conversation's file).
+ * On web, attachment downloads (`inline !== 1`) trigger a same-origin `<a download>` click instead of
+ * `Linking.openURL` / `window.open(..., "_blank")`, which iOS Safari blocks or drops on `Content-Disposition:
+ * attachment` and which leaves standalone PWAs/View-As tabs without the Access cookie.
+ * The native app downloads it with its Access token first (Safari would not have one) and offers it in the share sheet.
  */
 export async function openServerFile(url: string, fileName: string): Promise<void> {
   if (isWeb) {
+    if (typeof document !== "undefined" && !isInlineFileUrl(url)) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName || "file";
+      link.rel = "noopener";
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
     await Linking.openURL(url);
     return;
   }

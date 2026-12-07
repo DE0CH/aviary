@@ -9,7 +9,7 @@
 // stand-in (scripts/touch-targets/stand-in.mjs); the simulator shares the Mac's network. OUT gets Maestro's
 // screenshots, the UI trees and results.json. Exit 0: every check passed; 1: some failed (a GitHub annotation per
 // failure); 2: setup.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { startStandIn } from "../touch-targets/stand-in.mjs";
@@ -201,7 +201,17 @@ async function main() {
     check("the conversation with steps opens and its turn shows its tool calls", steps);
     if (!steps) return;
     const closedTop = await topOf(maestro, udid, "tool-call-badge", "tool-closed");
+    // Record the tool-call expansion so CI artifacts keep a real video of the transition.
+    const videoPath = path.join(out, "tool-open.mp4");
+    const recorder = spawn("xcrun", ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", videoPath], {
+      stdio: "ignore",
+    });
     const toolOpened = await flowWithRetry(maestro, udid, "walk-tool-open", env);
+    await new Promise((resolve) => {
+      recorder.once("exit", resolve);
+      recorder.kill("SIGINT");
+      setTimeout(resolve, 5_000);
+    });
     check("a tap on a tool call opens it", toolOpened);
     if (!toolOpened) return;
     const openTop = await topOf(maestro, udid, "tool-call-badge", "tool-open");

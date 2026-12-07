@@ -479,11 +479,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ? undefined
       : FadeOut.duration(200);
 
+    // Preserve user-toggled thought expansion across liveHead -> historyRows lane migration on native.
+    const thoughtExpandedRef = useRef<Map<string, boolean>>(new Map());
+
     useEffect(() => {
       setIsNearBottom(true);
       setExpandedInlineToolCallIds(new Set());
       setExpandedToolCallGroupIds(new Set());
       setExpandedTurnHostIds(new Set());
+      thoughtExpandedRef.current.clear();
     }, [agentId]);
 
     const isActive = useRetainedPanelActive();
@@ -897,20 +901,29 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    const lastStreamItemId = useMemo(
+      () => presentation.head.at(-1)?.id ?? presentation.tail.at(-1)?.id ?? null,
+      [presentation.head, presentation.tail],
+    );
+    const setThoughtExpanded = useCallback((itemId: string, expanded: boolean) => {
+      thoughtExpandedRef.current.set(itemId, expanded);
+    }, []);
     const renderThoughtItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "thought" }>) => {
         return (
           <ThoughtSlot
             itemId={item.id}
             onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
+            onToggleExpandedByItemId={setThoughtExpanded}
             text={item.text}
             status={item.status}
             isLastInSequence={layoutItem.isLastInToolSequence}
-            defaultExpanded={autoExpandReasoning}
+            defaultExpanded={thoughtExpandedRef.current.get(item.id) ?? autoExpandReasoning}
+            revealInPlace={item.id === lastStreamItemId}
           />
         );
       },
-      [autoExpandReasoning, setInlineDetailsExpanded],
+      [autoExpandReasoning, lastStreamItemId, setInlineDetailsExpanded, setThoughtExpanded],
     );
 
     const renderSingleToolCallItem = useCallback(
@@ -1518,31 +1531,41 @@ interface ToolCallSlotProps extends Omit<
 interface ThoughtSlotProps {
   itemId: string;
   onInlineDetailsExpandedChangeByItemId: (itemId: string, expanded: boolean) => void;
+  onToggleExpandedByItemId: (itemId: string, expanded: boolean) => void;
   text: string;
   status: Extract<StreamItem, { kind: "thought" }>["status"];
   isLastInSequence: boolean;
   defaultExpanded: boolean;
+  revealInPlace?: boolean;
 }
 
 // Reasoning text shows as it arrives, as assistant text does; see @/hooks/use-revealed-text.
 function ThoughtSlot({
   itemId,
   onInlineDetailsExpandedChangeByItemId,
+  onToggleExpandedByItemId,
   text,
   status,
   isLastInSequence,
   defaultExpanded,
+  revealInPlace = false,
 }: ThoughtSlotProps) {
   const revealedText = useRevealedText(text, status === "ready" ? "complete" : "streaming");
+  const handleToggleExpanded = useCallback(
+    (expanded: boolean) => onToggleExpandedByItemId(itemId, expanded),
+    [itemId, onToggleExpandedByItemId],
+  );
   return (
     <ToolCallSlot
       itemId={itemId}
       onInlineDetailsExpandedChangeByItemId={onInlineDetailsExpandedChangeByItemId}
+      onToggleExpanded={handleToggleExpanded}
       toolName="thinking"
       args={revealedText}
       status={status === "ready" ? "completed" : "executing"}
       isLastInSequence={isLastInSequence}
       defaultExpanded={defaultExpanded}
+      revealInPlace={revealInPlace}
     />
   );
 }

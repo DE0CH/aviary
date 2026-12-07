@@ -264,4 +264,37 @@ describe("EaseHeight (native)", () => {
     expect(animState.animations).toHaveLength(1);
     expect(animatingChanges).toEqual([true, false]);
   });
+
+  it("tracks layout height directly without cascading springs when followLayoutImmediately is true", () => {
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero leaving={false} followLayoutImmediately={false}>
+          <span>outer</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 120 } } });
+    });
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+    expect(animState.animations).toHaveLength(1);
+
+    // Child starts animating: outer EaseHeight switches to followLayoutImmediately and tracks directly
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero leaving={false} followLayoutImmediately>
+          <span>outer</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 165 } } });
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 220 } } });
+    });
+    // Still only the original 1 spring — no cascading springs spawned on inner layout ticks
+    expect(animState.animations).toHaveLength(1);
+    expect(animState.sharedValues[0]?.value).toBe(220);
+  });
 });
