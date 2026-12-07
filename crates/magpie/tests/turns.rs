@@ -4257,6 +4257,8 @@ async fn a_failed_harness_switch_turn_keeps_carry_over_for_retry_and_empty_comma
     sup.report(t1, ReportedState::Completed).await.unwrap();
     assert!(w.state_is(t1, "completed").await);
 
+    use magpie_api::Harness;
+
     // Switch harness and fail Turn 1 before the new harness answers (e.g. cold-start init timeout).
     me.person(ALICE)
         .rename_conversation(

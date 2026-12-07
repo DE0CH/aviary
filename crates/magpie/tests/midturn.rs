@@ -1002,11 +1002,21 @@ async fn a_slash_command_sent_mid_turn_is_held_until_the_turn_ends() {
     let conv = w.conversation().await;
     let alice = w.a.pigeon();
     let alice = alice.person(ALICE);
-    let busy = alice.send_turn(conv, &msg("m1", "long task")).await.unwrap().get().turn.id;
+    let busy = alice
+        .send_turn(conv, &msg("m1", "long task"))
+        .await
+        .unwrap()
+        .get()
+        .turn
+        .id;
 
     // A top-level slash command while a turn is running (e.g. frozen mid-turn) must not be injected as
     // mid-turn send_message stdin; it is held in redeliver until the running turn ends.
-    let r = alice.send_turn(conv, &msg("m2", "/compact")).await.unwrap().into_inner();
+    let r = alice
+        .send_turn(conv, &msg("m2", "/compact"))
+        .await
+        .unwrap()
+        .into_inner();
     assert!(r.mid_turn);
     assert_eq!(r.turn.id, busy);
     let (state, turn, seq) = w.message(conv, "m2").await;
