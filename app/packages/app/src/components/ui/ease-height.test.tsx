@@ -295,6 +295,6 @@ describe("EaseHeight (native)", () => {
     });
     // Still only the original 1 spring — no cascading springs spawned on inner layout ticks
     expect(animState.animations).toHaveLength(1);
-    expect(animState.sharedValues[0]?.value).toBe(220);
+    expect(animState.sharedValues.at(-2)?.value).toBe(220);
   });
 });
