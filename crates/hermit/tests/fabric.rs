@@ -3003,7 +3003,10 @@ async fn spot_interruption_while_starting_relocates_sandbox_to_replacement_host(
     // Spot interruption retires host `a` and launches/activates replacement host `b`.
     rig.fleet.sim(&a).set(|h| h.spot_interrupted = true);
     let rep = pass(&g, &r).await;
-    assert!(rep.retired.contains(&a), "host should retire on spot interruption: {rep:?}");
+    assert!(
+        rep.retired.contains(&a),
+        "host should retire on spot interruption: {rep:?}"
+    );
     pass(&g, &r).await;
     let b = rig.aws(rig.ec2.launched() - 1);
     assert_ne!(a, b);
