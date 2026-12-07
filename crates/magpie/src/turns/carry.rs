@@ -83,9 +83,9 @@ pub async fn rollback_if_unanswered(
     db: &impl Db,
     conversation: Uuid,
     turn: Uuid,
-    outcome: magpie_api::TurnOutcome,
+    outcome: magpie_api::turns::TurnOutcome,
 ) -> Result<bool> {
-    if outcome == magpie_api::TurnOutcome::Completed {
+    if outcome == magpie_api::turns::TurnOutcome::Completed {
         return Ok(false);
     }
     let from: Option<String> = db
