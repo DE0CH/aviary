@@ -13,9 +13,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::limits::{KILL_COOLDOWN, MEM_FAST_PERCENT, MEM_SAMPLE, MEM_SAMPLE_FAST, MIN_VICTIM_RSS, mem_reserve};
+use crate::limits::{
+    HOST_MEM_MAX_AGE, KILL_COOLDOWN, MEM_FAST_PERCENT, MEM_SAMPLE, MEM_SAMPLE_FAST, MIN_VICTIM_RSS, mem_reserve,
+};
+
+/// Host-published cgroup v2 memory pressure file written by `sandboxd` inside the sandbox's `/tmp`.
+pub const HOST_MEM_PATH: &str = "/tmp/.sbx-host-mem";
 
 /// A view of `/proc` (a fake tree in tests).
 #[derive(Clone, Debug)]
@@ -27,8 +32,47 @@ pub struct Proc {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: i32,
+    pub pgid: i32,
     pub comm: String,
     pub rss: u64,
+}
+
+/// Host cgroup v2 memory snapshot written by `sandboxd` (`<current> <swap> <limit> <high_events>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostMem {
+    pub current: u64,
+    pub swap: u64,
+    pub limit: u64,
+    pub high_events: u64,
+}
+
+impl HostMem {
+    /// Total host-charged memory including NVMe swap spill.
+    #[must_use]
+    pub const fn used(self) -> u64 {
+        self.current.saturating_add(self.swap)
+    }
+}
+
+/// Parses `<current> <swap> <limit> <high_events>` from the host pressure file.
+#[must_use]
+pub fn parse_host_mem(text: &str) -> Option<HostMem> {
+    let mut parts = text.split_whitespace();
+    Some(HostMem {
+        current: parts.next()?.parse().ok()?,
+        swap: parts.next()?.parse().ok()?,
+        limit: parts.next()?.parse().ok()?,
+        high_events: parts.next()?.parse().ok()?,
+    })
+}
+
+/// Parses the process group ID (field 5, `pgrp`) from `/proc/<pid>/stat`.
+/// `comm` is enclosed in parentheses and may contain spaces or parentheses, so locate the last `')'`.
+#[must_use]
+pub fn parse_stat_pgid(stat: &str) -> Option<i32> {
+    let after = stat.rsplit_once(')')?.1;
+    // Fields after ')': 0=state, 1=ppid, 2=pgrp.
+    after.split_whitespace().nth(2)?.parse().ok()
 }
 
 /// `/proc/meminfo`'s two numbers, in bytes.
@@ -102,9 +146,43 @@ impl Proc {
                 let comm = std::fs::read_to_string(self.root.join(pid.to_string()).join("comm"))
                     .map(|s| s.trim_end().to_owned())
                     .unwrap_or_default();
-                Some(ProcInfo { pid, comm, rss })
+                let pgid = std::fs::read_to_string(self.root.join(pid.to_string()).join("stat"))
+                    .ok()
+                    .and_then(|s| parse_stat_pgid(&s))
+                    .unwrap_or(0);
+                Some(ProcInfo { pid, pgid, comm, rss })
             })
             .collect()
+    }
+}
+
+/// How a chosen victim should be terminated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillTarget {
+    /// Terminate only this PID (e.g. Claude Code itself, or a process sharing a protected PGID).
+    Process(i32),
+    /// Terminate the victim's entire worker process group so parallel child workers die together.
+    Group { pid: i32, pgid: i32 },
+}
+
+/// Decides whether to SIGKILL the victim's whole process group or only its PID. Never kills a process group shared
+/// with PID 1, the supervisor, or Claude Code's main process.
+#[must_use]
+pub fn choose_kill_target(victim: &ProcInfo, procs: &[ProcInfo], supervisor: i32, claude: Option<i32>) -> KillTarget {
+    if Some(victim.pid) == claude || victim.pgid <= 1 {
+        return KillTarget::Process(victim.pid);
+    }
+    let pgid_of = |pid: i32| procs.iter().find(|p| p.pid == pid).map_or(0, |p| p.pgid);
+    let shares_protected = pgid_of(1) == victim.pgid
+        || pgid_of(supervisor) == victim.pgid
+        || claude.is_some_and(|c| pgid_of(c) == victim.pgid);
+    if shares_protected {
+        KillTarget::Process(victim.pid)
+    } else {
+        KillTarget::Group {
+            pid: victim.pid,
+            pgid: victim.pgid,
+        }
     }
 }
 
@@ -135,6 +213,27 @@ pub fn limit(descriptor_bytes: u64, mem: Option<MemInfo>) -> u64 {
     }
 }
 
+/// Effective limit combining hermit's descriptor, guest `MemTotal`, and host cgroup limit.
+#[must_use]
+pub fn effective_limit(descriptor_bytes: u64, mem: Option<MemInfo>, host: Option<HostMem>) -> u64 {
+    let base = limit(descriptor_bytes, mem);
+    match host {
+        Some(h) if h.limit > 0 && h.limit < base => h.limit,
+        _ => base,
+    }
+}
+
+/// Effective usage: the higher of guest `/proc/meminfo` and host cgroup (`memory.current + memory.swap.current`).
+#[must_use]
+pub fn effective_used(mem: Option<MemInfo>, host: Option<HostMem>) -> Option<u64> {
+    match (mem.as_ref().map(MemInfo::used), host.map(HostMem::used)) {
+        (Some(g), Some(h)) => Some(g.max(h)),
+        (Some(g), None) => Some(g),
+        (None, Some(h)) => Some(h),
+        (None, None) => None,
+    }
+}
+
 /// A kill the guard made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kill {
@@ -149,8 +248,13 @@ pub struct Kill {
 pub trait GuardHost: Send + Sync + 'static {
     /// Claude Code's main pid, if a generation runs.
     fn claude_pid(&self) -> Option<i32>;
-    /// Sends SIGKILL.
+    /// Sends SIGKILL to a single process.
     fn kill(&self, pid: i32);
+    /// Sends SIGKILL to a worker process group (`-pgid`) and the victim PID.
+    fn kill_group(&self, pid: i32, pgid: i32) {
+        let _ = pgid;
+        self.kill(pid);
+    }
     /// After the kill: report it (activity event; for Claude Code, end the turn with `run.oom`).
     fn killed(&self, kill: &Kill);
 }
@@ -161,6 +265,7 @@ pub struct Guard {
     proc: Proc,
     descriptor_limit: u64,
     supervisor: i32,
+    host_mem_path: Option<PathBuf>,
 }
 
 impl Guard {
@@ -170,24 +275,56 @@ impl Guard {
             proc,
             descriptor_limit,
             supervisor,
+            host_mem_path: None,
         }
+    }
+
+    /// Reads host cgroup v2 pressure from `path` in addition to `/proc/meminfo`.
+    #[must_use]
+    pub fn with_host_mem(mut self, path: impl Into<PathBuf>) -> Self {
+        self.host_mem_path = Some(path.into());
+        self
+    }
+
+    fn read_host_mem(&self) -> Option<HostMem> {
+        let path = self.host_mem_path.as_ref()?;
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        if SystemTime::now().duration_since(modified).is_ok_and(|age| age > HOST_MEM_MAX_AGE) {
+            return None;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        parse_host_mem(&text)
     }
 
     /// One decision: `Some(kill)` when usage is at the watermark and a victim was killed, plus the delay before the
     /// next sample.
     pub fn tick(&self, host: &dyn GuardHost) -> (Option<Kill>, Duration) {
         let mem = self.proc.meminfo();
-        let l = limit(self.descriptor_limit, mem);
-        let Some(mem) = mem else {
+        let host_mem = self.read_host_mem();
+        let l = effective_limit(self.descriptor_limit, mem, host_mem);
+        let Some(u) = effective_used(mem, host_mem) else {
             return (None, MEM_SAMPLE);
         };
-        let u = mem.used();
         let high = l.saturating_sub(mem_reserve(l));
         if u >= high {
             let claude = host.claude_pid();
-            if let Some(victim) = choose_victim(&self.proc.processes(), self.supervisor, claude) {
-                let victim_rss = victim.rss;
-                host.kill(victim.pid);
+            let procs = self.proc.processes();
+            if let Some(victim) = choose_victim(&procs, self.supervisor, claude) {
+                let target = choose_kill_target(&victim, &procs, self.supervisor, claude);
+                let reclaimed_rss = match target {
+                    KillTarget::Process(_) => victim.rss,
+                    KillTarget::Group { pgid, .. } => procs
+                        .iter()
+                        .filter(|p| p.pgid == pgid && p.pid != 1 && p.pid != self.supervisor && Some(p.pid) != claude)
+                        .map(|p| p.rss)
+                        .sum::<u64>()
+                        .max(victim.rss),
+                };
+                match target {
+                    KillTarget::Process(pid) => host.kill(pid),
+                    KillTarget::Group { pid, pgid } => host.kill_group(pid, pgid),
+                }
                 let kill = Kill {
                     claude: Some(victim.pid) == claude,
                     victim,
@@ -196,16 +333,20 @@ impl Guard {
                 };
                 tracing::warn!(
                     pid = kill.victim.pid,
+                    pgid = kill.victim.pgid,
                     comm = %kill.victim.comm,
                     rss = kill.victim.rss,
+                    reclaimed_rss,
                     used = u,
+                    host_used = host_mem.map(HostMem::used),
+                    host_swap = host_mem.map(|h| h.swap),
                     limit = l,
                     "memory guard killed"
                 );
                 host.killed(&kill);
-                // If freeing this victim alone is not enough to drop below the watermark (e.g. parallel build
-                // workers), re-sample quickly instead of sleeping through the full cooldown while the host OOMs.
-                let next = if u.saturating_sub(victim_rss) >= high {
+                // If freeing this victim (or its process group) is not enough to drop below the watermark, re-sample
+                // quickly instead of sleeping through the cooldown while the host OOMs.
+                let next = if u.saturating_sub(reclaimed_rss) >= high {
                     MEM_SAMPLE_FAST
                 } else {
                     KILL_COOLDOWN
@@ -297,6 +438,11 @@ mod tests {
             std::fs::write(d.join("statm"), format!("100000 {} 10 1 0 5 0\n", rss / page_size())).unwrap();
             std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
         }
+        fn process_in_group(&self, pid: i32, pgid: i32, comm: &str, rss: u64) {
+            self.process(pid, comm, rss);
+            let d = self.root.join(pid.to_string());
+            std::fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 {pgid} {pgid} 0 -1 0\n")).unwrap();
+        }
     }
 
     impl Drop for FakeProc {
@@ -309,6 +455,7 @@ mod tests {
     struct Host {
         claude: Option<i32>,
         killed: Mutex<Vec<i32>>,
+        killed_groups: Mutex<Vec<(i32, i32)>>,
         reported: Mutex<Vec<Kill>>,
     }
 
@@ -318,6 +465,9 @@ mod tests {
         }
         fn kill(&self, pid: i32) {
             self.killed.lock().unwrap().push(pid);
+        }
+        fn kill_group(&self, pid: i32, pgid: i32) {
+            self.killed_groups.lock().unwrap().push((pid, pgid));
         }
         fn killed(&self, kill: &Kill) {
             self.reported.lock().unwrap().push(kill.clone());
@@ -377,11 +527,13 @@ mod tests {
         let procs = vec![
             ProcInfo {
                 pid: 1,
+                pgid: 1,
                 comm: "k".into(),
                 rss: 900 * MIB,
             },
             ProcInfo {
                 pid: 40,
+                pgid: 40,
                 comm: "s".into(),
                 rss: 800 * MIB,
             },
@@ -483,5 +635,76 @@ mod tests {
         let (kill2, wait2) = g.tick(&host);
         assert_eq!(kill2.unwrap().victim.pid, 901);
         assert_eq!(wait2, MEM_SAMPLE_FAST);
+    }
+
+    #[test]
+    fn parse_stat_pgid_handles_spaces_and_parens_in_comm() {
+        assert_eq!(parse_stat_pgid("912 (python (3) worker) S 900 905 900 0 -1 0\n"), Some(905));
+        assert_eq!(parse_stat_pgid("malformed"), None);
+    }
+
+    #[test]
+    fn host_mem_pressure_triggers_kill_when_guest_meminfo_underreports() {
+        let p = FakeProc::new();
+        sandbox(&p);
+        let seven_gib = 7 * 1024 * MIB;
+        // Guest /proc/meminfo looks healthy (only 4 GiB used), but host cgroup + NVMe swap is at 6.5 GiB.
+        p.meminfo(seven_gib, 3 * 1024 * MIB);
+        let host_mem_file = p.root.join("host-mem");
+        let current = 6 * 1024 * MIB;
+        let swap = 512 * MIB;
+        std::fs::write(&host_mem_file, format!("{current} {swap} {seven_gib} 4\n")).unwrap();
+
+        let host = Host {
+            claude: Some(812),
+            ..Host::default()
+        };
+        let g = Guard::new(Proc::new(&p.root), seven_gib, 40).with_host_mem(&host_mem_file);
+        let (kill, wait) = g.tick(&host);
+        let kill = kill.unwrap();
+        assert_eq!(kill.victim.pid, 912);
+        assert_eq!(kill.used, current + swap);
+        assert_eq!(kill.limit, seven_gib);
+        // 6.5 GiB - 384 MiB = 6272 MiB < 6308 MiB watermark → cooldown
+        assert_eq!(wait, KILL_COOLDOWN);
+    }
+
+    #[test]
+    fn worker_process_group_dies_together_without_touching_claude_or_supervisor() {
+        let p = FakeProc::new();
+        p.process_in_group(1, 1, "supervisor-keep", 2 * MIB);
+        p.process_in_group(40, 40, "supervisor", 30 * MIB);
+        p.process_in_group(812, 812, "claude", 400 * MIB);
+        p.process_in_group(901, 900, "rustc", 300 * MIB);
+        p.process_in_group(902, 900, "rustc", 280 * MIB);
+        let seven_gib = 7 * 1024 * MIB;
+        p.meminfo(seven_gib, 400 * MIB); // U = 6768 MiB, watermark = 6308 MiB; group RSS = 580 MiB drops below it
+
+        let host = Host {
+            claude: Some(812),
+            ..Host::default()
+        };
+        let g = Guard::new(Proc::new(&p.root), seven_gib, 40);
+        let (kill, wait) = g.tick(&host);
+        assert_eq!(kill.unwrap().victim.pid, 901);
+        assert_eq!(*host.killed_groups.lock().unwrap(), vec![(901, 900)]);
+        assert!(host.killed.lock().unwrap().is_empty());
+        assert_eq!(wait, KILL_COOLDOWN);
+
+        // If a worker shares Claude's process group, never kill the group — kill only the worker PID.
+        let p2 = FakeProc::new();
+        p2.process_in_group(1, 1, "supervisor-keep", 2 * MIB);
+        p2.process_in_group(40, 40, "supervisor", 30 * MIB);
+        p2.process_in_group(812, 812, "claude", 400 * MIB);
+        p2.process_in_group(905, 812, "node", 500 * MIB);
+        p2.meminfo(seven_gib, 400 * MIB);
+        let host2 = Host {
+            claude: Some(812),
+            ..Host::default()
+        };
+        let (kill2, _) = Guard::new(Proc::new(&p2.root), seven_gib, 40).tick(&host2);
+        assert_eq!(kill2.unwrap().victim.pid, 905);
+        assert_eq!(*host2.killed.lock().unwrap(), vec![905]);
+        assert!(host2.killed_groups.lock().unwrap().is_empty());
     }
 }

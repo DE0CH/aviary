@@ -289,6 +289,13 @@ fn start() {
             app.sbx.migration_thread(i, &mut sc)
         });
     }
+    if !cfg.gateway {
+        spawn_thread("mem-watch", budget::OTHER_STACK, move || {
+            stack::paint(stack::OTHER);
+            alloc::set_zone(alloc::zone::APP);
+            app.sbx.watch_memory()
+        });
+    }
     // the region stays mapped for the life of the process (its slices are 'static)
     let _ = region;
 

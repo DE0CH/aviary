@@ -456,6 +456,7 @@ impl Sandboxes {
                     continue;
                 }
                 self.save(&lk, &e, sc.big)?;
+                configure_memory_cgroup(name, e.spec.memory);
             } else {
                 Log::info("sandbox gone while sandboxd was down").s("sandbox", name).s("status", st.as_str()).emit();
                 self.cleanup(&lk, name, Some(e.spec.ip.as_str()));
@@ -566,6 +567,75 @@ impl Sandboxes {
             e.cpu_at = now;
             e.cpu_usec = usec;
             e.cpu_have = true;
+        }
+    }
+
+    /// Watches host cgroup v2 memory usage (`memory.current`, `memory.swap.current`, `memory.events`) for running
+    /// sandboxes and publishes a compact status line into each sandbox's `/tmp/.sbx-host-mem` so the in-sandbox
+    /// memory guard sees real host cgroup pressure (including gVisor sentry overhead and NVMe swap spill) before the
+    /// host kernel OOM-kills the whole sandbox. Runs with zero heap allocations.
+    pub fn watch_memory(&self) -> ! {
+        #[derive(Clone, Copy)]
+        struct Prev {
+            used: bool,
+            name: Str<48>,
+            total: u64,
+            high: u64,
+        }
+        let mut prev = [Prev { used: false, name: Str::new(), total: 0, high: 0 }; 64];
+        loop {
+            let mut snap: [Option<(Str<48>, u64)>; 64] = [None; 64];
+            let mut count = 0usize;
+            {
+                let t = self.table();
+                let active = |s: &&Slot| s.used && s.entry.state == RUNNING && !s.entry.paused && !s.entry.stopped;
+                for sl in t.iter().filter(active) {
+                    if count == snap.len() {
+                        break;
+                    }
+                    snap[count] = Some((sl.entry.spec.name, sl.entry.spec.memory));
+                    count += 1;
+                }
+            }
+            for p in &mut prev {
+                if p.used && !snap[..count].iter().flatten().any(|(n, _)| *n == p.name) {
+                    p.used = false;
+                }
+            }
+            let mut any_hot = false;
+            for (name, limit) in snap[..count].iter().flatten() {
+                let cur_p = paths::sbx_cgroup(name.as_str(), "memory.current");
+                let Some(cur) = read_cgroup_u64(cur_p.as_str()) else {
+                    continue;
+                };
+                let swap_p = paths::sbx_cgroup(name.as_str(), "memory.swap.current");
+                let swap = read_cgroup_u64(swap_p.as_str()).unwrap_or(0);
+                let mut eb = [0u8; 256];
+                let mev = paths::sbx_cgroup(name.as_str(), "memory.events");
+                let high = read_file(mev.as_str(), &mut eb)
+                    .ok()
+                    .and_then(|b| core::str::from_utf8(b).ok())
+                    .map_or(0, parse_high_events);
+                let total = cur.saturating_add(swap);
+                if total.saturating_mul(100) >= limit.saturating_mul(70) {
+                    any_hot = true;
+                }
+                let prev_idx = prev.iter().position(|p| p.used && p.name == *name);
+                let last = prev_idx.map(|i| (prev[i].total, prev[i].high));
+                if should_publish_host_mem(last, total, *limit, high) {
+                    let line = format_host_mem(cur, swap, *limit, high);
+                    let sd = crate::storage::scratch_dir(name.as_str());
+                    if write_host_mem_in(sd.as_str(), line.as_bytes()) {
+                        if let Some(i) = prev_idx {
+                            prev[i].total = total;
+                            prev[i].high = high;
+                        } else if let Some(slot) = prev.iter_mut().find(|p| !p.used) {
+                            *slot = Prev { used: true, name: *name, total, high };
+                        }
+                    }
+                }
+            }
+            crate::util::sleep_ms(if any_hot { 50 } else { 250 });
         }
     }
 
@@ -753,6 +823,7 @@ impl Sandboxes {
             if o.code != 0 {
                 return Err(err!(500, "runsc run exited {} (see /var/log/sbx/{name}.log)", o.code));
             }
+            configure_memory_cgroup(name, spec.memory);
             let e = Entry {
                 spec: *spec,
                 state: RUNNING,
@@ -1111,6 +1182,7 @@ impl Sandboxes {
                 return Err(err!(502, "runsc restore exited {} (see /var/log/sbx/{name}.log)", o.code));
             }
             quiet(&["rm", "-rf", dir.as_str()]);
+            configure_memory_cgroup(name, spec.memory);
             let e = Entry {
                 spec: *spec,
                 state: RUNNING,
@@ -1308,6 +1380,7 @@ impl Sandboxes {
                     if code == 0 {
                         if let Some(mut e) = e {
                             let r = net::route_sandbox(name, e.spec.ip.as_str());
+                            configure_memory_cgroup(name, e.spec.memory);
                             e.migrated = restore_stats(name, sc.big);
                             e.state = RUNNING;
                             e.port = 0;
@@ -1896,6 +1969,120 @@ fn parse_oom_kills(text: &str) -> u64 {
     text.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
+/// Parses `high <N>` from a cgroup v2 `memory.events` file.
+fn parse_high_events(text: &str) -> u64 {
+    text.lines().find_map(|l| l.strip_prefix("high ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Host cgroup v2 soft throttle (`memory.high`) and NVMe swap cushion (`memory.swap.max`) for a sandbox of `limit`
+/// bytes: `memory.high` at 85% slows runaway allocators before they hit `memory.max`, while a bounded swap cushion
+/// (up to 2 GiB, capped at half of `limit`) absorbs bursts long enough for the in-sandbox guard to kill the runaway
+/// process group instead of the host kernel OOM-killing the whole gVisor sentry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryPolicy {
+    high: u64,
+    swap_max: u64,
+}
+
+fn sandbox_memory_policy(limit: u64) -> MemoryPolicy {
+    let mut high = limit.saturating_mul(85) / 100;
+    if limit > (128 << 20) {
+        high = high.min(limit.saturating_sub(64 << 20));
+    }
+    let swap_max = (limit / 2).min(2 << 30);
+    MemoryPolicy { high, swap_max }
+}
+
+fn read_cgroup_u64(path: &str) -> Option<u64> {
+    crate::util::read_small::<32>(path)?.as_str().parse().ok()
+}
+
+fn write_cgroup_u64(path: &str, value: u64) {
+    let mut pb = [0u8; 320];
+    let Some(cpath) = crate::fixed::cstr(path, &mut pb) else { return };
+    let mut v: Str<32> = Str::new();
+    if write!(v, "{value}\n").is_err() {
+        return;
+    }
+    // SAFETY: `cpath` is a NUL-terminated path in `pb` and `v` is a valid byte slice for the write call.
+    unsafe {
+        let fd = libc::open(cpath.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd >= 0 {
+            let _ = libc::write(fd, v.as_bytes().as_ptr().cast(), v.len());
+            libc::close(fd);
+        }
+    }
+}
+
+/// Applies `memory.high` and `memory.swap.max` to a running sandbox's cgroup (best-effort: silently skipped on hosts
+/// without cgroup v2 or swap accounting).
+fn configure_memory_cgroup(name: &str, limit: u64) {
+    if limit == 0 {
+        return;
+    }
+    let policy = sandbox_memory_policy(limit);
+    write_cgroup_u64(paths::sbx_cgroup(name, "memory.high").as_str(), policy.high);
+    write_cgroup_u64(paths::sbx_cgroup(name, "memory.swap.max").as_str(), policy.swap_max);
+}
+
+fn format_host_mem(current: u64, swap: u64, limit: u64, high_events: u64) -> Str<96> {
+    let mut s = Str::new();
+    let _ = write!(s, "{current} {swap} {limit} {high_events}\n");
+    s
+}
+
+/// Whether the host pressure file should be rewritten: always on the first sample or any new `memory.high` throttle
+/// event; every 1 MiB change once at/above 70% of the limit; every 16 MiB change when cool.
+fn should_publish_host_mem(prev: Option<(u64, u64)>, total: u64, limit: u64, high_events: u64) -> bool {
+    let Some((prev_total, prev_high)) = prev else {
+        return true;
+    };
+    if high_events != prev_high {
+        return true;
+    }
+    let step = if total.saturating_mul(100) >= limit.saturating_mul(70) { 1 << 20 } else { 16 << 20 };
+    total.abs_diff(prev_total) >= step
+}
+
+/// Atomically writes `data` to `<scratch_dir>/tmp/.sbx-host-mem` without following symlinks on any component inside
+/// the sandbox's writable scratch directory (`O_NOFOLLOW`), using zero heap allocations.
+fn write_host_mem_in(scratch_dir: &str, data: &[u8]) -> bool {
+    let mut pb = [0u8; 320];
+    let Some(csd) = crate::fixed::cstr(scratch_dir, &mut pb) else { return false };
+    // SAFETY: `csd` is NUL-terminated in `pb`, C-string literals are NUL-terminated, and `data` is valid for `len`.
+    unsafe {
+        let sd_fd = libc::open(csd.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        if sd_fd < 0 {
+            return false;
+        }
+        let tmp_fd = libc::openat(
+            sd_fd,
+            c"tmp".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        );
+        libc::close(sd_fd);
+        if tmp_fd < 0 {
+            return false;
+        }
+        let f_fd = libc::openat(
+            tmp_fd,
+            c".sbx-host-mem.tmp".as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o644 as libc::c_uint,
+        );
+        if f_fd < 0 {
+            libc::close(tmp_fd);
+            return false;
+        }
+        let written = libc::write(f_fd, data.as_ptr().cast(), data.len());
+        libc::close(f_fd);
+        let ok = written == data.len() as isize
+            && libc::renameat(tmp_fd, c".sbx-host-mem.tmp".as_ptr(), tmp_fd, c".sbx-host-mem".as_ptr()) == 0;
+        libc::close(tmp_fd);
+        ok
+    }
+}
+
 /// What a list says of `alive`: a receive is alive (hermit judges a migration from both hosts); a running sandbox
 /// while its cgroup holds a process and no send has stopped it.
 fn listed_alive(e: &Entry) -> bool {
@@ -2033,5 +2220,56 @@ mod tests {
         let c = reserve_port(&ports, &slots).ok().unwrap();
         assert_eq!(c.port, PORT_MIN + 1, "dropped lease is reused");
         drop((b, c));
+    }
+
+    #[test]
+    fn memory_policy_sets_soft_brake_and_bounded_swap() {
+        const G: u64 = 1 << 30;
+        let seven = sandbox_memory_policy(7 * G);
+        assert_eq!(seven.high, (7 * G) * 85 / 100);
+        assert_eq!(seven.swap_max, 2 * G);
+        assert!(seven.high < 7 * G);
+
+        let one = sandbox_memory_policy(G);
+        assert_eq!(one.high, G * 85 / 100);
+        assert_eq!(one.swap_max, G / 2);
+    }
+
+    #[test]
+    fn high_events_and_host_mem_publish_policy() {
+        const G: u64 = 1 << 30;
+        const M: u64 = 1 << 20;
+        assert_eq!(parse_high_events("low 0\nhigh 7\nmax 0\noom_kill 0\n"), 7);
+        assert_eq!(parse_high_events(""), 0);
+        assert_eq!(format_host_mem(100, 20, 200, 3).as_str(), "100 20 200 3\n");
+
+        assert!(should_publish_host_mem(None, 500 * M, 7 * G, 0));
+        assert!(!should_publish_host_mem(Some((500 * M, 0)), 505 * M, 7 * G, 0));
+        assert!(should_publish_host_mem(Some((500 * M, 0)), 520 * M, 7 * G, 0));
+        // Once at/above 70%, 1 MiB deltas publish immediately so guest memguard reacts fast.
+        assert!(should_publish_host_mem(Some((5 * G, 0)), 5 * G + 2 * M, 7 * G, 0));
+        // Any new memory.high throttle event always publishes.
+        assert!(should_publish_host_mem(Some((5 * G, 0)), 5 * G, 7 * G, 1));
+    }
+
+    #[test]
+    fn write_host_mem_writes_atomically_and_refuses_symlinks() {
+        let base = std::env::temp_dir().join(format!("sbx-host-mem-{}", std::process::id()));
+        let tmp = base.join("tmp");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let line = format_host_mem(1000, 50, 2000, 2);
+        assert!(write_host_mem_in(base.to_str().unwrap(), line.as_bytes()));
+        assert_eq!(std::fs::read_to_string(tmp.join(".sbx-host-mem")).unwrap(), "1000 50 2000 2\n");
+
+        // A symlink at the temp path must be refused via O_NOFOLLOW (cannot trick host into writing elsewhere).
+        let target = base.join("outside");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, tmp.join(".sbx-host-mem.tmp")).unwrap();
+        assert!(!write_host_mem_in(base.to_str().unwrap(), b"9999 0 2000 9\n"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

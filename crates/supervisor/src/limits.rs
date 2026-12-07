@@ -23,14 +23,16 @@ pub const fn mem_reserve(limit: u64) -> u64 {
 }
 /// The guard's sampling interval.
 pub const MEM_SAMPLE: Duration = Duration::from_millis(500);
-/// The sampling interval above [`MEM_FAST_FRACTION`] of the limit.
-pub const MEM_SAMPLE_FAST: Duration = Duration::from_millis(100);
+/// The sampling interval above [`MEM_FAST_PERCENT`] of the limit.
+pub const MEM_SAMPLE_FAST: Duration = Duration::from_millis(25);
 /// Usage above this fraction of `L` (in percent) samples at [`MEM_SAMPLE_FAST`].
-pub const MEM_FAST_PERCENT: u64 = 80;
+pub const MEM_FAST_PERCENT: u64 = 75;
 /// A process smaller than this is never the guard's victim (Claude Code's main process is chosen instead).
 pub const MIN_VICTIM_RSS: u64 = 32 * MIB;
 /// The wait after a kill before the next kill decision.
-pub const KILL_COOLDOWN: Duration = Duration::from_secs(2);
+pub const KILL_COOLDOWN: Duration = Duration::from_millis(500);
+/// Maximum age of the host cgroup pressure file before it is treated as stale and ignored.
+pub const HOST_MEM_MAX_AGE: Duration = Duration::from_secs(10);
 /// The supervisor's RSS budget, checked by the soak test (target 40 MiB).
 pub const SUPERVISOR_RSS_BUDGET: u64 = 64 * MIB;
 pub const SUPERVISOR_RSS_TARGET: u64 = 40 * MIB;
