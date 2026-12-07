@@ -58,8 +58,8 @@ pub fn body_size(l: &Limits) -> usize {
 impl Budget {
     pub fn of(l: &Limits, hub: bool) -> Budget {
         let images = if hub { l.image_connections } else { 0 };
-        // threads: API workers, image workers, migration slots, start-up/background, main
-        let threads = l.max_connections + images + l.max_migrations + 2;
+        // threads: API workers, image workers, migration slots, mem-watch, start-up/background, main
+        let threads = l.max_connections + images + l.max_migrations + 3;
         Budget {
             binary: BINARY,
             boot_arena: BOOT_SIZE,
@@ -69,7 +69,7 @@ impl Budget {
             background_buffers: (BIG + SMALL) + l.max_migrations * (MIG_BIG + MIG_SMALL),
             tables: region_bytes::<Slot>(Sandboxes::slot_count(l)) + region_bytes::<Mig>(l.max_migrations),
             stacks: l.max_connections * API_STACK
-                + (images + l.max_migrations) * OTHER_STACK
+                + (images + l.max_migrations + 1) * OTHER_STACK
                 + START_STACK
                 + MAIN_STACK,
             sockets: (l.max_connections + images + 2) * crate::sock::SOCK_KERNEL_MAX,

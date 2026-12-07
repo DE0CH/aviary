@@ -279,7 +279,7 @@ pub struct SyncStats {
 /// mtime) skips such a file and the destination keeps an older copy of it: the supervisor's FUSE journal slots,
 /// SQLite's `-shm` (crates/supervisor/GATE.md "WP-57", the short read). The live rounds keep the quick check (a
 /// file changed after them is in the final delta either way).
-pub fn scratch_argv<'a>(src: &'a str, url: &'a str, last: bool) -> ([&'a str; 12], usize) {
+pub fn scratch_argv<'a>(src: &'a str, url: &'a str, last: bool) -> ([&'a str; 13], usize) {
     let mut argv = [
         "rsync",
         "-aHAX",
@@ -287,6 +287,7 @@ pub fn scratch_argv<'a>(src: &'a str, url: &'a str, last: bool) -> ([&'a str; 12
         "--delete",
         "--exclude=/work/**",
         "--exclude=/lost+found",
+        "--exclude=/tmp/.sbx-host-mem*",
         "--stats",
         "--timeout=120",
         "--contimeout=10",
@@ -294,7 +295,7 @@ pub fn scratch_argv<'a>(src: &'a str, url: &'a str, last: bool) -> ([&'a str; 12
         "",
         "",
     ];
-    let mut n = 9;
+    let mut n = 10;
     if last {
         argv[n] = "--checksum";
         n += 1;

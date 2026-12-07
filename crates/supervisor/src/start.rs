@@ -269,6 +269,14 @@ impl GuardHost for GuardLink {
             libc::kill(pid, libc::SIGKILL);
         }
     }
+    fn kill_group(&self, pid: i32, group: i32) {
+        // SAFETY: kill(2) has no memory effects; group > 1 is validated by choose_kill_target.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
     fn killed(&self, kill: &Kill) {
         self.activity.event(ActivityEvent {
             kind: ActivityEventKind::MemoryKill,
@@ -500,7 +508,8 @@ impl Start {
                 proc.clone(),
                 descriptor.resources.memory_bytes,
                 std::process::id().cast_signed(),
-            );
+            )
+            .with_host_mem(memguard::HOST_MEM_PATH);
             tokio::spawn(guard.run(Arc::new(GuardLink {
                 agent: agent.clone(),
                 activity: activity.clone(),
