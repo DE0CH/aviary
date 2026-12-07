@@ -2001,7 +2001,7 @@ fn write_cgroup_u64(path: &str, value: u64) {
     let mut pb = [0u8; 320];
     let Some(cpath) = crate::fixed::cstr(path, &mut pb) else { return };
     let mut v: Str<32> = Str::new();
-    if write!(v, "{value}\n").is_err() {
+    if writeln!(v, "{value}").is_err() {
         return;
     }
     // SAFETY: `cpath` is a NUL-terminated path in `pb` and `v` is a valid byte slice for the write call.
@@ -2027,7 +2027,7 @@ fn configure_memory_cgroup(name: &str, limit: u64) {
 
 fn format_host_mem(current: u64, swap: u64, limit: u64, high_events: u64) -> Str<96> {
     let mut s = Str::new();
-    let _ = write!(s, "{current} {swap} {limit} {high_events}\n");
+    let _ = writeln!(s, "{current} {swap} {limit} {high_events}");
     s
 }
 
