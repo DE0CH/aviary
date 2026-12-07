@@ -79,7 +79,15 @@ pub async fn range(db: &impl Db, conversation: Uuid, picked: &str, user_seq: i64
 ///
 /// # Errors
 /// When a statement fails.
-pub async fn rollback_if_unanswered(db: &impl Db, conversation: Uuid, turn: Uuid) -> Result<bool> {
+pub async fn rollback_if_unanswered(
+    db: &impl Db,
+    conversation: Uuid,
+    turn: Uuid,
+    outcome: magpie_api::TurnOutcome,
+) -> Result<bool> {
+    if outcome == magpie_api::TurnOutcome::Completed {
+        return Ok(false);
+    }
     let from: Option<String> = db
         .query_opt(
             "select payload->'carryOver'->>'from'

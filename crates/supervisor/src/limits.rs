@@ -93,7 +93,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Claude Code (7; driven by WP-23)
 
-/// Claude Code `initialize` wait: on a cold network-backed home (JuiceFS) or right after a harness switch,
+/// Claude Code `initialize` wait: on a cold network-backed home (`JuiceFS`) or right after a harness switch,
 /// Node/Claude Code startup can exceed 30 s. Match [`ACP_INIT_WAIT`] so cold starts don't fail Turn 1.
 pub const INIT_WAIT: Duration = Duration::from_secs(60);
 /// Antigravity ACP request timeout (`initialize`, `session/new`, `session/load`, `session/set_model`): on a cold
