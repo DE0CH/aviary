@@ -922,10 +922,22 @@ jobs:
       - run: cargo build --release --locked -p fabric-replica
       - name: hermit.json for this release (the fabric's, Jarvis 4's, with this release's sandboxd)
         # the fabric's own image: its first process (the session's keeper) keeps running and logs each try, which the
-        # checks read; YYC AI's sandbox image exits at once without a conversation to serve
+        # checks read; YYC AI's sandbox image exits at once without a conversation to serve. When Jarvis 4 pins a
+        # private child image (e.g. claude-env-fabric, which AWS hosts unpack from private S3 rather than GHCR), fall
+        # back to its public parent image ghcr.io/de0ch/jarvis4-session-fabric:latest resolved to its digest.
         run: |
           set -euo pipefail
-          jq --arg t "$TAG" '.fabric.sandboxd = $t' jarvis4/k8s/cluster/fabric/hermit.json > "$RUNNER_TEMP/hermit.json"
+          img=$(jq -r .sandbox.image jarvis4/k8s/cluster/fabric/hermit.json)
+          repo=${img#ghcr.io/}; repo=${repo%%[:@]*}
+          if ! curl -s --retry 0 "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -e '.token | type == "string" and length > 0' >/dev/null 2>&1; then
+            token=$(curl -sSf "https://ghcr.io/token?scope=repository:de0ch/jarvis4-session-fabric:pull" | jq -r .token)
+            digest=$(curl -sSfI -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
+              "https://ghcr.io/v2/de0ch/jarvis4-session-fabric/manifests/latest" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no public jarvis4-session-fabric:latest digest"; exit 1; }
+            img="ghcr.io/de0ch/jarvis4-session-fabric@$digest"
+          fi
+          jq --arg t "$TAG" --arg img "$img" '.fabric.sandboxd = $t | .sandbox.image = $img' jarvis4/k8s/cluster/fabric/hermit.json > "$RUNNER_TEMP/hermit.json"
           jq -c '{image: .sandbox.image, sandboxd: .fabric.sandboxd, runsc: .fabric.runsc, memory: .sandbox.memory}' "$RUNNER_TEMP/hermit.json"
       # the runner's Docker sets iptables' FORWARD policy to DROP, which drops every packet a sandbox sends out (its
       # first DNS query: "Could not resolve host"); a fabric host runs no Docker, so the runner is put back to accept
