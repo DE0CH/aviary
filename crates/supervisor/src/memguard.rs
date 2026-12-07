@@ -290,7 +290,10 @@ impl Guard {
         let path = self.host_mem_path.as_ref()?;
         let meta = std::fs::metadata(path).ok()?;
         let modified = meta.modified().ok()?;
-        if SystemTime::now().duration_since(modified).is_ok_and(|age| age > HOST_MEM_MAX_AGE) {
+        if SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age > HOST_MEM_MAX_AGE)
+        {
             return None;
         }
         let text = std::fs::read_to_string(path).ok()?;
@@ -639,7 +642,10 @@ mod tests {
 
     #[test]
     fn parse_stat_pgid_handles_spaces_and_parens_in_comm() {
-        assert_eq!(parse_stat_pgid("912 (python (3) worker) S 900 905 900 0 -1 0\n"), Some(905));
+        assert_eq!(
+            parse_stat_pgid("912 (python (3) worker) S 900 905 900 0 -1 0\n"),
+            Some(905)
+        );
         assert_eq!(parse_stat_pgid("malformed"), None);
     }
 
