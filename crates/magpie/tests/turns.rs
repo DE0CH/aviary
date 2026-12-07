@@ -4225,6 +4225,7 @@ async fn a_person_pins_a_conversation_to_the_top_of_their_list_and_unpins_it() {
 
 #[tokio::test]
 async fn a_failed_harness_switch_turn_keeps_carry_over_for_retry_and_empty_commands_do_not_wipe() {
+    use magpie_api::Harness;
     use magpie_api::conversations::RenameRequest;
     let w = World::new("turn_harness_retry", Some(Duration::ZERO)).await;
     let carried = |cmds: &CommandsResponse, turn: Uuid| {
@@ -4256,8 +4257,6 @@ async fn a_failed_harness_switch_turn_keeps_carry_over_for_retry_and_empty_comma
     assert_eq!(cmds[0].name, "compact");
     sup.report(t1, ReportedState::Completed).await.unwrap();
     assert!(w.state_is(t1, "completed").await);
-
-    use magpie_api::Harness;
 
     // Switch harness and fail Turn 1 before the new harness answers (e.g. cold-start init timeout).
     me.person(ALICE)
