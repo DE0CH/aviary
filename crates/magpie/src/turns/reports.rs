@@ -120,11 +120,13 @@ async fn session_facts(tx: &Tx<'_>, conversation: Uuid, r: &TurnStateReport) -> 
                 skill: c.skill,
             })
             .collect();
-        tx.execute(
-            "update conversations set commands = $2 where id = $1 and commands is distinct from $2",
-            &[&conversation, &serde_json::to_value(&kept)?],
-        )
-        .await?;
+        if !kept.is_empty() {
+            tx.execute(
+                "update conversations set commands = $2 where id = $1 and commands is distinct from $2",
+                &[&conversation, &serde_json::to_value(&kept)?],
+            )
+            .await?;
+        }
     }
     if let Some(path) = &r.transcript_path {
         crate::ccfs::lines::set_main_transcript(tx, conversation, path).await?;

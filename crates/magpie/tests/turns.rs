@@ -4222,3 +4222,70 @@ async fn a_person_pins_a_conversation_to_the_top_of_their_list_and_unpins_it() {
     let unpinned = me.person(ALICE).rename_conversation(conv, &pin(false)).await.unwrap();
     assert_eq!(unpinned.pinned_at, None);
 }
+
+#[tokio::test]
+async fn a_failed_harness_switch_turn_keeps_carry_over_for_retry_and_empty_commands_do_not_wipe() {
+    use magpie_api::Harness;
+    use magpie_api::conversations::RenameRequest;
+    let w = World::new("turn_harness_retry", Some(Duration::ZERO)).await;
+    let carried = |cmds: &CommandsResponse, turn: Uuid| {
+        cmds.commands.iter().find_map(|c| match &c.body {
+            CommandBody::StartTurn(st) if c.turn_id == Some(turn) => st.carry_over.clone(),
+            _ => None,
+        })
+    };
+    let conv = w.conversation().await;
+    let me = w.a.pigeon();
+    let t1 = w.send(conv, "m1", "first message").await;
+    assert!(w.state_is(t1, "starting").await);
+    let sup = w.supervisor(conv).await;
+    sup.take(t1).await;
+    let mut r1 = report(ReportedState::Running);
+    r1.commands = Some(vec![magpie_api::sandbox::SlashCommand {
+        name: "compact".into(),
+        description: "Compact".into(),
+        argument_hint: String::new(),
+        skill: false,
+    }]);
+    sup.calls().turn_state(t1, &r1).await.unwrap();
+    // An empty commands report (e.g. from ACP startup) must not wipe existing commands.
+    let mut r1_empty = report(ReportedState::Running);
+    r1_empty.commands = Some(Vec::new());
+    sup.calls().turn_state(t1, &r1_empty).await.unwrap();
+    let cmds = me.person(ALICE).conversation_commands(conv).await.unwrap().commands;
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].name, "compact");
+    sup.report(t1, ReportedState::Completed).await.unwrap();
+    assert!(w.state_is(t1, "completed").await);
+
+    // Switch harness and fail Turn 1 before the new harness answers (e.g. cold-start init timeout).
+    me.person(ALICE)
+        .rename_conversation(
+            conv,
+            &RenameRequest {
+                model: Some("vendor/video".into()),
+                harness: Some(Harness::Qwen),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let t2 = w.send(conv, "m2", "after switch").await;
+    assert!(w.state_is(t2, "starting").await);
+    let c2 = carried(&sup.poll(0, 0).await, t2).expect("carry-over on first harness-switch turn");
+    assert_eq!(c2.from, Harness::Claude);
+    sup.take(t2).await;
+    let mut failed = report(ReportedState::Failed);
+    failed.error = Some(ReportError {
+        code: DataCode::RunError,
+        message: "Claude Code did not initialise within 60 s".into(),
+    });
+    sup.calls().turn_state(t2, &failed).await.unwrap();
+    assert!(w.state_is(t2, "failed").await);
+
+    // Retry must still receive the carry-over handoff from the previous harness.
+    let t3 = w.send(conv, "m3", "retry after failure").await;
+    assert!(w.state_is(t3, "starting").await);
+    let c3 = carried(&sup.poll(0, 0).await, t3).expect("carry-over preserved on retry after failure");
+    assert_eq!((c3.from, c3.after), (Harness::Claude, 0));
+}

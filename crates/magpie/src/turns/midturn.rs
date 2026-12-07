@@ -112,8 +112,19 @@ pub async fn join(tx: &Tx<'_>, conversation: Uuid, person: &Person, m: &SendRequ
         .await?
         .get(0);
     let attached = !(m.images.is_empty() && m.files.is_empty());
-    let request = attached.then(|| serde_json::to_value(m)).transpose()?;
-    if behind_held {
+    let is_slash = m.text.trim_start().starts_with('/');
+    let request = (attached || is_slash).then(|| serde_json::to_value(m)).transpose()?;
+    if is_slash {
+        // Top-level slash commands cannot run cleanly as mid-turn stdin steering (and their `<command-name>`
+        // transcript records are internal, so `taken` would never clear them); hold until the running turn ends
+        // so `pass` admits them as a clean StartTurn (including when waking a frozen mid-turn session).
+        tx.execute(
+            "insert into pending_messages (conversation_id, client_message_id, text, state, turn_id, request, hold)
+             values ($1, $2, $3, 'redeliver', $4, $5, true)",
+            &[&conversation, &m.client_message_id, &m.text, &turn.id, &request],
+        )
+        .await?;
+    } else if behind_held {
         tx.execute(
             "insert into pending_messages (conversation_id, client_message_id, text, state, turn_id, request)
              values ($1, $2, $3, 'redeliver', $4, $5)",

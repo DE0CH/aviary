@@ -73,6 +73,58 @@ pub async fn range(db: &impl Db, conversation: Uuid, picked: &str, user_seq: i64
     }))
 }
 
+/// When a harness-switch turn fails or is canceled before the new harness produces any assistant reply, roll back
+/// `admitted_harness` to the previous harness so the retry turn still receives the `<earlier_conversation>` handoff
+/// and summarizes what came before.
+///
+/// # Errors
+/// When a statement fails.
+pub async fn rollback_if_unanswered(
+    db: &impl Db,
+    conversation: Uuid,
+    turn: Uuid,
+    outcome: magpie_api::turns::TurnOutcome,
+) -> Result<bool> {
+    if outcome == magpie_api::turns::TurnOutcome::Completed {
+        return Ok(false);
+    }
+    let from: Option<String> = db
+        .query_opt(
+            "select payload->'carryOver'->>'from'
+               from commands
+              where conversation_id = $1 and turn_id = $2 and type = 'start_turn'
+              limit 1",
+            &[&conversation, &turn],
+        )
+        .await?
+        .and_then(|r| r.get(0));
+    let Some(from) = from else {
+        return Ok(false);
+    };
+    let answered: bool = db
+        .query_one(
+            "select exists (
+                select 1 from rows
+                 where conversation_id = $1
+                   and source_seqs[1] >= coalesce((select start_seq from turns where id = $2), 0)
+                   and item->>'kind' = 'assistant'
+             )",
+            &[&conversation, &turn],
+        )
+        .await?
+        .get(0);
+    if answered {
+        return Ok(false);
+    }
+    let n = db
+        .execute(
+            "update conversations set admitted_harness = $2 where id = $1 and admitted_harness is distinct from $2",
+            &[&conversation, &from],
+        )
+        .await?;
+    Ok(n > 0)
+}
+
 fn cut(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_owned();

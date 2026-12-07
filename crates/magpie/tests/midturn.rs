@@ -995,3 +995,39 @@ async fn a_person_picks_the_conversations_model() {
         .unwrap_err();
     assert_eq!(code(&e), ErrorCode::NotFound);
 }
+
+#[tokio::test]
+async fn a_slash_command_sent_mid_turn_is_held_until_the_turn_ends() {
+    let w = World::new("midturn_slash_hold").await;
+    let conv = w.conversation().await;
+    let alice = w.a.pigeon();
+    let alice = alice.person(ALICE);
+    let busy = alice
+        .send_turn(conv, &msg("m1", "long task"))
+        .await
+        .unwrap()
+        .get()
+        .turn
+        .id;
+
+    // A top-level slash command while a turn is running (e.g. frozen mid-turn) must not be injected as
+    // mid-turn send_message stdin; it is held in redeliver until the running turn ends.
+    let r = alice
+        .send_turn(conv, &msg("m2", "/compact"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(r.mid_turn);
+    assert_eq!(r.turn.id, busy);
+    let (state, turn, seq) = w.message(conv, "m2").await;
+    assert_eq!((state.as_str(), turn, seq), ("redeliver", Some(busy), None));
+
+    // While the turn still runs, pass() keeps it held.
+    assert_eq!(w.pass().await, 0);
+    assert_eq!(w.message(conv, "m2").await.0, "redeliver");
+
+    // Once the turn ends, pass() admits /compact as its own clean StartTurn.
+    alice.cancel_turn(conv).await.unwrap();
+    assert_eq!(w.pass().await, 1);
+    assert_eq!(w.sent(conv).await, ["long task", "/compact"]);
+}
