@@ -1770,8 +1770,23 @@ impl Driver {
                 changed
             }
             AcpEvent::Commands(cmds) => {
+                if cmds.is_empty() {
+                    return false;
+                }
                 if let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) {
-                    g.commands = Some(cmds);
+                    if let Some(turn_id) = st.turn.as_ref().map(|t| t.id) {
+                        // ACP emits available_commands_update asynchronously after session/load or session/new;
+                        // if start_turn already sent its initial running report, push the commands immediately.
+                        fx.push(Fx::Report(Item::state(
+                            turn_id,
+                            TurnStateReport {
+                                commands: Some(cmds),
+                                ..running_report(g.harness, &g.session_id)
+                            },
+                        )));
+                    } else {
+                        g.commands = Some(cmds);
+                    }
                 }
                 false
             }

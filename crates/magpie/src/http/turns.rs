@@ -72,8 +72,18 @@ fn spawn_put_sandbox(app: &Magpie, person: &str, id: Uuid, project_id: Option<Uu
         },
     );
     tokio::spawn(async move {
-        if let Err(e) = hermit.put_sandbox(id, &req).await {
-            tracing::info!(conversation = %id, error = %e, "the sandbox wake request failed");
+        let delays = [std::time::Duration::from_millis(500), std::time::Duration::from_secs(2)];
+        for attempt in 0..=delays.len() {
+            match hermit.put_sandbox(id, &req).await {
+                Ok(_) => return,
+                Err(e) if attempt < delays.len() => {
+                    tracing::info!(conversation = %id, attempt = attempt + 1, error = %e, "the sandbox wake request failed; retrying");
+                    tokio::time::sleep(delays[attempt]).await;
+                }
+                Err(e) => {
+                    tracing::warn!(conversation = %id, error = %e, "the sandbox wake request failed");
+                }
+            }
         }
     });
 }

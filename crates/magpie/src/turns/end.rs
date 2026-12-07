@@ -166,6 +166,9 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
     )
     .await?;
     keep_context_window(tx, turn.conversation, ending.usage.as_ref()).await?;
+    if ending.outcome != TurnOutcome::Completed {
+        super::carry::rollback_if_unanswered(tx, turn.conversation, turn.id).await?;
+    }
     tx.execute(
         "update commands set canceled_at = now()
          where conversation_id = $1 and turn_id = $2 and acked_at is null and canceled_at is null and type <> 'kill'",
