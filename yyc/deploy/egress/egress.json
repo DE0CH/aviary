@@ -81,6 +81,53 @@
         "cachedInput": 0.075,
         "output": 7.5
       }
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "harness": "qwen",
+      "upstream": "vertex",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "high",
+        "max"
+      ],
+      "modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "file"
+      ],
+      "pricing": {
+        "input": 3,
+        "cachedInput": 0.15,
+        "output": 15
+      }
+    },
+    {
+      "id": "google/gemini-4-carbon",
+      "label": "Gemini 4 Carbon",
+      "harness": "qwen",
+      "upstream": "vertex",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "high"
+      ],
+      "modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "file"
+      ],
+      "pricing": {
+        "input": 4,
+        "cachedInput": 0.2,
+        "output": 20
+      }
     }
   ],
   "vertex": {
