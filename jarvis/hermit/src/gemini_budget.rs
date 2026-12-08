@@ -117,24 +117,25 @@ pub async fn record_spend(
     conversation_id: Uuid,
     sandbox_id: Uuid,
     model: &str,
-    uncached_input_tokens: u64,
-    cached_input_tokens: u64,
-    output_tokens: u64,
+    usage: crate::anthropic_gemini::GeminiUsage,
     limit_usd: f64,
 ) {
-    if uncached_input_tokens == 0 && cached_input_tokens == 0 && output_tokens == 0 {
+    if usage.uncached_input_tokens == 0
+        && usage.cached_input_tokens == 0
+        && usage.output_tokens == 0
+    {
         return;
     }
     let month = current_month_utc();
     let cost_usd = estimate_cost_usd(
         model,
-        uncached_input_tokens,
-        cached_input_tokens,
-        output_tokens,
+        usage.uncached_input_tokens,
+        usage.cached_input_tokens,
+        usage.output_tokens,
     );
-    let in_i = i64::try_from(uncached_input_tokens).unwrap_or(i64::MAX);
-    let cached_i = i64::try_from(cached_input_tokens).unwrap_or(i64::MAX);
-    let out_i = i64::try_from(output_tokens).unwrap_or(i64::MAX);
+    let in_i = i64::try_from(usage.uncached_input_tokens).unwrap_or(i64::MAX);
+    let cached_i = i64::try_from(usage.cached_input_tokens).unwrap_or(i64::MAX);
+    let out_i = i64::try_from(usage.output_tokens).unwrap_or(i64::MAX);
     match pool.get().await {
         Ok(c) => {
             if let Err(e) = c
@@ -190,7 +191,7 @@ mod tests {
 
     #[test]
     fn formats_month_utc() {
-        let dt = OffsetDateTime::from_unix_timestamp(1_796_731_200).unwrap(); // 2026-12-08
+        let dt = OffsetDateTime::from_unix_timestamp(1_796_731_200).expect("valid timestamp");
         assert_eq!(month_utc(dt), "2026-12");
     }
 }

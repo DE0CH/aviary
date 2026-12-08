@@ -687,17 +687,7 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
             );
         };
         let u = crate::anthropic_gemini::extract_usage(&parsed);
-        crate::gemini_budget::record_spend(
-            &pool,
-            conv_id,
-            sbx_id,
-            &model_name,
-            u.uncached_input_tokens,
-            u.cached_input_tokens,
-            u.output_tokens,
-            limit_usd,
-        )
-        .await;
+        crate::gemini_budget::record_spend(&pool, conv_id, sbx_id, &model_name, u, limit_usd).await;
         return anthropic_json(
             StatusCode::OK,
             crate::anthropic_gemini::gemini_response_to_anthropic(
@@ -747,14 +737,7 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                             let m = model_name.clone();
                             tokio::spawn(async move {
                                 crate::gemini_budget::record_spend(
-                                    &p,
-                                    conv_id,
-                                    sbx_id,
-                                    &m,
-                                    u.uncached_input_tokens,
-                                    u.cached_input_tokens,
-                                    u.output_tokens,
-                                    limit_usd,
+                                    &p, conv_id, sbx_id, &m, u, limit_usd,
                                 )
                                 .await;
                             });
@@ -777,14 +760,7 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                             let m = model_name.clone();
                             tokio::spawn(async move {
                                 crate::gemini_budget::record_spend(
-                                    &p,
-                                    conv_id,
-                                    sbx_id,
-                                    &m,
-                                    u.uncached_input_tokens,
-                                    u.cached_input_tokens,
-                                    u.output_tokens,
-                                    limit_usd,
+                                    &p, conv_id, sbx_id, &m, u, limit_usd,
                                 )
                                 .await;
                             });
