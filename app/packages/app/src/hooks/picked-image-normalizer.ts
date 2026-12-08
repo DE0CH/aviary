@@ -22,6 +22,7 @@ export interface ExpoImagePickerAssetLike {
   type?: string | null;
   mimeType?: string | null;
   fileName?: string | null;
+  fileSize?: number | null;
   file?: File | null;
 }
 
@@ -187,9 +188,17 @@ export function pickedVideoToSelectedFile(
     asset.file?.name?.trim() ||
     fileNameFromUri(asset.uri) ||
     `video-${index + 1}.${defaultVideoExtension(mimeType)}`;
+  const blob = asset.file instanceof Blob ? asset.file : undefined;
+  const size = blob
+    ? blob.size
+    : typeof asset.fileSize === "number" && Number.isFinite(asset.fileSize)
+      ? asset.fileSize
+      : undefined;
   return {
     fileName,
     mimeType,
+    ...(size !== undefined ? { size } : {}),
+    ...(blob ? { blob } : {}),
     readBytes: () => readBytes(asset),
   };
 }
