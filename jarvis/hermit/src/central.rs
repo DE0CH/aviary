@@ -663,7 +663,7 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
     let msg_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
     let pool = app.pool.clone();
     let conv_id = row.conversation_id;
-    let sbx_id = claims.sandbox;
+    let sbx_id = claims.sandbox_id;
     let model_name = tr.upstream_model.clone();
     let limit_usd = app.gemini_budget_usd;
 

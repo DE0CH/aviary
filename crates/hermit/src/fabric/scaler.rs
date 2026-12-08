@@ -397,6 +397,7 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
 }
 
 /// Step 2 for one answered host: the new info, status and `retire_by`, with their events.
+#[allow(clippy::too_many_lines)]
 async fn heartbeat(
     g: &Gvisor,
     core: &Core,

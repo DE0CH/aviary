@@ -185,6 +185,7 @@ fn tasks_of(r: &TurnStateReport) -> Option<Vec<BackgroundTask>> {
 ///
 /// # Errors
 /// 404, 409 `bad_transition` / `transcript_pending` / `lease_lost`; a statement error.
+#[allow(clippy::too_many_lines)]
 pub async fn turn_state(pool: &Pool, caller: &Sandbox, turn_id: Uuid, r: TurnStateReport) -> Result<()> {
     let r = &r; // borrowed: the transaction may run more than once (aviary_pg::tx!)
     aviary_pg::tx!(pool, |t| -> Result<()> {
