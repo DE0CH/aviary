@@ -258,10 +258,7 @@ pub fn retention_due(last_day: Option<time::Date>, now: OffsetDateTime) -> Optio
 pub async fn run(core: Arc<Core>, leader: Arc<aviary_pg::Leader>) {
     let mut last_retention = None;
     loop {
-        tokio::select! {
-            () = tokio::time::sleep(core.timings.janitor) => {}
-            () = core.wake_janitor.notified() => {}
-        }
+        tokio::time::sleep(core.timings.janitor).await;
         if core.is_draining() || !leader.confirm_key(&db::LOCK_JANITOR).await {
             continue;
         }
