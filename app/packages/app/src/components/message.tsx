@@ -1925,22 +1925,36 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const stopFollowing = useStopFollowing();
   const [detailsMounted, setDetailsMounted] = useState(isExpanded);
   if (isExpanded && !detailsMounted) setDetailsMounted(true);
+  // If this badge mounts ALREADY expanded (e.g. FlatList virtualization remounting an open
+  // TurnSummaryLine / OverviewToolCallGroupView while scrolling, or a nested badge inside an
+  // opening turn), EaseHeight must render at full height immediately (fromZero=false) instead of
+  // animating 0->H and hijacking scroll. Reset once closed or explicitly toggled by the user.
+  const wasExpandedOnMountRef = useRef(isExpanded);
   const detailsShown = isExpanded || (!isWeb && detailsMounted);
   const detailContent = hasDetailContent && detailsShown ? renderDetails?.() : null;
   const isExpandedRef = useRef(isExpanded);
   isExpandedRef.current = isExpanded;
   const hideDetails = useCallback(() => {
-    if (!isExpandedRef.current) setDetailsMounted(false);
+    if (!isExpandedRef.current) {
+      wasExpandedOnMountRef.current = false;
+      setDetailsMounted(false);
+    }
   }, []);
   const anchoredRef = useRef(false);
   const childAnimatingCountRef = useRef(0);
+  const childEndRafRef = useRef<number | null>(null);
+  const releaseAnchorRafRef = useRef<number | null>(null);
   const [childAnimating, setChildAnimating] = useState(false);
   const setAnchored = useCallback(
-    (next: boolean) => {
+    (next: boolean, userTap = false) => {
+      if (releaseAnchorRafRef.current !== null) {
+        cancelAnimationFrame(releaseAnchorRafRef.current);
+        releaseAnchorRafRef.current = null;
+      }
       if (anchoredRef.current === next) return;
       anchoredRef.current = next;
       if (next) {
-        rowAnchor?.beginAnchor();
+        rowAnchor?.beginAnchor({ userTap });
       } else {
         rowAnchor?.endAnchor();
       }
@@ -1953,15 +1967,37 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const nestedRowAnchor = useMemo<RowAnchor | null>(() => {
     if (!rowAnchor) return null;
     return {
-      beginAnchor: () => {
+      beginAnchor: (options) => {
+        if (childEndRafRef.current !== null) {
+          cancelAnimationFrame(childEndRafRef.current);
+          childEndRafRef.current = null;
+          // Reuse the pending end's slot so count stays balanced.
+          childAnimatingCountRef.current += 1;
+          return;
+        }
         childAnimatingCountRef.current += 1;
         if (childAnimatingCountRef.current === 1) setChildAnimating(true);
-        rowAnchor.beginAnchor();
+        rowAnchor.beginAnchor(options);
       },
       endAnchor: () => {
         childAnimatingCountRef.current = Math.max(0, childAnimatingCountRef.current - 1);
-        if (childAnimatingCountRef.current === 0) setChildAnimating(false);
-        rowAnchor.endAnchor();
+        if (childAnimatingCountRef.current === 0) {
+          // Defer releasing followLayoutImmediately & endAnchor by one animation frame so the
+          // outer View's final onLayout tick still follows immediately instead of launching a
+          // spurious trailing spring after maintainVisibleContentPosition re-enables.
+          if (childEndRafRef.current !== null) {
+            cancelAnimationFrame(childEndRafRef.current);
+          }
+          childEndRafRef.current = requestAnimationFrame(() => {
+            childEndRafRef.current = null;
+            if (childAnimatingCountRef.current === 0) {
+              setChildAnimating(false);
+            }
+            rowAnchor.endAnchor();
+          });
+        } else {
+          rowAnchor.endAnchor();
+        }
       },
       keepTop: () => {
         "worklet";
@@ -1971,18 +2007,40 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       },
     };
   }, [rowAnchor]);
-  useEffect(() => () => setAnchored(false), [setAnchored]);
+  useEffect(
+    () => () => {
+      if (childEndRafRef.current !== null) {
+        cancelAnimationFrame(childEndRafRef.current);
+        childEndRafRef.current = null;
+        rowAnchor?.endAnchor();
+      }
+      setAnchored(false);
+    },
+    [rowAnchor, setAnchored],
+  );
   useEffect(() => {
     if (!detailContent && anchoredRef.current) {
-      setAnchored(false);
+      // After close finishes and EaseHeight unmounts, wait one animation frame before re-enabling
+      // maintainVisibleContentPosition so RCTScrollViewComponentView does not run its bottom snap
+      // against the unmount commit.
+      if (releaseAnchorRafRef.current !== null) {
+        cancelAnimationFrame(releaseAnchorRafRef.current);
+      }
+      releaseAnchorRafRef.current = requestAnimationFrame(() => {
+        releaseAnchorRafRef.current = null;
+        if (!isExpandedRef.current) {
+          setAnchored(false);
+        }
+      });
     }
   }, [detailContent, setAnchored]);
   const handleToggle = useCallback(() => {
+    wasExpandedOnMountRef.current = false;
     if (!revealInPlace) {
       stopFollowing?.("opened-details");
     }
     if (!isWeb && hasDetailContent && rowAnchor) {
-      setAnchored(true);
+      setAnchored(true, true);
     }
     onToggle?.();
   }, [hasDetailContent, onToggle, revealInPlace, rowAnchor, setAnchored, stopFollowing]);
@@ -2280,7 +2338,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
         <EaseHeight
           pin="top"
           curve="open"
-          fromZero
+          fromZero={!wasExpandedOnMountRef.current}
           leaving={!isExpanded}
           onLeft={hideDetails}
           onHeightDelta={revealInPlace ? rowAnchor?.keepTopUnlessAtBottom : rowAnchor?.keepTop}

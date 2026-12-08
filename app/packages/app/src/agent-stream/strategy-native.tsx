@@ -628,15 +628,20 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const rowAnchor = useMemo<RowAnchor>(
     () => ({
-      beginAnchor: () => {
+      beginAnchor: (options) => {
         activeAnchorsRef.current += 1;
         if (activeAnchorsRef.current === 1) {
-          // A tap on an expandable row proves the user is not dragging, even if iOS skipped
-          // onMomentumScrollEnd after an interrupted fling; also seed the UI-thread offset
-          // and dimensions directly so keepTop never starts from a stale useScrollViewOffset value.
-          clearPendingUserScrollEnd();
-          isUserScrollActiveRef.current = false;
-          isUserDraggingSV.value = false;
+          if (options?.userTap) {
+            // An explicit tap on an expandable row proves the user is not dragging, even if iOS
+            // skipped onMomentumScrollEnd after an interrupted fling. Non-tap mounts/relayouts
+            // (e.g. FlatList remounting an already-expanded cell during scroll) must NEVER clear
+            // the drag guard or hijack scroll position.
+            clearPendingUserScrollEnd();
+            isUserScrollActiveRef.current = false;
+            isUserDraggingSV.value = false;
+          } else if (isUserScrollActiveRef.current) {
+            return;
+          }
           const metrics = streamViewportMetricsRef.current;
           if (metrics.contentHeight > 0) {
             contentHeightSV.value = metrics.contentHeight;
@@ -673,7 +678,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           viewportHeight: viewportHeightSV.value,
         });
         anchorOffset.value = next;
-        scrollTo(animatedListRef, 0, next, false);
+        if (next !== base) {
+          scrollTo(animatedListRef, 0, next, false);
+        }
       },
       keepTopUnlessAtBottom: (delta: number) => {
         "worklet";
@@ -686,7 +693,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         if (contentHeightSV.value > 0) {
           contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
         }
-        if (base <= 8) {
+        if (base <= 8 && delta > 0) {
+          anchorOffset.value = 0;
+          return;
+        }
+        if (base === 0 && delta < 0) {
           anchorOffset.value = 0;
           return;
         }
@@ -697,7 +708,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           viewportHeight: viewportHeightSV.value,
         });
         anchorOffset.value = next;
-        scrollTo(animatedListRef, 0, next, false);
+        if (next !== base) {
+          scrollTo(animatedListRef, 0, next, false);
+        }
       },
     }),
     [
@@ -840,15 +853,15 @@ function LiveRow({
   children: ReactNode;
 }) {
   const [arrived] = useState(() => watching.current);
-  // Tool calls, thoughts and todo lists animate their own details with EaseHeight; keeping a
-  // second outer EaseHeight spring around them lags behind keepTop and makes the page jump.
-  // Ease them in once on live arrival, then leave them in normal flow.
+  // Tool calls, thoughts and todo lists animate their own details with EaseHeight; wrapping
+  // them in an outer EaseHeight keeps position:"absolute" heightManaged on Fabric so closing a
+  // live thinking block at the bottom of the list lags on JS onLayout ticks and jumps.
   const selfAnimated = kind === "tool_call" || kind === "thought" || kind === "todo_list";
-  if (selfAnimated && !arrived) {
+  if (selfAnimated) {
     return <Fragment>{children}</Fragment>;
   }
   return (
-    <EaseHeight pin="top" curve="follow" fromZero={arrived} unclipWhenSettled={selfAnimated}>
+    <EaseHeight pin="top" curve="follow" fromZero={arrived}>
       {children}
     </EaseHeight>
   );

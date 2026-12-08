@@ -1179,6 +1179,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const getToolCallGroup = useStableEvent((hostId: string) =>
       presentation.groupsByHostId.get(hostId),
     );
+    const renderGroupedToolCall = useCallback(
+      (call: Extract<StreamItem, { kind: "tool_call" }>, isLast: boolean) =>
+        renderSingleToolCallItem(call, isLast, GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT),
+      [renderSingleToolCallItem],
+    );
     const renderToolCallItem = useCallback(
       (
         layoutItem: StreamLayoutItem,
@@ -1196,23 +1201,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             expanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
             onExpandedChange={setToolCallGroupExpanded}
-            renderChildren={() =>
-              group.run.calls.map((call, index) => (
-                <React.Fragment key={call.id}>
-                  {renderSingleToolCallItem(
-                    call,
-                    index === group.run.calls.length - 1,
-                    GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT,
-                  )}
-                </React.Fragment>
-              ))
-            }
+            renderCall={renderGroupedToolCall}
           />
         );
       },
       [
         expandedToolCallGroupIds,
         getToolCallGroup,
+        renderGroupedToolCall,
         renderSingleToolCallItem,
         setToolCallGroupExpanded,
       ],

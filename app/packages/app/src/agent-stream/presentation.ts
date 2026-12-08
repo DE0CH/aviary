@@ -97,12 +97,27 @@ export function createStreamPresentation() {
       collapsedIsLatestTurnOpen !== isLatestTurnOpen ||
       collapsedExpandedHostIds !== input.expandedTurnHostIds
     ) {
-      collapsed = collapseTurns({
+      const sameStructure =
+        Boolean(collapsed) &&
+        collapsedSource === projection.tail &&
+        collapsedIsLatestTurnOpen === isLatestTurnOpen;
+      const prevTail = collapsed?.tail;
+      const nextCollapsed = collapseTurns({
         tail: projection.tail,
         isLatestTurnOpen,
         expandedHostIds: input.expandedTurnHostIds,
         getGroupedCalls: (itemId) => projection.groupsByHostId.get(itemId)?.run.calls,
       });
+      // Folded turn steps render inside TurnSummaryLine's ExpandableBadge details rather than
+      // splicing into tail, so toggling expandedHostIds alone preserves the exact tail elements.
+      // Keeping the previous tail array reference prevents FlatList.data from rebuilding on tap.
+      collapsed =
+        sameStructure &&
+        prevTail &&
+        prevTail.length === nextCollapsed.tail.length &&
+        prevTail.every((item, i) => item === nextCollapsed.tail[i])
+          ? { ...nextCollapsed, tail: prevTail }
+          : nextCollapsed;
       collapsedSource = projection.tail;
       collapsedIsLatestTurnOpen = isLatestTurnOpen;
       collapsedExpandedHostIds = input.expandedTurnHostIds;

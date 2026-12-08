@@ -3181,6 +3181,7 @@ export const en = {
       background_other: "{{count}} background tasks running",
       scheduled: "Next wakeup {{time}}",
       frozen: "Frozen in Time Machine",
+      frozenIdle: "Frozen while idle",
     },
     emptyList: "Your conversations will show here.",
     signOut: "Sign out",
@@ -3242,7 +3243,7 @@ export const en = {
       wakeNow: "Wake now",
       waking: "Waking…",
       wakeFailed: "Couldn't wake right now — try again in a moment.",
-      idlePlaceholder: "Conversation is frozen — send a message to wake",
+      idlePlaceholder: "Frozen while idle — send a message to wake",
     },
     shared: {
       loadFailed: "Couldn't open this conversation.",

@@ -389,8 +389,17 @@ describe("createNativeStreamStrategy", () => {
       onMomentumScrollBegin();
     });
 
+    // Non-tap beginAnchor (e.g. remount/relayout during active drag) must NOT clear the drag guard.
     act(() => {
       nativeState.lastRowAnchor?.beginAnchor();
+      nativeState.lastRowAnchor?.keepTop(50);
+      nativeState.lastRowAnchor?.endAnchor();
+    });
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    // Explicit user tap clears stuck momentum and seeds anchorOffset so keepTop anchors cleanly.
+    act(() => {
+      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
       nativeState.lastRowAnchor?.keepTop(50);
     });
     expect(scrollToSpy).toHaveBeenCalledTimes(1);
@@ -408,7 +417,7 @@ describe("createNativeStreamStrategy", () => {
         timeStamp: 200,
         nativeEvent: { contentOffset: { x: 0, y: 0 }, contentSize: { width: 390, height: 2080 }, layoutMeasurement: { width: 390, height: 700 } },
       });
-      nativeState.lastRowAnchor?.beginAnchor();
+      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
       nativeState.lastRowAnchor?.keepTopUnlessAtBottom(40);
     });
     // No extra scrollTo when at offset 0 for revealInPlace

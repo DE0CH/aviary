@@ -18,6 +18,7 @@ import {
   STATUS_INDICATOR_FILLED_DOT_SIZE,
 } from "@/utils/status-indicator-geometry";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
+import { shouldShowTimeMachineCard } from "@/yyc/time-machine-text";
 import { StatusRing } from "@/components/status-ring";
 import { DensityIcon } from "@/components/ui/density-icon";
 
@@ -26,7 +27,8 @@ const TITLE_LINE_HEIGHT = SIDEBAR_ROW_LINE_HEIGHT;
 const ThemedClock = withUnistyles(Clock);
 const ThemedSnowflake = withUnistyles(Snowflake);
 const scheduledColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const frozenColorMapping = (theme: Theme) => ({ color: theme.colors.statusDotRunning });
+const frozenTimeMachineColorMapping = (theme: Theme) => ({ color: theme.colors.statusDotRunning });
+const frozenIdleColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** The next wakeup's time as the list's label says it: the time today, the weekday and time on another day. */
 export function formatNextWakeup(at: Date, language: string, now: Date = new Date()): string {
@@ -72,13 +74,19 @@ export function WorkspaceStatusIndicator({
   }
 
   if (frozen && bucket !== "needs_input" && bucket !== "attention") {
+    // Active Time Machine waits (timed/condition wait, running turn, or actively thawing) stay
+    // blue; quiet idle auto-freeze uses a muted grey snowflake (Deyao, 2026-12-08, Option A).
+    const isTimeMachine = shouldShowTimeMachineCard(frozen, bucket === "running");
     return (
       <View
-        style={styles.workspaceStatusDot}
-        testID="workspace-status-indicator-frozen"
-        accessibilityLabel={t("conversation.listMarks.frozen")}
+        style={[styles.workspaceStatusDot, !isTimeMachine && styles.idleFrozenIcon]}
+        testID={isTimeMachine ? "workspace-status-indicator-frozen" : "workspace-status-indicator-frozen-idle"}
+        accessibilityLabel={t(isTimeMachine ? "conversation.listMarks.frozen" : "conversation.listMarks.frozenIdle")}
       >
-        <ThemedSnowflake size={STATUS_INDICATOR_ALERT_SIZE} uniProps={frozenColorMapping} />
+        <ThemedSnowflake
+          size={STATUS_INDICATOR_ALERT_SIZE}
+          uniProps={isTimeMachine ? frozenTimeMachineColorMapping : frozenIdleColorMapping}
+        />
       </View>
     );
   }
@@ -225,6 +233,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.foregroundExtraMuted,
     opacity: 0.3,
+  },
+  idleFrozenIcon: {
+    opacity: 0.78,
   },
   statusDotNeedsInput: {
     backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
