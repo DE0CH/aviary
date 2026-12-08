@@ -125,9 +125,12 @@ def run(root=YYC_AI, get=http_get, egress=EGRESS):
                 p = m.get("pricing") or {}
                 check(all(isinstance(p.get(k), (int, float)) and p[k] >= 0 for k in ("input", "cachedInput", "output")),
                       f"new stack: vertex model {m['id']} has USD/1M pricing (input, cachedInput, output)")
-                if m["id"] == "google/gemini-4-hydrogen":
+                if m["id"].startswith("google/gemini-4-"):
                     check("none" not in (m.get("thinking") or []),
-                          f"new stack: vertex model {m['id']} does not offer thinking level 'none' (Vertex returns 400)")
+                          f"new stack: vertex model {m['id']} does not offer thinking level 'none' (Gemini 4 reasoning is mandatory)")
+                if m["id"] == "google/gemini-4-carbon":
+                    check("max" not in (m.get("thinking") or []),
+                          f"new stack: vertex model {m['id']} does not offer thinking level 'max' (Carbon supports low/medium/high only)")
         routes = e["routes"]
         model = [r for r in routes if r["name"] == "model"]
         check(len(model) == 1 and "openrouter.ai" in model[0]["upstream"] and model[0].get("model") is True,
