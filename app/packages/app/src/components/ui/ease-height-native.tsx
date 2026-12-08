@@ -200,7 +200,7 @@ export function EaseHeight({
   }, [clipped, leaving, unclipWhenSettled]);
 
   const clipStyle = useAnimatedStyle(
-    () => (clipped ? { height: Math.max(0, height.value) } : {}),
+    () => (clipped ? { height: Math.max(0, height.value) } : { height: "auto" as const }),
     [clipped],
   );
 
@@ -220,11 +220,14 @@ export function EaseHeight({
   );
   return (
     <Animated.View
-      style={[clipped ? CLIP : null, style, clipStyle]}
+      style={[clipped ? CLIP : UNCLIPPED, style, clipped ? clipStyle : AUTO_HEIGHT]}
       pointerEvents={leaving ? "none" : "auto"}
       testID={testID}
     >
-      <View onLayout={onLayout} style={clipped ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : null}>
+      <View
+        onLayout={onLayout}
+        style={clipped ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : FLOW}
+      >
         {children}
       </View>
     </Animated.View>
@@ -232,5 +235,14 @@ export function EaseHeight({
 }
 
 const CLIP = { overflow: "hidden" } as const;
+const UNCLIPPED = { overflow: "visible" } as const;
+const AUTO_HEIGHT = { height: "auto" } as const;
 const PINNED_TOP = { position: "absolute", left: 0, right: 0, top: 0 } as const;
 const PINNED_BOTTOM = { position: "absolute", left: 0, right: 0, bottom: 0 } as const;
+const FLOW = {
+  position: "relative",
+  left: undefined,
+  right: undefined,
+  top: undefined,
+  bottom: undefined,
+} as const;

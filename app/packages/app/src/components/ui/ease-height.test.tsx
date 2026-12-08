@@ -14,6 +14,8 @@ interface RecordedAnimation {
 const animState = vi.hoisted(() => ({
   animations: [] as RecordedAnimation[],
   lastOnLayout: null as null | ((e: { nativeEvent: { layout: { height: number } } }) => void),
+  lastOuterStyle: null as unknown,
+  lastInnerStyle: null as unknown,
   sharedValues: [] as Array<{ value: number }>,
   reduceMotion: false,
 }));
@@ -22,12 +24,17 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     onLayout,
+    style,
     testID,
   }: React.PropsWithChildren<{
     onLayout?: (e: { nativeEvent: { layout: { height: number } } }) => void;
+    style?: unknown;
     testID?: string;
   }>) => {
-    if (onLayout) animState.lastOnLayout = onLayout;
+    if (onLayout) {
+      animState.lastOnLayout = onLayout;
+      animState.lastInnerStyle = style;
+    }
     return React.createElement("div", { "data-testid": testID }, children);
   },
 }));
@@ -36,14 +43,17 @@ vi.mock("react-native-reanimated", () => ({
   default: {
     View: ({
       children,
+      style,
       testID,
       pointerEvents,
-    }: React.PropsWithChildren<{ testID?: string; pointerEvents?: string }>) =>
-      React.createElement(
+    }: React.PropsWithChildren<{ style?: unknown; testID?: string; pointerEvents?: string }>) => {
+      animState.lastOuterStyle = style;
+      return React.createElement(
         "div",
         { "data-testid": testID, "data-pointer-events": pointerEvents },
         children,
-      ),
+      );
+    },
   },
   Easing: { out: (x: unknown) => x, cubic: {} },
   runOnJS: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
@@ -80,6 +90,8 @@ describe("EaseHeight (native)", () => {
     root = createRoot(container);
     animState.animations = [];
     animState.lastOnLayout = null;
+    animState.lastOuterStyle = null;
+    animState.lastInnerStyle = null;
     animState.sharedValues = [];
     animState.reduceMotion = false;
   });
@@ -313,6 +325,15 @@ describe("EaseHeight (native)", () => {
     act(() => {
       animState.animations[0]?.done?.(true);
     });
+    // Settling unclipped must explicitly reset Yoga height to "auto" and position to "relative"
+    // so Fabric doesn't retain the settled numeric height when nested children expand.
+    expect(animState.lastOuterStyle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ overflow: "visible" }),
+        expect.objectContaining({ height: "auto" }),
+      ]),
+    );
+    expect(animState.lastInnerStyle).toEqual(expect.objectContaining({ position: "relative" }));
     // Nested child opens while unclipped: layout updates to 320 without launching an outer spring
     act(() => {
       animState.lastOnLayout?.({ nativeEvent: { layout: { height: 320 } } });
@@ -327,6 +348,10 @@ describe("EaseHeight (native)", () => {
         </EaseHeight>,
       );
     });
+    expect(animState.lastOuterStyle).toEqual(
+      expect.arrayContaining([expect.objectContaining({ overflow: "hidden" })]),
+    );
+    expect(animState.lastInnerStyle).toEqual(expect.objectContaining({ position: "absolute" }));
     expect(animState.animations).toHaveLength(2);
     expect(animState.animations[1]?.to).toBe(0);
     act(() => {
