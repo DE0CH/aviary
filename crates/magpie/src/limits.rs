@@ -34,7 +34,7 @@ pub const UPLOAD_SESSION_RETENTION: Duration = Duration::from_hours(24);
 /// Minimum S3 multipart part size (5 MiB, S3 requirement for all non-final parts).
 pub const UPLOAD_SESSION_PART_MIN: usize = 5 << 20;
 /// Raw stored blobs larger than this stream straight from S3 instead of buffering in RAM / `moka` cache.
-pub const STREAM_DIRECT_THRESHOLD: i64 = 16 << 20;
+pub const STREAM_DIRECT_THRESHOLD: i64 = 64 << 20;
 /// Acked commands, `cc_ops` and `report_ids` are kept this long.
 pub const IDEMPOTENCY_RETENTION: Duration = Duration::from_hours(24);
 /// Sent-file staging rows (phase 1 of a snapshot) are kept this long.
