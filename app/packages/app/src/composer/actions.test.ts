@@ -1,4 +1,5 @@
 import type { SendImage } from "@/attachments/service";
+import { CHAT_FILE_UPLOAD_MAX_BYTES, RESUMABLE_UPLOAD_MIN_BYTES } from "@/attachments/upload-limit";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type {
@@ -1137,8 +1138,8 @@ describe("file upload preparation", () => {
             {
               fileName: "missing.bin",
               mimeType: "application/octet-stream",
+              ...(failure === "oversized" ? { size: CHAT_FILE_UPLOAD_MAX_BYTES + 1 } : {}),
               readBytes: async () => {
-                if (failure === "oversized") return new Uint8Array(50 * 1024 * 1024 + 1);
                 throw new Error("read failed");
               },
             },
@@ -1148,4 +1149,52 @@ describe("file upload preparation", () => {
       expect(sends).toBe(0);
     },
   );
+
+  it("streams large Blob attachments via uploadAssetResumable without calling readBytes", async () => {
+    const assetUpload = await import("@/yyc/asset-upload");
+    const spy = vi.spyOn(assetUpload, "uploadAssetResumable").mockResolvedValueOnce({
+      path: "uploads/u5/video.mp4",
+      name: "video.mp4",
+      size: RESUMABLE_UPLOAD_MIN_BYTES + 1024,
+      mimeType: "video/mp4",
+      uploadId: "u5",
+    });
+    const fakeBlob = { size: RESUMABLE_UPLOAD_MIN_BYTES + 1024 } as unknown as Blob;
+    let readBytesCalled = false;
+    try {
+      const uploaded = await uploadFileAttachments({
+        client: { sendAgentMessage: async () => {}, uploadFile: async () => ({}) as never },
+        files: [
+          {
+            fileName: "video.mp4",
+            mimeType: "video/mp4",
+            size: fakeBlob.size,
+            blob: fakeBlob,
+            readBytes: async () => {
+              readBytesCalled = true;
+              throw new Error("should not read whole blob into RAM");
+            },
+          },
+        ],
+      });
+      expect(readBytesCalled).toBe(false);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]?.[0]?.source).toEqual({ kind: "blob", blob: fakeBlob });
+      expect(uploaded).toEqual([
+        {
+          kind: "file",
+          attachment: {
+            type: "uploaded_file",
+            id: "uploads/u5/video.mp4",
+            fileName: "video.mp4",
+            mimeType: "video/mp4",
+            size: RESUMABLE_UPLOAD_MIN_BYTES + 1024,
+            path: "uploads/u5/video.mp4",
+          },
+        },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

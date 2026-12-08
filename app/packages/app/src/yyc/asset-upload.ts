@@ -122,6 +122,261 @@ export function uploadAsset(input: UploadAssetInput): Promise<UploadedAsset> {
   });
 }
 
+/**
+ * Chunk size for resumable chat uploads (`POST`/`PATCH` `/api/assets/uploads`): 50 MiB stays well under Cloudflare's
+ * 100 MB request cap and magpie's 64 MiB chunk ceiling, while 50 MiB × 10,000 S3 parts covers the full 500 GiB limit.
+ */
+export const CHAT_TUS_CHUNK_SIZE = 50 * 1024 * 1024;
+export const CHAT_TUS_RETRY_DELAYS = [0, 1000, 3000, 5000, 10000, 15000];
+
+export type ResumableUploadSource =
+  | { kind: "blob"; blob: Blob }
+  | { kind: "bytes"; bytes: Uint8Array }
+  | { kind: "slices"; size: number; readSlice: (start: number, end: number) => Promise<Uint8Array> };
+
+export interface ChatTusFileSource {
+  size: number;
+  slice(start: number, end: number): Promise<{ value: unknown; done: boolean }>;
+  close(): void;
+}
+
+export interface ChatTusFileReader {
+  openFile(input: unknown, chunkSize: number): Promise<ChatTusFileSource>;
+}
+
+export interface ChatTusUploadOptions {
+  endpoint: string;
+  chunkSize: number;
+  retryDelays: number[];
+  metadata: Record<string, string>;
+  headers?: Record<string, string>;
+  storeFingerprintForResuming?: boolean;
+  removeFingerprintOnSuccess?: boolean;
+  fileReader?: ChatTusFileReader;
+  onBeforeRequest?: (req: { getUnderlyingObject?: () => unknown }) => void;
+  onProgress?: (bytesUploaded: number, bytesTotal: number) => void;
+  onShouldRetry?: (err: unknown, retryAttempt: number, options: ChatTusUploadOptions) => boolean;
+  onError?: (err: unknown) => void;
+  onSuccess?: () => void;
+}
+
+export interface ChatTusUploadHandle {
+  url: string | null;
+  start(): void;
+  abort(shouldTerminate?: boolean): Promise<void> | void;
+}
+
+export type ChatTusUploadFactory = (file: unknown, options: ChatTusUploadOptions) => ChatTusUploadHandle;
+
+export interface UploadAssetResumableInput {
+  fileName: string;
+  mimeType: string;
+  source: ResumableUploadSource;
+  onProgress?: (progress: UploadProgress) => void;
+  signal?: AbortSignal;
+  /** For tests. */
+  createUpload?: ChatTusUploadFactory;
+  fetchImpl?: typeof fetch;
+}
+
+function tusResponseStatus(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const orig = (err as { originalResponse?: { getStatus?: () => number } }).originalResponse;
+  if (orig && typeof orig.getStatus === "function") {
+    const s = orig.getStatus();
+    if (typeof s === "number" && Number.isFinite(s)) return s;
+  }
+  return null;
+}
+
+function tusErrorMessage(err: unknown): string {
+  if (err && typeof err === "object") {
+    const orig = (err as { originalResponse?: { getBody?: () => string } }).originalResponse;
+    const raw = orig?.getBody?.();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (parsed?.error) return parsed.error;
+      } catch {
+        // fall through to Error.message
+      }
+    }
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return "Upload failed.";
+}
+
+function buildCustomFileReader(source: Exclude<ResumableUploadSource, { kind: "blob" }>): ChatTusFileReader {
+  if (source.kind === "bytes") {
+    const { bytes } = source;
+    return {
+      openFile: async () => ({
+        size: bytes.byteLength,
+        slice: async (start: number, end: number) => {
+          const clampedEnd = Math.min(end, bytes.byteLength);
+          return {
+            value: bytes.subarray(start, clampedEnd),
+            done: clampedEnd >= bytes.byteLength,
+          };
+        },
+        close: () => {},
+      }),
+    };
+  }
+  const { size, readSlice } = source;
+  return {
+    openFile: async () => ({
+      size,
+      slice: async (start: number, end: number) => {
+        const clampedEnd = Math.min(end, size);
+        const value = await readSlice(start, clampedEnd);
+        return { value, done: clampedEnd >= size };
+      },
+      close: () => {},
+    }),
+  };
+}
+
+/**
+ * Resumable chunked chat upload via tus v1.0.0 (`/api/assets/uploads`). Streams chunks directly from a `Blob` or
+ * native slice reader without buffering the whole file in memory, retries transient failures/409 offset mismatches,
+ * and fetches the completed attachment descriptor once the final chunk lands.
+ */
+export async function uploadAssetResumable(input: UploadAssetResumableInput): Promise<UploadedAsset> {
+  if (input.signal?.aborted) {
+    throw new DOMException("Upload cancelled.", "AbortError");
+  }
+
+  const fileInput = input.source.kind === "blob" ? input.source.blob : new Uint8Array(0);
+  const fileReader = input.source.kind === "blob" ? undefined : buildCustomFileReader(input.source);
+  const fetchFn = input.fetchImpl ?? fetch;
+
+  const uploadUrl = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let handle: ChatTusUploadHandle | null = null;
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const finishResolve = (url: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(url);
+    };
+
+    const options: ChatTusUploadOptions = {
+      endpoint: apiUrl("/api/assets/uploads"),
+      chunkSize: CHAT_TUS_CHUNK_SIZE,
+      retryDelays: CHAT_TUS_RETRY_DELAYS,
+      storeFingerprintForResuming: false,
+      removeFingerprintOnSuccess: true,
+      headers: { ...accessHeaders() },
+      metadata: {
+        filename: input.fileName,
+        filetype: input.mimeType || "application/octet-stream",
+      },
+      ...(fileReader ? { fileReader } : {}),
+      onBeforeRequest: (req) => {
+        const xhr = req.getUnderlyingObject?.() as { withCredentials?: boolean } | undefined;
+        if (xhr && "withCredentials" in xhr) {
+          xhr.withCredentials = true;
+        }
+      },
+      onProgress: (bytesUploaded, bytesTotal) => {
+        input.onProgress?.({ sent: bytesUploaded, total: bytesTotal });
+      },
+      onShouldRetry: (err) => {
+        if (input.signal?.aborted) return false;
+        const status = tusResponseStatus(err);
+        if (
+          status !== null &&
+          status >= 400 &&
+          status < 500 &&
+          status !== 409 &&
+          status !== 408 &&
+          status !== 429
+        ) {
+          return false;
+        }
+        return true;
+      },
+      onError: (err) => {
+        if (input.signal?.aborted) {
+          finishReject(new DOMException("Upload cancelled.", "AbortError"));
+          return;
+        }
+        finishReject(new Error(tusErrorMessage(err)));
+      },
+      onSuccess: () => {
+        if (!handle?.url) {
+          finishReject(new Error("Upload failed."));
+          return;
+        }
+        finishResolve(handle.url);
+      },
+    };
+
+    const onAbort = () => {
+      if (handle) void handle.abort(true);
+      finishReject(new DOMException("Upload cancelled.", "AbortError"));
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const startUpload = async () => {
+      try {
+        if (input.createUpload) {
+          handle = input.createUpload(fileInput, options);
+        } else {
+          const tus = await import("tus-js-client");
+          handle = new tus.Upload(
+            fileInput as ConstructorParameters<typeof tus.Upload>[0],
+            options as unknown as ConstructorParameters<typeof tus.Upload>[1],
+          ) as unknown as ChatTusUploadHandle;
+        }
+        if (input.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        handle.start();
+      } catch (err) {
+        finishReject(err);
+      }
+    };
+    void startUpload();
+  });
+
+  const resolvedUrl = /^https?:\/\//i.test(uploadUrl) ? uploadUrl : apiUrl(uploadUrl);
+  const resp = await fetchFn(resolvedUrl, {
+    method: "GET",
+    credentials: "include",
+    headers: { ...accessHeaders() },
+    signal: input.signal,
+  });
+  interface UploadSessionResponseBody {
+    attachments?: Array<{ path: string; name: string; size: number; mimeType: string; uploadId?: string }>;
+    error?: string;
+  }
+  let body: UploadSessionResponseBody | null = null;
+  try {
+    body = (await resp.json()) as UploadSessionResponseBody | null;
+  } catch {
+    body = null;
+  }
+  const stored = body?.attachments?.[0];
+  if (!resp.ok || !stored) {
+    throw new Error(body?.error ?? "Upload failed.");
+  }
+  return {
+    path: stored.path,
+    name: stored.name,
+    size: stored.size,
+    mimeType: stored.mimeType,
+    ...(stored.uploadId ? { uploadId: stored.uploadId } : {}),
+  };
+}
+
 /** The bytes of a picture kept in the app's attachment store. */
 async function attachmentBytes(attachment: AttachmentMetadata): Promise<Uint8Array> {
   const store = await getAttachmentStore();

@@ -40,6 +40,8 @@ export function droppedItemsToSelectedFiles(
       files.push({
         fileName: file.name,
         mimeType: file.type || getMimeTypeFromPath(file.name),
+        size: file.size,
+        blob: file,
         readBytes: async () => new Uint8Array(await file.arrayBuffer()),
       });
       continue;
