@@ -11,10 +11,6 @@ const badges = vi.hoisted(() => ({ last: null as null | Record<string, unknown> 
 vi.mock("react-native", () => ({
   ScrollView: ({ children }: React.PropsWithChildren) => React.createElement("div", null, children),
 }));
-vi.mock("react-native-gesture-handler", () => ({
-  ScrollView: ({ children }: React.PropsWithChildren) => React.createElement("div", null, children),
-}));
-vi.mock("@/constants/platform", () => ({ isWeb: false }));
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: { create: () => ({}) },
 }));
