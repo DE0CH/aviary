@@ -61,6 +61,14 @@ export function EaseHeight({
   const height = useSharedValue(0);
   const lastReportedHeight = useSharedValue(0);
   const [clipped, setClipped] = useState(fromZero);
+  // Once Reanimated writes a numeric `height` to this Fabric ShadowNode, keep managing height
+  // through `height.value` (even after `unclipWhenSettled` turns clipping off) because Fabric's
+  // animated-prop commit hook retains the last numeric height when `height` is omitted or "auto".
+  const [heightManaged, setHeightManaged] = useState(fromZero);
+  const enableClip = () => {
+    setClipped(true);
+    setHeightManaged(true);
+  };
   const first = useRef(true);
   const measuredHeightRef = useRef<number | null>(null);
   const leavingRef = useRef(leaving);
@@ -156,12 +164,12 @@ export function EaseHeight({
       // (and row-anchor keepTop deltas) in sync even when the outer wrapper is already unclipped.
       animGenRef.current += 1;
       height.value = Math.max(0, nextHeight);
-      if (!clipped && !unclipWhenSettled) setClipped(true);
+      if (!clipped && !unclipWhenSettled) enableClip();
       return;
     }
     if (unclipWhenSettled && !first.current && !clipped) {
-      // Unclipped in normal flow: silently keep height/lastReportedHeight synced so a later close
-      // (leaving=true) starts from the exact current height without emitting a duplicate keepTop delta.
+      // Settled unclipped: update height.value directly (without launching an outer spring or
+      // emitting a duplicate keepTop delta) so Fabric grows/shrinks with nested content.
       const clamped = Math.max(0, nextHeight);
       lastReportedHeight.value = clamped;
       height.value = clamped;
@@ -171,7 +179,7 @@ export function EaseHeight({
       return;
     }
     go(nextHeight);
-    if (!clipped && !unclipWhenSettled) setClipped(true);
+    if (!clipped && !unclipWhenSettled) enableClip();
   };
 
   useLayoutEffect(() => {
@@ -183,7 +191,7 @@ export function EaseHeight({
         const start = Math.max(0, measuredHeightRef.current);
         lastReportedHeight.value = start;
         height.value = start;
-        setClipped(true);
+        enableClip();
       }
       go(0, true);
     } else if (wasLeaving && measuredHeightRef.current !== null) {
@@ -200,8 +208,8 @@ export function EaseHeight({
   }, [clipped, leaving, unclipWhenSettled]);
 
   const clipStyle = useAnimatedStyle(
-    () => (clipped ? { height: Math.max(0, height.value) } : { height: "auto" as const }),
-    [clipped],
+    () => (heightManaged ? { height: Math.max(0, height.value) } : {}),
+    [heightManaged],
   );
 
   useAnimatedReaction(
@@ -220,13 +228,13 @@ export function EaseHeight({
   );
   return (
     <Animated.View
-      style={[clipped ? CLIP : UNCLIPPED, style, clipped ? clipStyle : AUTO_HEIGHT]}
+      style={[clipped ? CLIP : UNCLIPPED, style, clipStyle]}
       pointerEvents={leaving ? "none" : "auto"}
       testID={testID}
     >
       <View
         onLayout={onLayout}
-        style={clipped ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : FLOW}
+        style={heightManaged ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : null}
       >
         {children}
       </View>
@@ -236,13 +244,5 @@ export function EaseHeight({
 
 const CLIP = { overflow: "hidden" } as const;
 const UNCLIPPED = { overflow: "visible" } as const;
-const AUTO_HEIGHT = { height: "auto" } as const;
 const PINNED_TOP = { position: "absolute", left: 0, right: 0, top: 0 } as const;
 const PINNED_BOTTOM = { position: "absolute", left: 0, right: 0, bottom: 0 } as const;
-const FLOW = {
-  position: "relative",
-  left: undefined,
-  right: undefined,
-  top: undefined,
-  bottom: undefined,
-} as const;

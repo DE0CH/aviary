@@ -325,20 +325,18 @@ describe("EaseHeight (native)", () => {
     act(() => {
       animState.animations[0]?.done?.(true);
     });
-    // Settling unclipped must explicitly reset Yoga height to "auto" and position to "relative"
-    // so Fabric doesn't retain the settled numeric height when nested children expand.
+    // Settling unclipped removes overflow clipping while keeping height driven by height.value
+    // so Fabric updates height immediately when nested children grow instead of freezing at 140.
     expect(animState.lastOuterStyle).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ overflow: "visible" }),
-        expect.objectContaining({ height: "auto" }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ overflow: "visible" })]),
     );
-    expect(animState.lastInnerStyle).toEqual(expect.objectContaining({ position: "relative" }));
-    // Nested child opens while unclipped: layout updates to 320 without launching an outer spring
+    expect(animState.lastInnerStyle).toEqual(expect.objectContaining({ position: "absolute" }));
+    // Nested child opens while unclipped: height.value tracks 320 directly without an outer spring
     act(() => {
       animState.lastOnLayout?.({ nativeEvent: { layout: { height: 320 } } });
     });
     expect(animState.animations).toHaveLength(1);
+    expect(animState.sharedValues.at(-2)?.value).toBe(320);
 
     // Closing starts cleanly from 320 -> 0 and calls onLeft when settled
     act(() => {

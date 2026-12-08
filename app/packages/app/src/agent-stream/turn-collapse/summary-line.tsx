@@ -66,7 +66,6 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
       onToggle={toggle}
       renderDetails={renderDetails}
       borderlessWhenExpanded
-      unclipWhenSettled
     />
   );
 });
