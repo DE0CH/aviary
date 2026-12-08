@@ -2287,15 +2287,15 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           onAnimatingChange={rowAnchor ? setAnchored : undefined}
           followLayoutImmediately={childAnimating}
         >
-          <Pressable
+          <View
             ref={detailWrapperRef}
             style={detailWrapperStyle}
-            onHoverIn={handleDetailHoverIn}
-            onHoverOut={handleDetailHoverOut}
+            onPointerEnter={isWeb && onDetailHoverChange ? handleDetailHoverIn : undefined}
+            onPointerLeave={isWeb && onDetailHoverChange ? handleDetailHoverOut : undefined}
           >
             {/* Nested badges pre-lock the anchor on tap, while only this outermost box feeds keepTop deltas. */}
             <RowAnchorContext.Provider value={nestedRowAnchor}>{detailContent}</RowAnchorContext.Provider>
-          </Pressable>
+          </View>
         </EaseHeight>
       ) : null}
     </View>
