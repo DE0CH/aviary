@@ -1,6 +1,10 @@
 import type { UploadProgress } from "@/yyc/upload-progress";
 import type { SelectedFile } from "@/attachments/selected-file";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import {
+  CHAT_FILE_UPLOAD_MAX_BYTES,
+  CHAT_FILE_UPLOAD_MAX_LABEL,
+  RESUMABLE_UPLOAD_MIN_BYTES,
+} from "@/attachments/upload-limit";
 import type { SendImage } from "@/attachments/service";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
@@ -132,30 +136,94 @@ export async function uploadFileAttachments(input: {
   onProgress?: (index: number, progress: UploadProgress) => void;
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
-  const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
+  type PreparedFile =
+    | { kind: "small"; fileName: string; mimeType: string; bytes: Uint8Array }
+    | {
+        kind: "resumable";
+        fileName: string;
+        mimeType: string;
+        source:
+          | { kind: "blob"; blob: Blob }
+          | { kind: "bytes"; bytes: Uint8Array }
+          | { kind: "slices"; size: number; readSlice: (start: number, end: number) => Promise<Uint8Array> };
+      };
+  const prepared: PreparedFile[] = [];
 
   for (const file of input.files) {
-    const bytes = await file.readBytes();
-    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
+    const knownSize = file.blob ? file.blob.size : file.size;
+    if (knownSize !== undefined && knownSize > CHAT_FILE_UPLOAD_MAX_BYTES) {
       throw new Error(
-        i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: file.fileName }),
+        i18n.t("composer.errors.fileTooLarge", {
+          size: CHAT_FILE_UPLOAD_MAX_LABEL,
+          fileName: file.fileName,
+        }),
       );
     }
-    prepared.push({
-      fileName: file.fileName,
-      mimeType: file.mimeType,
-      bytes,
-    });
+
+    // Stream large files directly from Blob / native slice reader without buffering the whole file in RAM.
+    if (file.blob && file.blob.size > RESUMABLE_UPLOAD_MIN_BYTES) {
+      prepared.push({
+        kind: "resumable",
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        source: { kind: "blob", blob: file.blob },
+      });
+      continue;
+    }
+    if (file.readSlice && knownSize !== undefined && knownSize > RESUMABLE_UPLOAD_MIN_BYTES) {
+      prepared.push({
+        kind: "resumable",
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        source: { kind: "slices", size: knownSize, readSlice: file.readSlice },
+      });
+      continue;
+    }
+
+    const bytes = await file.readBytes();
+    if (bytes.byteLength > CHAT_FILE_UPLOAD_MAX_BYTES) {
+      throw new Error(
+        i18n.t("composer.errors.fileTooLarge", {
+          size: CHAT_FILE_UPLOAD_MAX_LABEL,
+          fileName: file.fileName,
+        }),
+      );
+    }
+    if (bytes.byteLength > RESUMABLE_UPLOAD_MIN_BYTES) {
+      prepared.push({
+        kind: "resumable",
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        source: { kind: "bytes", bytes },
+      });
+    } else {
+      prepared.push({
+        kind: "small",
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        bytes,
+      });
+    }
   }
 
   // Files go to the server's upload route, which keeps them for the turn that sends them (docs/paseo-ui.md)
-  const { uploadAsset } = await import("@/yyc/asset-upload");
+  const { uploadAsset, uploadAssetResumable } = await import("@/yyc/asset-upload");
   for (const [index, file] of prepared.entries()) {
-    const stored = await uploadAsset({
-      ...file,
-      kind: "file",
-      onProgress: (progress) => input.onProgress?.(index, progress),
-    });
+    const stored =
+      file.kind === "small"
+        ? await uploadAsset({
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            bytes: file.bytes,
+            kind: "file",
+            onProgress: (progress) => input.onProgress?.(index, progress),
+          })
+        : await uploadAssetResumable({
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            source: file.source,
+            onProgress: (progress) => input.onProgress?.(index, progress),
+          });
     result.push({
       kind: "file",
       attachment: {

@@ -11,7 +11,7 @@ import { createContext, useContext } from "react";
 
 export interface RowAnchor {
   /** Mark a row height animation active (locks the UI-thread anchor and pauses maintainVisibleContentPosition). */
-  beginAnchor: () => void;
+  beginAnchor: (options?: { userTap?: boolean }) => void;
   /** Mark a row height animation settled. */
   endAnchor: () => void;
   /** Scroll by this frame's change of a row's height (a worklet, on the UI thread). */

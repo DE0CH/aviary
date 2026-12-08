@@ -101,7 +101,12 @@ describe("EaseHeight (native)", () => {
     container.remove();
   });
 
-  it("reverses smoothly when re-opened mid-close without firing onLeft", () => {
+  const flushRaf = () =>
+    act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    });
+
+  it("reverses smoothly when re-opened mid-close without firing onLeft", async () => {
     const onLeft = vi.fn();
     const animatingChanges: boolean[] = [];
 
@@ -145,6 +150,7 @@ describe("EaseHeight (native)", () => {
         </EaseHeight>,
       );
     });
+    await flushRaf();
     expect(animState.animations).toHaveLength(2);
     expect(animState.animations[1]?.to).toBe(0);
     // Still continuously animating (anchor stayed locked)
@@ -192,7 +198,7 @@ describe("EaseHeight (native)", () => {
     expect(onLeft).not.toHaveBeenCalled();
   });
 
-  it("calls onLeft once a close animation finishes undisturbed", () => {
+  it("calls onLeft once a close animation finishes undisturbed", async () => {
     const onLeft = vi.fn();
 
     act(() => {
@@ -216,6 +222,7 @@ describe("EaseHeight (native)", () => {
         </EaseHeight>,
       );
     });
+    await flushRaf();
     expect(animState.animations[1]?.to).toBe(0);
     act(() => {
       animState.animations[1]?.done?.(true);
@@ -310,7 +317,49 @@ describe("EaseHeight (native)", () => {
     expect(animState.sharedValues.at(-2)?.value).toBe(220);
   });
 
-  it("re-clips from the latest unclipped height when leaving flips true after unclipWhenSettled", () => {
+  it("releases animating flag without leaking when followLayoutImmediately interrupts an in-flight spring", () => {
+    const animatingChanges: boolean[] = [];
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving={false}
+          followLayoutImmediately={false}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+        >
+          <span>outer</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 120 } } });
+    });
+    expect(animatingChanges).toEqual([true]);
+
+    // Nested child starts animating before outer spring settles.
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="top"
+          curve="open"
+          fromZero
+          leaving={false}
+          followLayoutImmediately
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+        >
+          <span>outer</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 200 } } });
+    });
+    expect(animatingChanges).toEqual([true, false]);
+  });
+
+  it("re-clips from the latest unclipped height when leaving flips true after unclipWhenSettled", async () => {
     const onLeft = vi.fn();
     act(() => {
       root.render(
@@ -350,6 +399,7 @@ describe("EaseHeight (native)", () => {
       expect.arrayContaining([expect.objectContaining({ overflow: "hidden" })]),
     );
     expect(animState.lastInnerStyle).toEqual(expect.objectContaining({ position: "absolute" }));
+    await flushRaf();
     expect(animState.animations).toHaveLength(2);
     expect(animState.animations[1]?.to).toBe(0);
     act(() => {

@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { uploadAsset, type UploadXhr } from "./asset-upload";
+import {
+  CHAT_TUS_CHUNK_SIZE,
+  CHAT_TUS_RETRY_DELAYS,
+  uploadAsset,
+  uploadAssetResumable,
+  type ChatTusUploadHandle,
+  type ChatTusUploadOptions,
+  type UploadXhr,
+} from "./asset-upload";
 import { UPLOAD_KEPT_MS, uploadFraction, uploadStillKept } from "./upload-progress";
 
 class FakeXhr implements UploadXhr {
@@ -149,5 +157,174 @@ describe("uploadStillKept", () => {
     expect(uploadStillKept(undefined, 0)).toBe(false);
     expect(uploadStillKept(0, UPLOAD_KEPT_MS - 1)).toBe(true);
     expect(uploadStillKept(0, UPLOAD_KEPT_MS)).toBe(false);
+  });
+});
+
+class FakeChatTusUpload implements ChatTusUploadHandle {
+  url: string | null = "/api/assets/uploads/sess-1";
+  started = 0;
+  aborted: boolean[] = [];
+  constructor(
+    readonly file: unknown,
+    readonly opts: ChatTusUploadOptions,
+  ) {}
+  start() {
+    this.started++;
+  }
+  abort(shouldTerminate?: boolean) {
+    this.aborted.push(Boolean(shouldTerminate));
+  }
+}
+
+describe("uploadAssetResumable", () => {
+  it("streams a Blob with 50 MiB chunks, reports progress, and reads the final attachment descriptor", async () => {
+    let created: FakeChatTusUpload | null = null;
+    const progress: Array<{ sent: number; total: number }> = [];
+    const fetched: Array<{ url: string; init?: RequestInit }> = [];
+    const blob = new Blob([new Uint8Array([9, 8, 7, 6])], { type: "video/mp4" });
+
+    const promise = uploadAssetResumable({
+      fileName: "edit.mp4",
+      mimeType: "video/mp4",
+      source: { kind: "blob", blob },
+      onProgress: (p) => progress.push(p),
+      createUpload: (file, opts) => {
+        created = new FakeChatTusUpload(file, opts);
+        return created;
+      },
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        fetched.push({ url: String(url), init });
+        return new Response(
+          JSON.stringify({
+            attachments: [
+              { path: "uploads/u9/edit.mp4", name: "edit.mp4", size: 4, mimeType: "video/mp4", uploadId: "u9" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(created).not.toBeNull();
+    const tus = created!;
+    expect(tus.started).toBe(1);
+    expect(tus.file).toBe(blob);
+    expect(tus.opts.fileReader).toBeUndefined();
+    expect(tus.opts.endpoint).toMatch(/\/api\/assets\/uploads$/);
+    expect(tus.opts.chunkSize).toBe(CHAT_TUS_CHUNK_SIZE);
+    expect(CHAT_TUS_CHUNK_SIZE).toBe(50 * 1024 * 1024);
+    expect(tus.opts.retryDelays).toEqual(CHAT_TUS_RETRY_DELAYS);
+    expect(tus.opts.metadata).toEqual({ filename: "edit.mp4", filetype: "video/mp4" });
+
+    // Retries 409/5xx/network errors, refuses permanent 4xx like 413
+    expect(tus.opts.onShouldRetry?.({ originalResponse: { getStatus: () => 409 } }, 1, tus.opts)).toBe(true);
+    expect(tus.opts.onShouldRetry?.({ originalResponse: { getStatus: () => 503 } }, 1, tus.opts)).toBe(true);
+    expect(tus.opts.onShouldRetry?.({ originalResponse: { getStatus: () => 413 } }, 1, tus.opts)).toBe(false);
+
+    tus.opts.onProgress?.(2, 4);
+    tus.opts.onProgress?.(4, 4);
+    tus.opts.onSuccess?.();
+
+    await expect(promise).resolves.toEqual({
+      path: "uploads/u9/edit.mp4",
+      name: "edit.mp4",
+      size: 4,
+      mimeType: "video/mp4",
+      uploadId: "u9",
+    });
+    expect(progress).toEqual([
+      { sent: 2, total: 4 },
+      { sent: 4, total: 4 },
+    ]);
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0]?.url).toMatch(/\/api\/assets\/uploads\/sess-1$/);
+    expect(fetched[0]?.init?.credentials).toBe("include");
+  });
+
+  it("streams custom native slices through a custom fileReader without allocating a Blob", async () => {
+    let created: FakeChatTusUpload | null = null;
+    const data = new Uint8Array([10, 20, 30, 40, 50]);
+    const sliceCalls: Array<[number, number]> = [];
+
+    const promise = uploadAssetResumable({
+      fileName: "raw.mov",
+      mimeType: "video/quicktime",
+      source: {
+        kind: "slices",
+        size: data.byteLength,
+        readSlice: async (start, end) => {
+          sliceCalls.push([start, end]);
+          return data.subarray(start, end);
+        },
+      },
+      createUpload: (file, opts) => {
+        created = new FakeChatTusUpload(file, opts);
+        return created;
+      },
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            attachments: [{ path: "uploads/u10/raw.mov", name: "raw.mov", size: 5, mimeType: "video/quicktime" }],
+          }),
+          { status: 200 },
+        )) as typeof fetch,
+    });
+
+    await new Promise<void>((r) => setTimeout(r, 0));
+    const reader = created!.opts.fileReader!;
+    const source = await reader.openFile(null, 3);
+    expect(source.size).toBe(5);
+    const first = await source.slice(0, 3);
+    expect(first).toEqual({ value: new Uint8Array([10, 20, 30]), done: false });
+    const second = await source.slice(3, 6);
+    expect(second).toEqual({ value: new Uint8Array([40, 50]), done: true });
+    expect(sliceCalls).toEqual([
+      [0, 3],
+      [3, 5],
+    ]);
+
+    created!.opts.onSuccess?.();
+    await expect(promise).resolves.toMatchObject({ path: "uploads/u10/raw.mov" });
+  });
+
+  it("extracts the server's localized error sentence on failure", async () => {
+    let created: FakeChatTusUpload | null = null;
+    const promise = uploadAssetResumable({
+      fileName: "huge.mov",
+      mimeType: "video/quicktime",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2]) },
+      createUpload: (file, opts) => {
+        created = new FakeChatTusUpload(file, opts);
+        return created;
+      },
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    created!.opts.onError?.({
+      originalResponse: {
+        getStatus: () => 413,
+        getBody: () => JSON.stringify({ error: "檔案太大。" }),
+      },
+    });
+    await expect(promise).rejects.toThrow("檔案太大。");
+  });
+
+  it("aborts and terminates the tus session when the AbortSignal fires", async () => {
+    let created: FakeChatTusUpload | null = null;
+    const ac = new AbortController();
+    const promise = uploadAssetResumable({
+      fileName: "clip.mp4",
+      mimeType: "video/mp4",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2]) },
+      signal: ac.signal,
+      createUpload: (file, opts) => {
+        created = new FakeChatTusUpload(file, opts);
+        return created;
+      },
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    ac.abort();
+    await expect(promise).rejects.toThrow("Upload cancelled.");
+    expect(created!.aborted).toEqual([true]);
   });
 });

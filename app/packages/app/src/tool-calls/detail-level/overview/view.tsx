@@ -4,6 +4,7 @@ import { Wrench } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { IndentRail } from "@/components/indent-rail";
 import { ExpandableBadge } from "@/components/message";
+import type { StreamItem } from "@/types/stream";
 import { useOverviewSummaryLabel } from "./label";
 import type { OverviewToolCallGroup } from "./model";
 
@@ -12,6 +13,10 @@ interface OverviewGroupProps {
   expanded: boolean;
   isLastInSequence: boolean;
   onExpandedChange: (groupId: string, expanded: boolean) => void;
+  renderCall?: (
+    call: Extract<StreamItem, { kind: "tool_call" }>,
+    isLast: boolean,
+  ) => ReactNode;
   renderChildren?: () => ReactNode;
   children?: ReactNode;
 }
@@ -23,6 +28,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   expanded,
   isLastInSequence,
   onExpandedChange,
+  renderCall,
   renderChildren,
   children,
 }: OverviewGroupProps) {
@@ -44,10 +50,20 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
         showsVerticalScrollIndicator
         onContentSizeChange={group.isLoading ? scrollToLatest : undefined}
       >
-        <IndentRail>{renderChildren ? renderChildren() : children}</IndentRail>
+        <IndentRail>
+          {renderCall
+            ? group.run.calls.map((call, index) => (
+                <React.Fragment key={call.id}>
+                  {renderCall(call, index === group.run.calls.length - 1)}
+                </React.Fragment>
+              ))
+            : renderChildren
+              ? renderChildren()
+              : children}
+        </IndentRail>
       </ScrollView>
     ),
-    [children, group.isLoading, renderChildren, scrollToLatest],
+    [children, group.isLoading, group.run.calls, renderCall, renderChildren, scrollToLatest],
   );
 
   // Opens in place on every screen, as a single tool call does (Deyao, 2026-11-20: no bottom sheet on a phone)

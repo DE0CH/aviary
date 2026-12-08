@@ -84,6 +84,28 @@ describe("the conversation list's status spot", () => {
     );
   });
 
+  it("shows a blue snowflake for Time Machine waits and a grey snowflake for idle auto-freeze", () => {
+    const tmSlot = mount(
+      <WorkspaceStatusIndicator
+        bucket="done"
+        frozen={{ since: new Date(), until: inTwoHours(), detail: "CI run #42", phase: "frozen", wakingSince: null }}
+        workspaceKind="directory"
+      />,
+    );
+    expect(tmSlot.dataset.testid).toBe("workspace-status-indicator-frozen");
+    expect(tmSlot.getAttribute("aria-label")).toBe("Frozen in Time Machine");
+
+    const idleSlot = mount(
+      <WorkspaceStatusIndicator
+        bucket="done"
+        frozen={{ since: new Date(), until: null, detail: null, phase: "frozen", wakingSince: null }}
+        workspaceKind="directory"
+      />,
+    );
+    expect(idleSlot.dataset.testid).toBe("workspace-status-indicator-frozen-idle");
+    expect(idleSlot.getAttribute("aria-label")).toBe("Frozen while idle");
+  });
+
   it("speaks the person's language", async () => {
     await testI18n.changeLanguage("zh-HK");
     const slot = mount(<WorkspaceStatusIndicator bucket="done" backgroundTasks={2} workspaceKind="directory" />);

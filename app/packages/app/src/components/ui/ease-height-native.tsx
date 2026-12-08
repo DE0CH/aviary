@@ -101,9 +101,17 @@ export function EaseHeight({
   const onCloseSettled = (gen: number) => {
     if (gen !== animGenRef.current) return;
     isAnimatingRef.current = false;
-    onAnimatingChangeRef.current?.(false);
     if (leavingRef.current) {
-      onLeftRef.current?.();
+      // Unmount first via onLeft() while the list anchor stays held (maintainVisibleContentPosition
+      // stays disabled across the unmount commit). Callers with an outer anchor release it on the
+      // next frame after unmount; callers without onLeft release immediately.
+      if (onLeftRef.current) {
+        onLeftRef.current();
+      } else {
+        onAnimatingChangeRef.current?.(false);
+      }
+    } else {
+      onAnimatingChangeRef.current?.(false);
     }
   };
 
@@ -162,6 +170,11 @@ export function EaseHeight({
       // A nested EaseHeight is driving the motion; track the measured outer height directly so we
       // don't launch a second cascading spring on every layout tick at 120 Hz, and keep height.value
       // (and row-anchor keepTop deltas) in sync even when the outer wrapper is already unclipped.
+      // Release our own animating flag if an outer spring was still in flight so activeAnchorsRef
+      // can never leak when animGenRef invalidates its onOpenSettled callback.
+      if (isAnimatingRef.current) {
+        setAnimating(false);
+      }
       animGenRef.current += 1;
       height.value = Math.max(0, nextHeight);
       if (!clipped && !unclipWhenSettled) enableClip();
@@ -185,6 +198,7 @@ export function EaseHeight({
   useLayoutEffect(() => {
     const wasLeaving = leavingRef.current;
     leavingRef.current = leaving;
+    let closeRaf: number | null = null;
     if (leaving) {
       if (!clipped && measuredHeightRef.current !== null) {
         // Re-clip from the exact settled height before springing closed.
@@ -193,11 +207,29 @@ export function EaseHeight({
         height.value = start;
         enableClip();
       }
-      go(0, true);
+      // Defer frame 1 of the close spring by one animation frame so Fabric commits
+      // maintainVisibleContentPosition=undefined (set synchronously on tap) before any height
+      // shrink reaches RCTScrollViewComponentView — matching how opens wait for onLayout.
+      if (reduceMotion) {
+        go(0, true);
+      } else {
+        setAnimating(true);
+        closeRaf = requestAnimationFrame(() => {
+          closeRaf = null;
+          if (leavingRef.current) {
+            go(0, true);
+          }
+        });
+      }
     } else if (wasLeaving && measuredHeightRef.current !== null) {
       // Interrupted mid-close (re-opened before unmount): immediately reverse from current height.
       go(measuredHeightRef.current, false);
     }
+    return () => {
+      if (closeRaf !== null) {
+        cancelAnimationFrame(closeRaf);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when leaving toggles
   }, [leaving]);
 
@@ -224,7 +256,7 @@ export function EaseHeight({
       lastReportedHeight.value = now;
       if (onHeightDelta && delta !== 0) onHeightDelta(delta);
     },
-    [fromZero],
+    [fromZero, onHeightDelta],
   );
   return (
     <Animated.View
