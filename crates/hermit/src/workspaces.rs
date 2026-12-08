@@ -92,8 +92,8 @@ pub const CLONE_STALE: Duration = Duration::from_mins(30);
 pub const SWEEP_EVERY: Duration = Duration::from_hours(1);
 const CHUNK: usize = 64 * 1024;
 const GIB: u64 = 1 << 30;
-const PROJECT_QUOTA_GIB: u32 = 2;
-const PROJECT_QUOTA_INODES: u64 = 2000;
+const PROJECT_QUOTA_GIB: u32 = 10_240;
+const PROJECT_QUOTA_INODES: u64 = 1_000_000;
 
 /// A directory quota as `juicefs quota get` reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

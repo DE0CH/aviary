@@ -5,17 +5,31 @@
 
 use std::time::Duration;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
-use magpie_api::uploads::UploadKind;
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
+use base64::Engine as _;
+use magpie_api::client::ClientError;
+use magpie_api::errors::ErrorCode;
+use magpie_api::uploads::{
+    CreateUploadSessionRequest, PatchUploadSessionQuery, UPLOAD_SESSION_MAX_BYTES, UploadKind, UploadSession,
+};
 use serde_json::json;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use crate::App;
-use crate::http::{json, person_calls};
+use crate::http::{api_error, json, person_calls};
 use crate::identity::Identity;
+
+const TUS_VERSION: &str = "1.0.0";
+const TUS_MAX_SIZE: &str = "536870912000"; // 500 GiB (matching magpie UPLOAD_SESSION_MAX_BYTES)
+const TUS_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+const TUS_PATCH_TIMEOUT: Duration = Duration::from_secs(300);
+/// Public tus v1.0.0 endpoint prefix for resumable chat uploads.
+pub const TUS_PREFIX: &str = "/api/assets/uploads";
 
 /// The file part's cap: 50 MiB, the app's `FILE_UPLOAD_MAX_BYTES` and magpie's (spec 5.7).
 pub const MAX_FILE: u64 = 52_428_800;
@@ -310,6 +324,266 @@ async fn within<F: std::future::Future>(
     }
 }
 
+fn with_tus_header(mut res: Response) -> Response {
+    res.headers_mut()
+        .insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+    res
+}
+
+fn map_tus_err(app: &App, e: ClientError) -> Response {
+    let zh = app.0.identity.is_zh();
+    match e {
+        ClientError::Api(r) => match r.code {
+            ErrorCode::BadRequest | ErrorCode::BadPath => api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", &r.message),
+            ErrorCode::NotFound => api_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Upload session not found."),
+            ErrorCode::OffsetMismatch => api_error(StatusCode::CONFLICT, "OFFSET_MISMATCH", &r.message),
+            ErrorCode::TooLarge => {
+                let msg = if zh {
+                    "檔案太大，超出上限。".to_owned()
+                } else {
+                    r.message
+                };
+                api_error(StatusCode::PAYLOAD_TOO_LARGE, "TOO_LARGE", &msg)
+            }
+            _ => api_error(StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR", &r.message),
+        },
+        _ => api_error(
+            StatusCode::BAD_GATEWAY,
+            "UPSTREAM_UNAVAILABLE",
+            if zh {
+                "上載失敗，請再試一次。"
+            } else {
+                "Upload failed. Please try again."
+            },
+        ),
+    }
+}
+
+/// Decodes tus `Upload-Metadata` (`key base64val, ...`) into `(sanitised_filename, content_type)`.
+fn parse_tus_meta(headers: &axum::http::HeaderMap) -> Option<(String, String)> {
+    let raw = headers.get("upload-metadata")?.to_str().ok()?;
+    let mut filename = None;
+    let mut filetype = None;
+    for pair in raw.split(',') {
+        let pair = pair.trim();
+        let Some((k, v)) = pair.split_once(' ') else { continue };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(v.trim()) else {
+            continue;
+        };
+        let Ok(val) = String::from_utf8(bytes) else { continue };
+        let val = val.trim().to_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "filename" => filename = Some(val),
+            "filetype" => filetype = Some(val),
+            _ => {}
+        }
+    }
+    let name = sanitise_name(&filename?);
+    let ct = match filetype {
+        Some(t) if !t.is_empty() && t != "application/octet-stream" => t,
+        _ => magpie_api::mime::from_name(&name).to_owned(),
+    };
+    Some((name, ct))
+}
+
+fn session_json(s: &UploadSession) -> serde_json::Value {
+    let attachments = s.upload.as_ref().map_or_else(Vec::new, |u| {
+        vec![json!({
+            "path": u.path,
+            "name": u.name,
+            "size": u.size,
+            "mimeType": u.mime_type,
+            "uploadId": u.upload_id,
+        })]
+    });
+    json!({
+        "id": s.id,
+        "name": s.name,
+        "length": s.length,
+        "offset": s.offset,
+        "completed": s.completed,
+        "attachments": attachments,
+    })
+}
+
+/// `OPTIONS /api/assets/uploads`: tus v1.0.0 capability discovery for chat uploads.
+#[must_use]
+pub fn tus_options() -> Response {
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    let h = res.headers_mut();
+    h.insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+    h.insert("tus-version", HeaderValue::from_static(TUS_VERSION));
+    h.insert("tus-extension", HeaderValue::from_static("creation,termination"));
+    h.insert("tus-max-size", HeaderValue::from_static(TUS_MAX_SIZE));
+    res
+}
+
+/// `POST /api/assets/uploads`: tus v1.0.0 resumable chat upload creation.
+pub async fn tus_create(app: &App, parts: &Parts, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return with_tus_header(api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in."));
+    };
+    let Some(length) = parts
+        .headers
+        .get("upload-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    else {
+        return with_tus_header(api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Missing or invalid Upload-Length header.",
+        ));
+    };
+    if length > UPLOAD_SESSION_MAX_BYTES {
+        return with_tus_header(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "TOO_LARGE",
+            "Upload exceeds maximum size.",
+        ));
+    }
+    let Some((name, content_type)) = parse_tus_meta(&parts.headers) else {
+        return with_tus_header(api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Missing filename in Upload-Metadata.",
+        ));
+    };
+    let req = CreateUploadSessionRequest {
+        name,
+        content_type,
+        length,
+    };
+    match tokio::time::timeout(TUS_CALL_TIMEOUT, calls.upload_session_create(&req)).await {
+        Ok(Ok(u)) => {
+            let loc = format!("{TUS_PREFIX}/{}", u.id);
+            let mut res = json(StatusCode::CREATED, &session_json(&u));
+            let h = res.headers_mut();
+            h.insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+            if let Ok(v) = HeaderValue::from_str(&loc) {
+                h.insert(header::LOCATION, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&u.offset.to_string()) {
+                h.insert("upload-offset", v);
+            }
+            res
+        }
+        Ok(Err(e)) => with_tus_header(map_tus_err(app, e)),
+        Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
+    }
+}
+
+/// `HEAD|GET|PATCH|DELETE /api/assets/uploads/{id}`: tus v1.0.0 offset/read/append/termination.
+#[allow(clippy::too_many_lines)]
+pub async fn tus_item(app: &App, parts: &Parts, body: Body, id: &Identity, raw_id: &str) -> Response {
+    let Ok(uid) = Uuid::parse_str(raw_id) else {
+        return with_tus_header(api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid upload id."));
+    };
+    match parts.method {
+        Method::HEAD => {
+            let Some(calls) = person_calls(&app.0.magpie, id) else {
+                return with_tus_header(api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in."));
+            };
+            match tokio::time::timeout(TUS_CALL_TIMEOUT, calls.upload_session_get(uid)).await {
+                Ok(Ok(u)) => {
+                    let mut res = StatusCode::OK.into_response();
+                    let h = res.headers_mut();
+                    h.insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+                    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    if let Ok(v) = HeaderValue::from_str(&u.offset.to_string()) {
+                        h.insert("upload-offset", v);
+                    }
+                    if let Ok(v) = HeaderValue::from_str(&u.length.to_string()) {
+                        h.insert("upload-length", v);
+                    }
+                    res
+                }
+                Ok(Err(e)) => with_tus_header(map_tus_err(app, e)),
+                Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
+            }
+        }
+        Method::GET => {
+            let Some(calls) = person_calls(&app.0.magpie, id) else {
+                return with_tus_header(api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in."));
+            };
+            match tokio::time::timeout(TUS_CALL_TIMEOUT, calls.upload_session_get(uid)).await {
+                Ok(Ok(u)) => {
+                    let mut res = json(StatusCode::OK, &session_json(&u));
+                    res.headers_mut()
+                        .insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+                    res
+                }
+                Ok(Err(e)) => with_tus_header(map_tus_err(app, e)),
+                Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
+            }
+        }
+        Method::PATCH => {
+            let Some(calls) = person_calls(&app.0.magpie_upload, id) else {
+                return with_tus_header(api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in."));
+            };
+            let Some(offset) = parts
+                .headers
+                .get("upload-offset")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+            else {
+                return with_tus_header(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "BAD_REQUEST",
+                    "Missing or invalid Upload-Offset header.",
+                ));
+            };
+            let _guard = app.0.transfers.guard();
+            let stream = body.into_data_stream();
+            let q = PatchUploadSessionQuery { offset };
+            match tokio::time::timeout(
+                TUS_PATCH_TIMEOUT,
+                calls.upload_session_patch(uid, &q, reqwest::Body::wrap_stream(stream)),
+            )
+            .await
+            {
+                Ok(Ok(u)) => {
+                    let delta = u.offset.saturating_sub(offset);
+                    if delta > 0 {
+                        app.0.metrics.upload_bytes(delta);
+                    }
+                    let mut res = StatusCode::NO_CONTENT.into_response();
+                    let h = res.headers_mut();
+                    h.insert("tus-resumable", HeaderValue::from_static(TUS_VERSION));
+                    if let Ok(v) = HeaderValue::from_str(&u.offset.to_string()) {
+                        h.insert("upload-offset", v);
+                    }
+                    res
+                }
+                Ok(Err(e)) => with_tus_header(map_tus_err(app, e)),
+                Err(_) => with_tus_header(api_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "UPSTREAM_TIMEOUT",
+                    "Upload chunk timed out.",
+                )),
+            }
+        }
+        Method::DELETE => {
+            let Some(calls) = person_calls(&app.0.magpie, id) else {
+                return with_tus_header(api_error(StatusCode::UNAUTHORIZED, "NOT_SIGNED_IN", "Not signed in."));
+            };
+            match tokio::time::timeout(TUS_CALL_TIMEOUT, calls.upload_session_delete(uid)).await {
+                Ok(Ok(())) => with_tus_header(StatusCode::NO_CONTENT.into_response()),
+                Ok(Err(e)) => with_tus_header(map_tus_err(app, e)),
+                Err(_) => with_tus_header(api_error(StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", "Timed out.")),
+            }
+        }
+        _ => with_tus_header(api_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +593,19 @@ mod tests {
         assert_eq!(sanitise_name("a/b\\c\u{0}d.txt"), "a_b_c_d.txt");
         assert_eq!(sanitise_name("  "), "file");
         assert!(sanitise_name(&"報".repeat(200)).len() <= MAX_NAME);
+    }
+
+    #[test]
+    fn tus_metadata_parses_filename_and_filetype() {
+        let mut h = axum::http::HeaderMap::new();
+        let fname = base64::engine::general_purpose::STANDARD.encode("clip 01.mp4");
+        let ftype = base64::engine::general_purpose::STANDARD.encode("video/mp4");
+        h.insert(
+            "upload-metadata",
+            HeaderValue::from_str(&format!("filename {fname}, filetype {ftype}")).unwrap(),
+        );
+        let (name, ct) = parse_tus_meta(&h).unwrap();
+        assert_eq!(name, "clip 01.mp4");
+        assert_eq!(ct, "video/mp4");
     }
 }

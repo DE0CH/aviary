@@ -106,6 +106,10 @@ pub const ASK_ANSWER: &str = "/v1/conversations/{id}/asks/{askId}/answer";
 pub const CHANGES: &str = "/v1/changes";
 /// `POST` upload (M13).
 pub const UPLOADS: &str = "/v1/uploads";
+/// `POST` create a resumable chunked chat upload session.
+pub const UPLOAD_SESSIONS: &str = "/v1/uploads/sessions";
+/// `GET`, `PATCH`, `DELETE` an in-flight resumable chat upload session.
+pub const UPLOAD_SESSION: &str = "/v1/uploads/sessions/{uploadId}";
 /// `GET` download (M14).
 pub const FILES_RAW: &str = "/v1/conversations/{id}/files/raw";
 /// `GET` files panel.
@@ -401,13 +405,17 @@ pub const ROUTES: &[Route] = &[
     pigeon_extra("revoke_project_share", Delete, PROJECT_SHARE, &[204]),
     pigeon_extra("project_share_file_get", Get, PROJECT_SHARE_FILES_RAW, &[200, 206]),
     pigeon_extra("copy_project_share", Post, PROJECT_SHARE_COPY, &[201]),
+    pigeon_extra("upload_session_create", Post, UPLOAD_SESSIONS, &[201]),
+    pigeon_extra("upload_session_get", Get, UPLOAD_SESSION, &[200]),
+    pigeon_extra("upload_session_patch", Patch, UPLOAD_SESSION, &[200]),
+    pigeon_extra("upload_session_delete", Delete, UPLOAD_SESSION, &[204]),
     Route {
         id: "blob",
         m: Some("M15"),
         method: Get,
         path: BLOB,
         callers: PIGEON,
-        ok: &[200],
+        ok: &[200, 206],
         person: false,
         lease: false,
         admin: false,
@@ -683,7 +691,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 116);
+        assert_eq!(ROUTES.len(), 120);
     }
 
     #[test]

@@ -125,8 +125,51 @@ pub async fn serve_blob(app: &Magpie, hex: &str, variant: BlobVariant, request: 
         blobs::read::Shown::Any
     };
     drop(conn);
+    if variant == BlobVariant::Full && should_stream_direct(&row) {
+        return serve_streamed(app, &row, "full", &blobs::read::content_type(&row), request, None).await;
+    }
     let served = app.blobs.variant(&app.pool, &row, variant, &shown).await?;
     Ok(respond(&row.sha, served, request))
+}
+
+/// Whether a blob should stream straight from S3 instead of buffering in RAM and `moka` cache.
+#[must_use]
+pub fn should_stream_direct(row: &blobs::BlobRow) -> bool {
+    row.stored && row.encoding == "raw" && row.size > crate::limits::STREAM_DIRECT_THRESHOLD
+}
+
+async fn serve_streamed(
+    app: &Magpie,
+    row: &blobs::BlobRow,
+    tag: &'static str,
+    content_type: &str,
+    request: &HeaderMap,
+    heartbeat: Option<uuid::Uuid>,
+) -> Result<Response> {
+    let range = request.get(axum::http::header::RANGE).and_then(|v| v.to_str().ok());
+    let key = blobs::store::blob_key(&blobs::to_hex(&row.sha));
+    let streamed = match app.blobs.bucket.get_stream(&key, range).await {
+        Ok(s) => s,
+        Err(blobs::store::StoreError::NotFound) => return Err(Error::not_found()),
+        Err(blobs::store::StoreError::RangeNotSatisfiable) => {
+            use axum::response::IntoResponse as _;
+            let mut h = HeaderMap::new();
+            if let Ok(v) = axum::http::HeaderValue::from_str(&format!("bytes */{}", row.size)) {
+                h.insert(axum::http::header::CONTENT_RANGE, v);
+            }
+            return Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, h).into_response());
+        }
+        Err(e) => return Err(blobs::unavailable(&e)),
+    };
+    let hb = heartbeat.map(|cid| (app.pool.clone(), cid));
+    Ok(blobs::read::respond_stream(
+        &row.sha,
+        tag,
+        content_type,
+        streamed,
+        request,
+        hb,
+    ))
 }
 
 /// `GET /v1/sandbox/blobs/{sha}`: a blob the sandbox's conversation references (304 before any fetch, as M15).
@@ -158,6 +201,15 @@ pub async fn serve_sandbox_blob(app: &Magpie, ctx: &Ctx, hex: &str, as_: Sandbox
     };
     if fits && let Some(r) = blobs::read::not_modified(&row.sha, tag, &ctx.headers) {
         return Ok(r);
+    }
+    blobs::read::extend_starting_turn(&app.pool, conv.id).await;
+    if matches!(as_, SandboxBlobAs::Raw | SandboxBlobAs::Media) && should_stream_direct(&row) {
+        let ct = if as_ == SandboxBlobAs::Raw {
+            "application/octet-stream".to_owned()
+        } else {
+            blobs::read::content_type(&row)
+        };
+        return serve_streamed(app, &row, tag, &ct, &ctx.headers, Some(conv.id)).await;
     }
     let served = app.blobs.for_sandbox(&app.pool, &row, as_).await?;
     Ok(respond(&row.sha, served, &ctx.headers))

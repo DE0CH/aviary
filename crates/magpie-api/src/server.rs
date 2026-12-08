@@ -64,7 +64,7 @@ use crate::routes::{
     SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE,
     SANDBOX_SCHEDULES, SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE,
     SANDBOX_TURN_STATE, SANDBOX_TURNS, SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS,
-    UPLOAD_LEGACY_PATH, UPLOADS, VIEW_AS,
+    UPLOAD_LEGACY_PATH, UPLOAD_SESSION, UPLOAD_SESSIONS, UPLOADS, VIEW_AS,
 };
 use crate::rows::{
     PromptsResponse, SearchQuery, SearchResponse, TimelinePage, TimelineQuery, TranscriptPage, TranscriptQuery,
@@ -82,7 +82,10 @@ use crate::search::{
 };
 use crate::shares::{ContinueResponse, ShareRef, ShareView, SharesList};
 use crate::turns::{AgentPermissionResponse, CancelResponse, SendRequest, SendResponse};
-use crate::uploads::{BlobQuery, SandboxBlobQuery, UploadKind, UploadMeta, UploadResponse};
+use crate::uploads::{
+    BlobQuery, CreateUploadSessionRequest, PatchUploadSessionQuery, SandboxBlobQuery, UploadKind, UploadMeta,
+    UploadResponse, UploadSession,
+};
 use crate::{Admitted, Empty};
 
 /// The identity and correlation headers of a request, as sent (the router trusts nothing; the service decides).
@@ -1076,6 +1079,40 @@ pub trait Server: Send + Sync + 'static {
         async move { Err(not_implemented("project_upload_delete")) }
     }
 
+    /// Route `upload_session_create`.
+    fn upload_session_create(
+        &self,
+        ctx: Ctx,
+        body: CreateUploadSessionRequest,
+    ) -> impl Future<Output = Result<UploadSession, ApiError>> + Send {
+        async move { Err(not_implemented("upload_session_create")) }
+    }
+
+    /// Route `upload_session_get`.
+    fn upload_session_get(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+    ) -> impl Future<Output = Result<UploadSession, ApiError>> + Send {
+        async move { Err(not_implemented("upload_session_get")) }
+    }
+
+    /// Route `upload_session_patch`.
+    fn upload_session_patch(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+        query: PatchUploadSessionQuery,
+        body: Body,
+    ) -> impl Future<Output = Result<UploadSession, ApiError>> + Send {
+        async move { Err(not_implemented("upload_session_patch")) }
+    }
+
+    /// Route `upload_session_delete`.
+    fn upload_session_delete(&self, ctx: Ctx, upload_id: Uuid) -> impl Future<Output = Result<(), ApiError>> + Send {
+        async move { Err(not_implemented("upload_session_delete")) }
+    }
+
     /// Route `list_project_shares`.
     fn list_project_shares(
         &self,
@@ -1916,6 +1953,13 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
                 .patch(h_project_upload_patch::<S>)
                 .delete(h_project_upload_delete::<S>),
         )
+        .route(UPLOAD_SESSIONS, post(h_upload_session_create::<S>))
+        .route(
+            UPLOAD_SESSION,
+            get(h_upload_session_get::<S>)
+                .patch(h_upload_session_patch::<S>)
+                .delete(h_upload_session_delete::<S>),
+        )
         .route(
             PROJECT_SHARES,
             get(h_list_project_shares::<S>).post(h_create_project_share::<S>),
@@ -2025,6 +2069,31 @@ async fn h_project_upload_delete<S: Server>(
     P((pid, uid)): P<(Uuid, Uuid)>,
 ) -> Response {
     reply_empty(s.project_upload_delete(ctx, pid, uid).await)
+}
+async fn h_upload_session_create<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    J(body): J<CreateUploadSessionRequest>,
+) -> Response {
+    reply("upload_session_create", s.upload_session_create(ctx, body).await)
+}
+async fn h_upload_session_get<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(uid): P<Uuid>) -> Response {
+    reply("upload_session_get", s.upload_session_get(ctx, uid).await)
+}
+async fn h_upload_session_patch<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    P(uid): P<Uuid>,
+    Q(query): Q<PatchUploadSessionQuery>,
+    body: Body,
+) -> Response {
+    reply(
+        "upload_session_patch",
+        s.upload_session_patch(ctx, uid, query, body).await,
+    )
+}
+async fn h_upload_session_delete<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(uid): P<Uuid>) -> Response {
+    reply_empty(s.upload_session_delete(ctx, uid).await)
 }
 async fn h_list_project_shares<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
     reply("list_project_shares", s.list_project_shares(ctx, id).await)

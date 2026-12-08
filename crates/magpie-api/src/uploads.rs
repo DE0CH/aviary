@@ -6,8 +6,12 @@ use uuid::Uuid;
 /// A blob's public id: the SHA-256 of its stored bytes, lowercase hex (magpie 5.1).
 pub type BlobId = String;
 
-/// Upload size cap, bytes (50 MiB, the app's `FILE_UPLOAD_MAX_BYTES`; magpie 17).
+/// Single-shot upload size cap, bytes (50 MiB; magpie 17). Larger files use resumable upload sessions.
 pub const UPLOAD_MAX_BYTES: u64 = 52_428_800;
+/// Practical ceiling for resumable chunked chat file uploads (500 GiB = 10,000 × 50 MiB S3 multipart parts).
+pub const UPLOAD_SESSION_MAX_BYTES: u64 = 500 << 30;
+/// Largest single `PATCH` chunk accepted by `PATCH /v1/uploads/sessions/{uploadId}` (64 MiB).
+pub const UPLOAD_SESSION_CHUNK_MAX_BYTES: u64 = 64 << 20;
 /// Images per turn (magpie 17).
 pub const MAX_IMAGES_PER_TURN: usize = 10;
 /// Files per turn (magpie 17).
@@ -75,6 +79,46 @@ pub struct UploadResponse {
     /// Image height in pixels (images only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+}
+
+/// `POST /v1/uploads/sessions` request: opens a resumable chunked chat upload session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateUploadSessionRequest {
+    /// Original file name.
+    pub name: String,
+    /// Declared MIME type (optional; falls back to extension / sniffing).
+    #[serde(default)]
+    pub content_type: String,
+    /// Declared total byte length.
+    pub length: u64,
+}
+
+/// `PATCH /v1/uploads/sessions/{uploadId}?offset=` query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchUploadSessionQuery {
+    /// Expected current byte offset.
+    pub offset: u64,
+}
+
+/// State of a resumable chat upload session (`POST`/`GET`/`PATCH /v1/uploads/sessions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadSession {
+    /// Upload session id.
+    pub id: Uuid,
+    /// File name.
+    pub name: String,
+    /// Declared total length in bytes.
+    pub length: u64,
+    /// Bytes persisted so far.
+    pub offset: u64,
+    /// True once all bytes arrived and the upload row + blob were committed.
+    pub completed: bool,
+    /// Populated once `completed` is true: the final upload reference for turn admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<UploadResponse>,
 }
 
 /// M15 `variant`.

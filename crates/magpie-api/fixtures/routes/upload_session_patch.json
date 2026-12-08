@@ -1,0 +1,36 @@
+{
+  "route": "upload_session_patch",
+  "params": {
+    "uploadId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60"
+  },
+  "query": {
+    "offset": 0
+  },
+  "requestBytes": "hello-chunk",
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "id": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60",
+        "name": "footage.mp4",
+        "length": 11,
+        "offset": 11,
+        "completed": true,
+        "upload": {
+          "uploadId": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e61",
+          "path": "uploads/0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e61/footage.mp4",
+          "name": "footage.mp4",
+          "size": 11,
+          "mimeType": "video/mp4"
+        }
+      }
+    },
+    {
+      "status": 409,
+      "body": {
+        "code": "offset_mismatch",
+        "message": "offset mismatch"
+      }
+    }
+  ]
+}

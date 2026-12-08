@@ -56,7 +56,10 @@ use crate::search::{
 };
 use crate::shares::{ContinueResponse, ShareRef, ShareView, SharesList};
 use crate::turns::{AgentPermissionResponse, CancelResponse, SendRequest, SendResponse};
-use crate::uploads::{BlobQuery, SandboxBlobQuery, UploadKind, UploadResponse};
+use crate::uploads::{
+    BlobQuery, CreateUploadSessionRequest, PatchUploadSessionQuery, SandboxBlobQuery, UploadKind, UploadResponse,
+    UploadSession,
+};
 use crate::{Admitted, Empty, PROTOCOL_PERSON, PROTOCOL_SANDBOX, SURFACE_PERSON, SURFACE_SANDBOX};
 
 /// The request headers a byte relay forwards to magpie's byte routes (M14, M15, M16 download): the range and the
@@ -871,6 +874,48 @@ impl PersonCalls<'_> {
             Body::None,
         )
         .await
+    }
+
+    /// Start a resumable chunked chat upload session.
+    pub async fn upload_session_create(&self, req: &CreateUploadSessionRequest) -> Result<UploadSession, ClientError> {
+        self.send_json("upload_session_create", &[], req).await
+    }
+
+    /// Read the persisted byte offset (and completed upload record) of a resumable chat upload session.
+    pub async fn upload_session_get(&self, upload_id: Uuid) -> Result<UploadSession, ClientError> {
+        self.get("upload_session_get", &[&upload_id.to_string()], NO_QUERY)
+            .await
+    }
+
+    /// Append a chunk at `offset` to a resumable chat upload session.
+    pub async fn upload_session_patch(
+        &self,
+        upload_id: Uuid,
+        q: &PatchUploadSessionQuery,
+        body: impl Into<reqwest::Body>,
+    ) -> Result<UploadSession, ClientError> {
+        let resp = self
+            .client
+            .exec(
+                &self.scope,
+                route("upload_session_patch"),
+                &[&upload_id.to_string()],
+                Some(q),
+                Body::Raw(body.into(), "application/offset+octet-stream".to_owned()),
+                None,
+            )
+            .await?;
+        let text = resp.text().await?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Decode {
+            route: "upload_session_patch",
+            error: error.to_string(),
+        })
+    }
+
+    /// Cancel an in-flight resumable chat upload session.
+    pub async fn upload_session_delete(&self, upload_id: Uuid) -> Result<(), ClientError> {
+        self.empty("upload_session_delete", &[&upload_id.to_string()], Body::None)
+            .await
     }
 
     /// List live snapshot shares of a project.

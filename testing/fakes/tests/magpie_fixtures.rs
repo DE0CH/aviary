@@ -650,6 +650,30 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .project_upload_delete(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
             .await
             .map(|()| Value::Null),
+        "upload_session_create" => c
+            .person(PERSON)
+            .upload_session_create(&request::<magpie_api::uploads::CreateUploadSessionRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_get" => c
+            .person(PERSON)
+            .upload_session_get(param_uuid(&f, "uploadId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_patch" => c
+            .person(PERSON)
+            .upload_session_patch(
+                param_uuid(&f, "uploadId"),
+                &query::<magpie_api::uploads::PatchUploadSessionQuery>(&f),
+                request_bytes(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_delete" => c
+            .person(PERSON)
+            .upload_session_delete(param_uuid(&f, "uploadId"))
+            .await
+            .map(|()| Value::Null),
         "list_project_shares" => c
             .person(PERSON)
             .list_project_shares(param_uuid(&f, "projectId"))

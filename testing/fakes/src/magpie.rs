@@ -1593,6 +1593,57 @@ impl Server for FakeMagpie {
         )
     }
 
+    async fn upload_session_create(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::uploads::CreateUploadSessionRequest,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        scripted!(self, "upload_session_create", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn upload_session_get(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        scripted!(
+            self,
+            "upload_session_get",
+            ctx,
+            json!({"uploadId": upload_id}),
+            None,
+            None,
+            typed
+        )
+    }
+
+    async fn upload_session_patch(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+        query: magpie_api::uploads::PatchUploadSessionQuery,
+        body: Body,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        let bytes = bytes_of(body).await?;
+        let params = json!({"uploadId": upload_id});
+        match self.record("upload_session_patch", &ctx, params, ser(&query), None, Some(bytes)) {
+            Some(r) => r.typed("upload_session_patch"),
+            None => Err(not_supported("upload_session_patch")),
+        }
+    }
+
+    async fn upload_session_delete(&self, ctx: Ctx, upload_id: Uuid) -> Result<(), ApiError> {
+        scripted!(
+            self,
+            "upload_session_delete",
+            ctx,
+            json!({"uploadId": upload_id}),
+            None,
+            None,
+            unit
+        )
+    }
+
     async fn list_project_shares(
         &self,
         ctx: Ctx,

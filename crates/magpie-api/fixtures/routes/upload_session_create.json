@@ -1,0 +1,27 @@
+{
+  "route": "upload_session_create",
+  "request": {
+    "name": "footage.mp4",
+    "contentType": "video/mp4",
+    "length": 1048576
+  },
+  "responses": [
+    {
+      "status": 201,
+      "body": {
+        "id": "0190f6c2-4a0d-7b2c-8e1f-0a1b2c3d4e60",
+        "name": "footage.mp4",
+        "length": 1048576,
+        "offset": 0,
+        "completed": false
+      }
+    },
+    {
+      "status": 413,
+      "body": {
+        "code": "too_large",
+        "message": "upload exceeds limit"
+      }
+    }
+  ]
+}

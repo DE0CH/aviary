@@ -804,6 +804,32 @@ impl Server for Magpie {
         http::projects::upload_delete(self, ctx, project_id, upload_id).await
     }
 
+    async fn upload_session_create(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::uploads::CreateUploadSessionRequest,
+    ) -> Answer<magpie_api::uploads::UploadSession> {
+        http::uploads::session_create(self, ctx, body).await
+    }
+
+    async fn upload_session_get(&self, ctx: Ctx, upload_id: Uuid) -> Answer<magpie_api::uploads::UploadSession> {
+        http::uploads::session_get(self, ctx, upload_id).await
+    }
+
+    async fn upload_session_patch(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+        query: magpie_api::uploads::PatchUploadSessionQuery,
+        body: axum::body::Body,
+    ) -> Answer<magpie_api::uploads::UploadSession> {
+        http::uploads::session_patch(self, ctx, upload_id, query, body).await
+    }
+
+    async fn upload_session_delete(&self, ctx: Ctx, upload_id: Uuid) -> Answer<()> {
+        http::uploads::session_delete(self, ctx, upload_id).await
+    }
+
     async fn list_project_shares(&self, ctx: Ctx, project_id: Uuid) -> Answer<magpie_api::projects::ProjectSharesList> {
         http::projects::list_shares(self, ctx, project_id).await
     }

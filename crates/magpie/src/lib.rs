@@ -31,5 +31,6 @@ pub mod search;
 pub mod shares;
 pub mod stats;
 pub mod turns;
+pub mod upload_sessions;
 pub mod uploads;
 pub mod viewas;

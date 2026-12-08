@@ -27,7 +27,7 @@ use crate::shares::valid_share_id;
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const UPLOAD_MAX_BYTES: usize = 64 << 20;
 const TUS_VERSION: &str = "1.0.0";
-const TUS_MAX_SIZE: &str = "10737418240"; // 10 GiB (matching volume workspace scale)
+const TUS_MAX_SIZE: &str = "536870912000"; // 500 GiB (matching hermit PROJECT_UPLOAD_MAX_BYTES)
 
 fn map_err(e: ClientError) -> Response {
     match e {

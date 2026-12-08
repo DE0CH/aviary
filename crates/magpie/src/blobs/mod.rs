@@ -23,6 +23,7 @@ pub mod gc;
 pub mod images;
 pub mod locks;
 pub mod read;
+pub mod sha256_state;
 pub mod staging;
 pub mod store;
 pub mod uploader;
@@ -398,6 +399,38 @@ impl Blobs {
             return Err(e);
         }
         Ok((sha, lock))
+    }
+
+    /// Promotes a completed staged upload object (`wip_key`, whose SHA-256 is `sha` and byte length `size`) into the
+    /// content-addressed blob key under `sha`'s shared advisory lock, skipping the copy if the blob is already stored.
+    /// The caller records the blob/upload rows and verifies `SharedLock::check` before releasing the lock.
+    ///
+    /// # Errors
+    /// 503 `unavailable` when the bucket cannot be reached or the lock not had; a statement error.
+    pub async fn put_from_wip(&self, pool: &Pool, sha: Sha, wip_key: &str, size: u64) -> Result<SharedLock> {
+        let lock = self.shared(&sha).await?;
+        let stored = match pool.get().await {
+            Ok(conn) => row(&conn, &sha).await.map(|r| r.is_some_and(|r| r.stored)),
+            Err(e) => Err(e.into()),
+        };
+        let stored = match stored {
+            Ok(s) => s,
+            Err(e) => {
+                lock.release().await;
+                return Err(e);
+            }
+        };
+        if !stored
+            && let Err(e) = self
+                .bucket
+                .copy_object(wip_key, &store::blob_key(&to_hex(&sha)), size)
+                .await
+                .map_err(|e| unavailable(&e))
+        {
+            lock.release().await;
+            return Err(e);
+        }
+        Ok(lock)
     }
 
     /// Runs `f` (CPU-bound image work) on the blocking pool under a decode permit and `memory` bytes of the decode

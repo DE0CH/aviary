@@ -112,10 +112,13 @@ impl Jobs {
             }
         }));
         let p = pool.clone();
+        let b = blobs.clone();
         tasks.push(leader_loop(leader.clone(), "retention", iv.retention, move || {
             let p = p.clone();
+            let b = b.clone();
             async move {
-                let n = retention::pass(&p).await?;
+                let n = retention::pass(&p).await?
+                    + crate::upload_sessions::expire_stale(&p, &b, limits::UPLOAD_SESSION_RETENTION).await?;
                 Ok(if n == 0 {
                     String::new()
                 } else {

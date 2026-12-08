@@ -2063,3 +2063,184 @@ async fn project_tus_uploads_and_project_shares() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.text().await.unwrap(), signed_in_index());
 }
+
+#[tokio::test]
+async fn chat_resumable_tus_uploads_round_trip() {
+    use base64::Engine as _;
+    let h = Harness::start().await;
+    let t = h.token(STAFF);
+    let sid = uuid::Uuid::new_v4();
+    let uid = uuid::Uuid::new_v4();
+    let s = h.magpie.fake.script();
+
+    // OPTIONS capability discovery
+    let r = h
+        .http
+        .request(reqwest::Method::OPTIONS, format!("{}/api/assets/uploads", h.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(r.headers()["tus-max-size"], "536870912000");
+
+    // Rejects > 500 GiB before reaching magpie
+    let fname = base64::engine::general_purpose::STANDARD.encode("huge.mov");
+    let r = h
+        .as_token(h.post("/api/assets/uploads"), &t)
+        .header("tus-resumable", "1.0.0")
+        .header(
+            "upload-length",
+            (magpie_api::uploads::UPLOAD_SESSION_MAX_BYTES + 1).to_string(),
+        )
+        .header("upload-metadata", format!("filename {fname}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+
+    // POST creates session
+    s.always(
+        "upload_session_create",
+        Reply::json(
+            201,
+            json!({
+                "id": sid,
+                "name": "clip.mp4",
+                "length": 11,
+                "offset": 0,
+                "completed": false,
+            }),
+        ),
+    );
+    let fname = base64::engine::general_purpose::STANDARD.encode("clip.mp4");
+    let ftype = base64::engine::general_purpose::STANDARD.encode("video/mp4");
+    let r = h
+        .as_token(h.post("/api/assets/uploads"), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "11")
+        .header("upload-metadata", format!("filename {fname}, filetype {ftype}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.headers()["tus-resumable"], "1.0.0");
+    assert_eq!(r.headers()["location"], format!("/api/assets/uploads/{sid}"));
+    assert_eq!(r.headers()["upload-offset"], "0");
+
+    // HEAD checks offset
+    s.always(
+        "upload_session_get",
+        Reply::json(
+            200,
+            json!({
+                "id": sid,
+                "name": "clip.mp4",
+                "length": 11,
+                "offset": 5,
+                "completed": false,
+            }),
+        ),
+    );
+    let r = h
+        .as_token(h.http.head(format!("{}/api/assets/uploads/{sid}", h.url)), &t)
+        .header("tus-resumable", "1.0.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["upload-offset"], "5");
+    assert_eq!(r.headers()["upload-length"], "11");
+
+    // PATCH streams chunk and returns new offset
+    s.always(
+        "upload_session_patch",
+        Reply::json(
+            200,
+            json!({
+                "id": sid,
+                "name": "clip.mp4",
+                "length": 11,
+                "offset": 11,
+                "completed": true,
+                "upload": {
+                    "uploadId": uid,
+                    "path": format!("uploads/{uid}/clip.mp4"),
+                    "name": "clip.mp4",
+                    "size": 11,
+                    "mimeType": "video/mp4",
+                }
+            }),
+        ),
+    );
+    let r = h
+        .as_token(h.http.patch(format!("{}/api/assets/uploads/{sid}", h.url)), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "5")
+        .header("content-type", "application/offset+octet-stream")
+        .body(" world")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(r.headers()["upload-offset"], "11");
+
+    // GET returns completed attachment descriptor
+    s.always(
+        "upload_session_get",
+        Reply::json(
+            200,
+            json!({
+                "id": sid,
+                "name": "clip.mp4",
+                "length": 11,
+                "offset": 11,
+                "completed": true,
+                "upload": {
+                    "uploadId": uid,
+                    "path": format!("uploads/{uid}/clip.mp4"),
+                    "name": "clip.mp4",
+                    "size": 11,
+                    "mimeType": "video/mp4",
+                }
+            }),
+        ),
+    );
+    let r = h
+        .as_token(h.get(&format!("/api/assets/uploads/{sid}")), &t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body = body_json(r).await;
+    assert_eq!(body["completed"], true);
+    assert_eq!(body["attachments"][0]["path"], format!("uploads/{uid}/clip.mp4"));
+    assert_eq!(body["attachments"][0]["uploadId"], uid.to_string());
+
+    // 409 offset mismatch maps cleanly
+    s.always(
+        "upload_session_patch",
+        Reply::error(409, "offset_mismatch", "expected 5"),
+    );
+    let r = h
+        .as_token(h.http.patch(format!("{}/api/assets/uploads/{sid}", h.url)), &t)
+        .header("tus-resumable", "1.0.0")
+        .header("upload-offset", "0")
+        .header("content-type", "application/offset+octet-stream")
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+
+    // DELETE terminates session
+    s.always("upload_session_delete", Reply::empty(204));
+    let r = h
+        .as_token(h.http.delete(format!("{}/api/assets/uploads/{sid}", h.url)), &t)
+        .header("tus-resumable", "1.0.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+}

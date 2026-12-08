@@ -167,6 +167,20 @@ fn check_route(id: &str, f: &serde_json::Value) {
             Json<magpie_api::projects::ProjectUpload>,
         >(id, f),
         "project_upload_delete" => check::<NoQuery, NoBody, NoContent>(id, f),
+        "upload_session_create" => check::<
+            NoQuery,
+            Json<magpie_api::uploads::CreateUploadSessionRequest>,
+            Json<magpie_api::uploads::UploadSession>,
+        >(id, f),
+        "upload_session_get" => check::<NoQuery, NoBody, Json<magpie_api::uploads::UploadSession>>(id, f),
+        "upload_session_patch" => {
+            check::<
+                Json<magpie_api::uploads::PatchUploadSessionQuery>,
+                RawBody,
+                Json<magpie_api::uploads::UploadSession>,
+            >(id, f);
+        }
+        "upload_session_delete" => check::<NoQuery, NoBody, NoContent>(id, f),
         "list_project_shares" => check::<NoQuery, NoBody, Json<magpie_api::projects::ProjectSharesList>>(id, f),
         "create_project_share" => check::<NoQuery, Json<Empty>, Json<magpie_api::projects::ProjectShareRef>>(id, f),
         "get_project_share" => check::<NoQuery, NoBody, Json<magpie_api::projects::ProjectShareView>>(id, f),

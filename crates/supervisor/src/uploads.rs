@@ -378,8 +378,19 @@ impl Uploads {
             self.sweep().await;
         }
         let mut out = Vec::with_capacity(items.len());
-        for it in items {
-            out.push(self.one(magpie, it, deadline).await?);
+        for (idx, it) in items.iter().enumerate() {
+            // Item 0 uses the caller's deadline as-is (preserving test clocks); subsequent items get at least
+            // BLOB_RETRY_FOR from when they start so a multi-minute download of an earlier large file never starves
+            // retries for later attachments.
+            let item_deadline = if idx == 0 {
+                deadline.clone()
+            } else {
+                Until {
+                    clock: deadline.clock.clone(),
+                    at: deadline.at.max(deadline.clock.now() + BLOB_RETRY_FOR),
+                }
+            };
+            out.push(self.one(magpie, it, &item_deadline).await?);
         }
         Ok(out)
     }

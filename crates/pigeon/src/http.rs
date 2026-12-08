@@ -413,6 +413,8 @@ enum ApiRoute {
     ProjectShare(String),
     ProjectShareFiles(String),
     ProjectShareCopy(String),
+    UploadSessions,
+    UploadSession(String),
     Unknown,
 }
 
@@ -433,7 +435,15 @@ impl ApiRoute {
             p if p == compat::PROJECTS && (get || post) => return Self::Projects,
             "/api/providers/claude/models" if get => return Self::Models,
             "/api/assets/files" if post => return Self::Upload,
+            uploads::TUS_PREFIX if post || *method == Method::OPTIONS => return Self::UploadSessions,
             _ => {}
+        }
+        if let Some(rest) = path.strip_prefix("/api/assets/uploads/")
+            && !rest.is_empty()
+            && !rest.contains('/')
+            && (get_head || *method == Method::PATCH || *method == Method::DELETE)
+        {
+            return Self::UploadSession(rest.to_owned());
         }
         if let Some(rest) = path.strip_prefix("/api/blobs/")
             && !rest.is_empty()
@@ -630,13 +640,20 @@ impl ApiRoute {
             Self::ProjectShare(_) => "project_share",
             Self::ProjectShareFiles(_) => "project_share_files",
             Self::ProjectShareCopy(_) => "project_share_copy",
+            Self::UploadSessions => "upload_sessions",
+            Self::UploadSession(_) => "upload_session",
             Self::Unknown => "unknown",
         }
     }
 
     /// The writes a view-as identity may make (spec 6.3).
     fn allowed_in_view_as(&self, method: &Method) -> bool {
-        *method == Method::GET || *method == Method::HEAD || matches!(self, Self::Warm | Self::Upload)
+        *method == Method::GET
+            || *method == Method::HEAD
+            || matches!(
+                self,
+                Self::Warm | Self::Upload | Self::UploadSessions | Self::UploadSession(_)
+            )
     }
 }
 
@@ -759,8 +776,12 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         return ("socket", r);
     }
     if method == Method::OPTIONS {
-        if class(path) == Class::Api && matches!(ApiRoute::of(&method, path), ApiRoute::ProjectUploads(_)) {
-            return ("project_uploads", crate::projects::tus_options());
+        if class(path) == Class::Api {
+            match ApiRoute::of(&method, path) {
+                ApiRoute::ProjectUploads(_) => return ("project_uploads", crate::projects::tus_options()),
+                ApiRoute::UploadSessions => return ("upload_sessions", uploads::tus_options()),
+                _ => {}
+            }
         }
         return (
             "options",
@@ -815,6 +836,8 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::Search => search(app, body, &id).await,
         ApiRoute::Models => models(app, id.subject()).await,
         ApiRoute::Upload => uploads::upload(app, Request::from_parts(parts, body), &id).await,
+        ApiRoute::UploadSessions => uploads::tus_create(app, &parts, &id).await,
+        ApiRoute::UploadSession(uid) => uploads::tus_item(app, &parts, body, &id, &uid).await,
         ApiRoute::FilesRaw(cid) => blobs::files_raw(app, &parts, &id, &cid, query.as_deref()).await,
         ApiRoute::Transcript(cid) => crate::raw::transcript(app, &id, &cid, query.as_deref()).await,
         ApiRoute::Blob(blob) => blobs::blob(app, &parts, &blob, query.as_deref()).await,

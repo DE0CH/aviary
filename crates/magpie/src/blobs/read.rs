@@ -452,6 +452,118 @@ pub fn respond(sha: &Sha, served: Served, request: &HeaderMap) -> Response {
     (StatusCode::OK, h, send_body(served.bytes)).into_response()
 }
 
+/// Extends an active `starting` turn's deadline so a sandbox actively streaming a multi-GB attachment never trips
+/// [`limits::START_ACK_TIMEOUT`].
+pub async fn extend_starting_turn(pool: &Pool, conversation_id: uuid::Uuid) {
+    let secs = limits::START_ACK_TIMEOUT.as_secs_f64();
+    if let Ok(conn) = pool.get().await {
+        let _ = conn
+            .execute(
+                "update turns
+                 set deadline = greatest(deadline, now() + make_interval(secs => $2)),
+                     ready_at = greatest(coalesce(ready_at, now()), now())
+                 where conversation_id = $1 and state = 'starting'",
+                &[&conversation_id, &secs],
+            )
+            .await;
+    }
+}
+
+/// Streams a large stored raw blob directly from S3 with zero full-file RAM buffering and per-chunk idle protection
+/// ([`limits::SEND_IDLE`]). Supports `206 Partial Content` when `streamed.is_partial` is set, and optionally refreshes
+/// a sandbox's `starting` turn deadline every 30 s while bytes flow.
+#[must_use]
+pub fn respond_stream(
+    sha: &Sha,
+    tag: &'static str,
+    content_type: &str,
+    streamed: store::StreamedObject,
+    request: &HeaderMap,
+    heartbeat: Option<(Pool, uuid::Uuid)>,
+) -> Response {
+    if let Some(r) = not_modified(sha, tag, request) {
+        return r;
+    }
+    let mut h = base_headers(&etag(sha, tag));
+    let set = |h: &mut HeaderMap, k: header::HeaderName, v: &str| {
+        if let Ok(v) = HeaderValue::from_str(v) {
+            h.insert(k, v);
+        }
+    };
+    set(&mut h, header::CONTENT_TYPE, content_type);
+    set(&mut h, header::ACCEPT_RANGES, "bytes");
+    let disposition = if inline_type(content_type) {
+        "inline".to_owned()
+    } else {
+        format!("attachment; filename*={}", filename_star(&to_hex(sha)))
+    };
+    set(&mut h, header::CONTENT_DISPOSITION, &disposition);
+    let status = if streamed.is_partial {
+        if let Some(cr) = &streamed.content_range {
+            set(&mut h, header::CONTENT_RANGE, cr);
+        }
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let body = stream_s3_body(streamed.body, streamed.content_length, limits::SEND_IDLE, heartbeat);
+    (status, h, body).into_response()
+}
+
+/// Pumps an S3 `ByteStream` into an axum `Body` with bounded backpressure (2 chunks) and an idle timeout per chunk.
+fn stream_s3_body(
+    mut s3_body: aws_sdk_s3::primitives::ByteStream,
+    content_length: Option<u64>,
+    idle: std::time::Duration,
+    heartbeat: Option<(Pool, uuid::Uuid)>,
+) -> Body {
+    use tokio::sync::mpsc::error::SendTimeoutError;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(2);
+    tokio::spawn(async move {
+        let mut last_hb = tokio::time::Instant::now();
+        loop {
+            match tokio::time::timeout(idle, s3_body.try_next()).await {
+                Ok(Ok(Some(chunk))) => {
+                    if let Some((pool, cid)) = &heartbeat
+                        && last_hb.elapsed() >= std::time::Duration::from_secs(30)
+                    {
+                        last_hb = tokio::time::Instant::now();
+                        let pool = pool.clone();
+                        let cid = *cid;
+                        tokio::spawn(async move { extend_starting_turn(&pool, cid).await });
+                    }
+                    match tx.send_timeout(Ok(chunk), idle).await {
+                        Ok(()) => {}
+                        Err(SendTimeoutError::Timeout(_)) => {
+                            tracing::warn!("streamed blob response stalled; cut off");
+                            return;
+                        }
+                        Err(SendTimeoutError::Closed(_)) => return,
+                    }
+                }
+                Ok(Ok(None)) => return,
+                Ok(Err(e)) => {
+                    let _ = tx.send_timeout(Err(std::io::Error::other(e.to_string())), idle).await;
+                    return;
+                }
+                Err(_) => {
+                    tracing::warn!("streamed blob upstream stalled; cut off");
+                    let _ = tx
+                        .send_timeout(Err(std::io::Error::other("upstream blob stream stalled")), idle)
+                        .await;
+                    return;
+                }
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) });
+    let inner = Body::from_stream(stream);
+    match content_length {
+        Some(size) => Body::new(SizedBody { inner, size }),
+        None => inner,
+    }
+}
+
 /// The body of a blob response: `bytes` sent in chunks of [`limits::SEND_CHUNK`], each a copy, by a task that gives
 /// up when the client takes no chunk for [`limits::SEND_IDLE`]. The task then drops `bytes`, giving back the memory
 /// they hold ([`Blobs::stored_bytes`]), and the connection is cut, so a client that stalls or vanished without closing

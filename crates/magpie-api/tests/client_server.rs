@@ -1185,6 +1185,65 @@ impl Server for FixtureServer {
         self.answer_empty("project_upload_delete")
     }
 
+    async fn upload_session_create(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::uploads::CreateUploadSessionRequest,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        self.received(
+            "upload_session_create",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("upload_session_create")
+    }
+
+    async fn upload_session_get(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        self.received(
+            "upload_session_get",
+            &ctx,
+            &json!({"uploadId": upload_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_json("upload_session_get")
+    }
+
+    async fn upload_session_patch(
+        &self,
+        ctx: Ctx,
+        upload_id: Uuid,
+        query: magpie_api::uploads::PatchUploadSessionQuery,
+        body: Body,
+    ) -> Result<magpie_api::uploads::UploadSession, ApiError> {
+        self.check_bytes("upload_session_patch", body).await;
+        self.received(
+            "upload_session_patch",
+            &ctx,
+            &json!({"uploadId": upload_id.to_string()}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("upload_session_patch")
+    }
+
+    async fn upload_session_delete(&self, ctx: Ctx, upload_id: Uuid) -> Result<(), ApiError> {
+        self.received(
+            "upload_session_delete",
+            &ctx,
+            &json!({"uploadId": upload_id.to_string()}),
+            None,
+            None,
+        );
+        self.answer_empty("upload_session_delete")
+    }
+
     async fn list_project_shares(
         &self,
         ctx: Ctx,
@@ -1856,6 +1915,30 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "project_upload_delete" => c
             .person(PERSON)
             .project_upload_delete(param_uuid(&f, "projectId"), param_uuid(&f, "uploadId"))
+            .await
+            .map(|()| Value::Null),
+        "upload_session_create" => c
+            .person(PERSON)
+            .upload_session_create(&request::<magpie_api::uploads::CreateUploadSessionRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_get" => c
+            .person(PERSON)
+            .upload_session_get(param_uuid(&f, "uploadId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_patch" => c
+            .person(PERSON)
+            .upload_session_patch(
+                param_uuid(&f, "uploadId"),
+                &query::<magpie_api::uploads::PatchUploadSessionQuery>(&f),
+                f["requestBytes"].as_str().unwrap().as_bytes().to_vec(),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upload_session_delete" => c
+            .person(PERSON)
+            .upload_session_delete(param_uuid(&f, "uploadId"))
             .await
             .map(|()| Value::Null),
         "list_project_shares" => c

@@ -43,8 +43,8 @@
     "reserveSeconds": 120,
     "activityEverySeconds": 15,
     "workspace": {
-      "quotaGiB": 1,
-      "quotaInodes": 1000
+      "quotaGiB": 10240,
+      "quotaInodes": 1000000
     },
     "tmpGiB": 100,
     "drive": "drive",
