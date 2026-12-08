@@ -181,6 +181,9 @@ pub struct Host {
     /// Whether AWS EC2 `IMDSv2` has issued a Spot interruption notice for this host (2-minute warning).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spot_interrupted: bool,
+    /// Whether AWS EC2 `IMDSv2` has issued an early Spot rebalance recommendation for this host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spot_rebalance: bool,
     /// The sandboxes here.
     pub sandboxes: Vec<Listed>,
     /// sandboxd's own facts.

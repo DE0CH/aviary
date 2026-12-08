@@ -46,7 +46,7 @@ impl Default for Limits {
             tls_arena: 512 << 10,
             max_body: 64 << 10,
             image_connections: 2,
-            helper_memory_max: 384 << 20,
+            helper_memory_max: 1024 << 20,
             cgroups: true,
             mlock: true,
         }

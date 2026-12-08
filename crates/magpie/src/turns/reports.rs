@@ -231,6 +231,50 @@ pub async fn turn_state(pool: &Pool, caller: &Sandbox, turn_id: Uuid, r: TurnSta
                 "the turn's last transcript line is not stored yet",
             ));
         }
+        if outcome == TurnOutcome::Completed
+            && (r.wait_for_assistant == Some(true)
+                || r.fallback_reply.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        {
+            let has_assistant: bool = t
+                .query_one(
+                    "select exists (
+                        select 1 from rows
+                         where conversation_id = $1
+                           and source_seqs[1] >= coalesce((select start_seq from turns where id = $2), 0)
+                           and item->>'kind' = 'assistant'
+                     )",
+                    &[&c.id, &turn.id],
+                )
+                .await?
+                .get(0);
+            if !has_assistant {
+                if r.wait_for_assistant == Some(true) {
+                    return Err(Error::code(
+                        ErrorCode::TranscriptPending,
+                        "the turn's assistant reply is not stored yet",
+                    ));
+                }
+                if let Some(text) = r.fallback_reply.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let uuid = format!("agy-fallback-{}", turn.id);
+                    let body = EventBody::CcAssistant(serde_json::json!({
+                        "type": "assistant",
+                        "uuid": uuid,
+                        "message": {
+                            "id": uuid,
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": text}],
+                        }
+                    }));
+                    tracing::warn!(
+                        conversation = %c.id,
+                        turn = %turn.id,
+                        bytes = text.len(),
+                        "persisting ACP fallback assistant reply absent from transcript"
+                    );
+                    events::append(t, c.id, NewEvent::of(&body)?.turn(Some(turn.id))).await?;
+                }
+            }
+        }
         let error = match outcome {
             TurnOutcome::Failed => Some(r.error.as_ref().map_or_else(
                 || ErrorInfo::new(DataCode::RunError, "the supervisor reported a failure without an error"),
@@ -706,6 +750,8 @@ async fn reconcile_active(t: &Tx<'_>, c: &Locked, caller: &Sandbox, hb: &Heartbe
             usage: None,
             duration_ms: None,
             commands: None,
+            wait_for_assistant: None,
+            fallback_reply: None,
         };
         tracing::info!(turn = %turn.id, "heartbeat reconciled: running");
         return running(t, c, caller, turn, &r).await;

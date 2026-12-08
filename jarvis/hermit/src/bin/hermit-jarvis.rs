@@ -82,6 +82,9 @@ async fn main() -> anyhow::Result<()> {
         settings: jarvis_aviary::settings::Settings::load(&env.settings)?,
         fabric: jarvis_aviary::fabric::FabricHermit::from_env(),
         chat_schedules: std::sync::Mutex::default(),
+        gemini_api_key: env.gemini_api_key,
+        gemini_url: env.gemini_url,
+        gemini_budget_usd: env.gemini_budget_usd,
     }));
     let menu_app = app.clone();
     let openrouter_key = env.openrouter_key.clone();

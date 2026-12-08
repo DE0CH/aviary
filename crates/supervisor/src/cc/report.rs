@@ -498,9 +498,19 @@ impl Reporter {
                 // told the end of, so a completion sent after the turn's end would find its task already `stopped`
                 self.flush_tasks().await;
                 let refused = self.refused(turn);
+                let pending_waits = std::sync::atomic::AtomicU32::new(0);
                 let ok = self
                     .retry(&what, || async {
-                        match self.calls().turn_state(turn, &report).await {
+                        // After 3 TranscriptPending retries (~3s) on an Antigravity turn with a streamed
+                        // fallback reply, drop wait_for_assistant so magpie commits the fallback reply
+                        // instead of looping forever when agy did not write PLANNER_RESPONSE.
+                        let mut attempt_report = report.clone();
+                        if attempt_report.wait_for_assistant == Some(true)
+                            && pending_waits.load(Ordering::Relaxed) >= 3
+                        {
+                            attempt_report.wait_for_assistant = None;
+                        }
+                        match self.calls().turn_state(turn, &attempt_report).await {
                             Ok(()) => Attempt::Done,
                             Err(e) if e.code() == Some(&ErrorCode::BadTransition) => {
                                 // a replay of what magpie has, or magpie ended the turn first: final either way
@@ -512,6 +522,13 @@ impl Reporter {
                                 // turn (magpie 6.3), and there is nothing to end
                                 tracing::info!(turn = %turn, "a refused agent turn's report: nothing to settle");
                                 Attempt::Done
+                            }
+                            Err(e)
+                                if attempt_report.wait_for_assistant == Some(true)
+                                    && e.code() == Some(&ErrorCode::TranscriptPending) =>
+                            {
+                                pending_waits.fetch_add(1, Ordering::Relaxed);
+                                Attempt::Retry(e.to_string(), Some(Duration::from_secs(1)))
                             }
                             Err(e) => classify(&e),
                         }
@@ -742,6 +759,8 @@ mod tests {
             usage: None,
             duration_ms: None,
             commands: None,
+            wait_for_assistant: None,
+            fallback_reply: None,
         };
         r.push(Item::AgentTurn(AgentTurnRequest {
             turn_id: turn,
@@ -845,6 +864,8 @@ mod tests {
             usage: None,
             duration_ms: None,
             commands: None,
+            wait_for_assistant: None,
+            fallback_reply: None,
         };
         let agent = Uuid::now_v7();
         r.push(Item::AgentTurn(AgentTurnRequest {
@@ -909,6 +930,8 @@ mod tests {
                 usage: None,
                 duration_ms: None,
                 commands: None,
+                wait_for_assistant: None,
+                fallback_reply: None,
             },
         ));
         assert!(drained(&r, &clock).await);

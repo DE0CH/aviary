@@ -248,6 +248,11 @@ async fn evict(
     )
     .await?;
     show(core, row.id).await;
+    // If this sandbox was evacuated for a Spot interruption (`frozen_until <= now()`), wake it onto a
+    // replacement host immediately instead of waiting up to 30 s for the janitor tick.
+    if let Err(e) = crate::freezing::wake_due(core).await {
+        tracing::warn!(sandbox = %row.id, error = %e, "wake_due after eviction");
+    }
     if let Err(e) = crate::fabric::gvisor::push_gateway_peers(&parts.clients, core).await {
         tracing::warn!(sandbox = %row.id, error = %e, "gateway peers after an eviction (the next pass pushes them)");
     }

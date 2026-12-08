@@ -400,11 +400,20 @@ pub fn anthropic_to_gemini(body: &[u8]) -> Result<TranslatedRequest, String> {
         .and_then(|c| c.get("effort"))
         .and_then(Value::as_str);
     if thinking_disabled {
-        gen_cfg.insert("thinkingConfig".to_owned(), json!({"thinkingBudget": 0}));
+        if upstream_model.starts_with("gemini-4") {
+            // Gemini 4 rejects thinkingBudget: 0 with HTTP 400; use LOW with thoughts hidden.
+            gen_cfg.insert(
+                "thinkingConfig".to_owned(),
+                json!({"includeThoughts": false, "thinkingLevel": "LOW"}),
+            );
+        } else {
+            gen_cfg.insert("thinkingConfig".to_owned(), json!({"thinkingBudget": 0}));
+        }
     } else if let Some(eff) = effort {
         let level = match eff {
             "low" => "LOW",
             "medium" => "MEDIUM",
+            "xhigh" | "max" => "MAX",
             _ => "HIGH",
         };
         gen_cfg.insert(
@@ -499,6 +508,40 @@ enum BlockKind {
     Text,
 }
 
+/// Normalized token counts extracted from a Gemini `usageMetadata` object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeminiUsage {
+    pub uncached_input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// Extracts `(uncached_input_tokens, cached_input_tokens, output_tokens)` from a Gemini response's `usageMetadata`.
+#[must_use]
+pub fn extract_usage(resp: &Value) -> GeminiUsage {
+    let Some(u) = resp.get("usageMetadata") else {
+        return GeminiUsage::default();
+    };
+    let prompt = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+    let cached = u
+        .get("cachedContentTokenCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cand = u
+        .get("candidatesTokenCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let thought = u
+        .get("thoughtsTokenCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    GeminiUsage {
+        uncached_input_tokens: prompt.saturating_sub(cached),
+        cached_input_tokens: cached,
+        output_tokens: cand.saturating_add(thought),
+    }
+}
+
 /// Stateful translator turning Google AI Studio Gemini SSE chunks into Anthropic Messages API SSE events.
 #[derive(Debug)]
 pub struct GeminiToAnthropicStream {
@@ -512,6 +555,7 @@ pub struct GeminiToAnthropicStream {
     saw_tool_use: bool,
     tool_seq: u64,
     input_tokens: u64,
+    cached_input_tokens: u64,
     output_tokens: u64,
     finish_reason: Option<String>,
 }
@@ -530,8 +574,19 @@ impl GeminiToAnthropicStream {
             saw_tool_use: false,
             tool_seq: 0,
             input_tokens: 0,
+            cached_input_tokens: 0,
             output_tokens: 0,
             finish_reason: None,
+        }
+    }
+
+    /// Returns the cumulative normalized token counts observed so far in this stream.
+    #[must_use]
+    pub fn usage(&self) -> GeminiUsage {
+        GeminiUsage {
+            uncached_input_tokens: self.input_tokens,
+            cached_input_tokens: self.cached_input_tokens,
+            output_tokens: self.output_tokens,
         }
     }
 
@@ -578,8 +633,13 @@ impl GeminiToAnthropicStream {
 
     fn process_chunk(&mut self, chunk: &Value, out: &mut Vec<u8>) {
         if let Some(u) = chunk.get("usageMetadata") {
+            let cached = u
+                .get("cachedContentTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(self.cached_input_tokens);
+            self.cached_input_tokens = cached;
             if let Some(p) = u.get("promptTokenCount").and_then(Value::as_u64) {
-                self.input_tokens = p;
+                self.input_tokens = p.saturating_sub(cached);
             }
             if let Some(c) = u.get("candidatesTokenCount").and_then(Value::as_u64) {
                 let thought = u
@@ -758,6 +818,13 @@ impl GeminiToAnthropicStream {
                 _ => "end_turn",
             }
         };
+        let mut delta_usage = json!({
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+        });
+        if self.cached_input_tokens > 0 {
+            delta_usage["cache_read_input_tokens"] = json!(self.cached_input_tokens);
+        }
         Self::emit(
             &mut out,
             "message_delta",
@@ -767,9 +834,7 @@ impl GeminiToAnthropicStream {
                     "stop_reason": stop_reason,
                     "stop_sequence": Value::Null,
                 },
-                "usage": {
-                    "output_tokens": self.output_tokens,
-                }
+                "usage": delta_usage,
             }),
         );
         Self::emit(&mut out, "message_stop", &json!({"type": "message_stop"}));
@@ -834,20 +899,14 @@ pub fn gemini_response_to_anthropic(model: &str, msg_id: &str, resp: &Value) -> 
     } else {
         "end_turn"
     };
-    let u = resp.get("usageMetadata");
-    let input_tokens = u
-        .and_then(|x| x.get("promptTokenCount"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = u
-        .and_then(|x| x.get("candidatesTokenCount"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .saturating_add(
-            u.and_then(|x| x.get("thoughtsTokenCount"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        );
+    let usage = extract_usage(resp);
+    let mut usage_json = json!({
+        "input_tokens": usage.uncached_input_tokens,
+        "output_tokens": usage.output_tokens,
+    });
+    if usage.cached_input_tokens > 0 {
+        usage_json["cache_read_input_tokens"] = json!(usage.cached_input_tokens);
+    }
     json!({
         "id": msg_id,
         "type": "message",
@@ -856,10 +915,7 @@ pub fn gemini_response_to_anthropic(model: &str, msg_id: &str, resp: &Value) -> 
         "content": content,
         "stop_reason": stop_reason,
         "stop_sequence": Value::Null,
-        "usage": {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-        }
+        "usage": usage_json,
     })
 }
 

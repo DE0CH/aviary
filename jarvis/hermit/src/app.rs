@@ -44,6 +44,12 @@ pub struct Inner {
     pub fabric: Option<crate::fabric::FabricHermit>,
     /// The next chat schedule this replica last told the router of, per session ([`App::report_chat_schedule`]).
     pub chat_schedules: std::sync::Mutex<std::collections::HashMap<String, Option<i64>>>,
+    /// Google AI Studio API key held centrally by hermit-jarvis (`Secret chat-gemini`, never on sandboxes).
+    pub gemini_api_key: Option<String>,
+    /// Upstream base URL for Google AI Studio Gemini v1beta API (overridable in tests).
+    pub gemini_url: String,
+    /// Hard monthly USD spend cap enforced in real time against Postgres `gemini_spend`.
+    pub gemini_budget_usd: f64,
 }
 
 impl App {
@@ -165,12 +171,23 @@ pub struct Env {
     /// The OpenRouter key of pigeon's query embeddings (the conversation search, `POST :8082/v1/embeddings`);
     /// optional: without it a search matches words only.
     pub openrouter_key: Option<String>,
+    /// Google AI Studio API key (`Secret chat-gemini`) for `gemini-4-neon@claude` via `/gemini/...`.
+    pub gemini_api_key: Option<String>,
+    /// Base URL for Gemini v1beta API (`HERMIT_GEMINI_URL`, default Google AI Studio).
+    pub gemini_url: String,
+    /// Hard monthly USD budget cap (`HERMIT_GEMINI_BUDGET_USD`, default USD 100.00).
+    pub gemini_budget_usd: f64,
 }
 
 impl Env {
-    /// Every variable but `HERMIT_OPENROUTER_KEY` is required (a missing or empty one aborts the start).
+    /// Every variable but `HERMIT_OPENROUTER_KEY` and `HERMIT_GEMINI_*` is required (a missing or empty one aborts the start).
     #[must_use]
     pub fn read() -> Self {
+        let gemini_budget_usd = env::try_required("HERMIT_GEMINI_BUDGET_USD")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(crate::gemini_budget::DEFAULT_MONTHLY_BUDGET_USD);
         Self {
             database_url: env::required("HERMIT_DATABASE_URL"),
             token_keys: env::required("HERMIT_TOKEN_KEYS"),
@@ -182,6 +199,10 @@ impl Env {
             access_aud: env::required("HERMIT_ACCESS_AUD"),
             settings: env::required("HERMIT_SETTINGS"),
             openrouter_key: env::try_required("HERMIT_OPENROUTER_KEY").ok(),
+            gemini_api_key: env::try_required("HERMIT_GEMINI_KEY").ok(),
+            gemini_url: env::try_required("HERMIT_GEMINI_URL")
+                .unwrap_or_else(|_| crate::anthropic_gemini::GEMINI_API_BASE.to_owned()),
+            gemini_budget_usd,
         }
     }
 }

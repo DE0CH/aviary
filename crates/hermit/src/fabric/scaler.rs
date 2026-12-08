@@ -271,6 +271,13 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
     g.heard_gateway(gateway_up);
     report.gateway_up = gateway_up;
 
+    // 2b. Spot interruption evacuation runs IMMEDIATELY after heartbeats — before vanished, mesh pushes,
+    // EC2 reconcile, S3 pruning, and launches — so sandboxes start streaming to S3 within seconds of the
+    // 2-minute warning instead of losing 30–45 s behind unrelated AWS/S3 API calls.
+    if g.freezes() {
+        evict_spot_interrupted(core).await?;
+    }
+
     // 3. vanished sandboxes: a ready row its reachable host does not list, or lists as not alive
     report.vanished = vanished(core, &listed, t0).await?;
 
@@ -484,6 +491,18 @@ async fn heartbeat(
         hosts::event(
             &core.pool,
             "spot-interrupted",
+            Some(&h.name),
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        status = HostStatus::Retiring;
+        retire_by = Some("system".into());
+    } else if h.kind == HostKind::Aws && a.spot_rebalance && status != HostStatus::Retiring {
+        tracing::warn!(host = %h.name, "EC2 Spot rebalance recommendation: retiring host early");
+        hosts::event(
+            &core.pool,
+            "spot-rebalance",
             Some(&h.name),
             None,
             serde_json::json!({}),

@@ -124,9 +124,29 @@ pub async fn put(core: &Arc<Core>, cid: Uuid, body: &PutSandboxRequest) -> Resul
     if !enabled {
         return Err(error::sandboxes_disabled());
     }
+    let requested_image = match body.image.as_deref() {
+        Some(raw) => {
+            let Some((_, hex)) = raw.rsplit_once("@sha256:") else {
+                return Err(error::api(
+                    400,
+                    codes::BAD_REQUEST,
+                    "image must be a digest-pinned reference (<repo>@sha256:<64 hex>)",
+                ));
+            };
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(error::api(
+                    400,
+                    codes::BAD_REQUEST,
+                    "image digest must be 64 hex characters",
+                ));
+            }
+            Some((hex.to_ascii_lowercase(), raw.to_owned()))
+        }
+        None => None,
+    };
     let waited_since = tokio::time::Instant::now();
     loop {
-        match put_once(core, cid, &person, body.project_id).await? {
+        match put_once(core, cid, &person, body.project_id, requested_image.as_ref()).await? {
             PutStep::Answer(a) => return Ok(a),
             PutStep::Started(a, id, owned) => {
                 if let Some(row) = db::load(&core.pool, id).await.ok().flatten() {
@@ -217,7 +237,13 @@ async fn new_sandbox_image(core: &Core) -> (String, String) {
 }
 
 #[allow(clippy::too_many_lines)] // one transaction: the live row's cases, then the new row with its parameters
-async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str, project_id: Option<Uuid>) -> Result<PutStep, ApiError> {
+async fn put_once(
+    core: &Arc<Core>,
+    cid: Uuid,
+    person: &str,
+    project_id: Option<Uuid>,
+    requested_image: Option<&(String, String)>,
+) -> Result<PutStep, ApiError> {
     let cfg = &core.cfg;
     let s = cfg.sandbox();
     let reserve = ms(crate::config::Config::secs(s.reserve_seconds));
@@ -232,8 +258,12 @@ async fn put_once(core: &Arc<Core>, cid: Uuid, person: &str, project_id: Option<
     let (cpu, memory) = (s.cpu, i64::try_from(cfg.memory_bytes).unwrap_or(i64::MAX));
     let kid = i16::try_from(core.keys.newest()).unwrap_or(i16::MAX);
     let owner = person.to_owned();
-    // the image this start creates is fixed here, whichever replica drives it (migration 0004)
-    let (image, image_ref) = new_sandbox_image(core).await;
+    // the image this start creates is fixed here, whichever replica drives it (migration 0004);
+    // callers pinning per-session digests (Jarvis 4) pass `image`, while YYC AI leaves it None.
+    let (image, image_ref) = match requested_image {
+        Some((digest, img_ref)) => (digest.clone(), img_ref.clone()),
+        None => new_sandbox_image(core).await,
+    };
     let c = core.clone();
     // borrowed: the transaction may run more than once (aviary_pg::tx!)
     let (pod, owner, image, image_ref, c) = (&pod, &owner, &image, &image_ref, &c);

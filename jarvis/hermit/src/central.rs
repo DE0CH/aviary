@@ -41,6 +41,7 @@ pub fn router(app: App) -> Router {
         .route(wire::UPLOAD, post(upload))
         .route("/magpie/{*rest}", any(forward_magpie))
         .route("/hermit/{*rest}", any(forward_hermit))
+        .route("/gemini/{*rest}", post(forward_gemini))
         .with_state(app)
 }
 
@@ -469,6 +470,311 @@ async fn forward_magpie(State(app): State<App>, req: Request) -> Response {
 
 async fn forward_hermit(State(app): State<App>, req: Request) -> Response {
     forward(&app, FixedName::Hermit, req).await
+}
+
+fn anthropic_json(status: StatusCode, body: Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+
+/// `POST /gemini/v1/messages` and `/gemini/v1/messages/count_tokens`: central Gemini proxy for Claude Code
+/// (`gemini-4-neon@claude`), keeping `HERMIT_GEMINI_KEY` off session sandboxes and enforcing the real-time
+/// Postgres monthly USD hard cap before every upstream Google AI Studio request.
+async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
+    let (claims, row) = match sandbox_of(&app, req.headers()).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let Some(key) = app.gemini_api_key.as_deref() else {
+        return anthropic_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::anthropic_gemini::anthropic_error_json(
+                "unavailable",
+                "HERMIT_GEMINI_KEY is not configured on hermit-jarvis",
+            ),
+        );
+    };
+    let path = req
+        .uri()
+        .path()
+        .strip_prefix("/gemini")
+        .unwrap_or("/")
+        .to_owned();
+    let Ok(body) = axum::body::to_bytes(req.into_body(), 32 << 20).await else {
+        return anthropic_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            crate::anthropic_gemini::anthropic_error_json("invalid_request_error", "request body too large"),
+        );
+    };
+
+    if path == gateway_api::models::COUNT_TOKENS {
+        let (upstream_model, req_body) =
+            match crate::anthropic_gemini::anthropic_count_tokens_to_gemini(&body) {
+                Ok(r) => r,
+                Err(msg) => {
+                    return anthropic_json(
+                        StatusCode::BAD_REQUEST,
+                        crate::anthropic_gemini::anthropic_error_json("invalid_request_error", &msg),
+                    );
+                }
+            };
+        let url = format!("{}/v1beta/models/{upstream_model}:countTokens", app.gemini_url);
+        let resp = match app
+            .http
+            .post(url)
+            .header("x-goog-api-key", key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(req_body.to_string())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "gemini API unreachable (central count_tokens)");
+                return anthropic_json(
+                    StatusCode::BAD_GATEWAY,
+                    crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API did not answer"),
+                );
+            }
+        };
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let bytes = resp.bytes().await.unwrap_or_default();
+        if !status.is_success() {
+            return anthropic_json(
+                status,
+                crate::anthropic_gemini::extract_gemini_error(status.as_u16(), &bytes),
+            );
+        }
+        let total = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("totalTokens").and_then(Value::as_u64))
+            .unwrap_or(0);
+        return anthropic_json(StatusCode::OK, json!({"input_tokens": total}));
+    }
+
+    if path != gateway_api::models::MESSAGES {
+        return anthropic_json(
+            StatusCode::NOT_FOUND,
+            crate::anthropic_gemini::anthropic_error_json("not_found_error", "unknown Gemini proxy path"),
+        );
+    }
+
+    match crate::gemini_budget::check_budget(&app.pool, app.gemini_budget_usd).await {
+        Ok(crate::gemini_budget::BudgetDecision::Allowed { .. }) => {}
+        Ok(crate::gemini_budget::BudgetDecision::Exceeded {
+            month,
+            spent_usd,
+            limit_usd,
+        }) => {
+            tracing::warn!(
+                month,
+                spent_usd,
+                limit_usd,
+                conversation = %row.conversation_id,
+                "blocked Gemini API call: monthly budget cap reached"
+            );
+            return anthropic_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                crate::anthropic_gemini::anthropic_error_json(
+                    "rate_limit_error",
+                    &format!(
+                        "Gemini API monthly budget cap reached (USD {spent_usd:.2} / USD {limit_usd:.2} for {month}). Raise HERMIT_GEMINI_BUDGET_USD or wait for next month."
+                    ),
+                ),
+            );
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "gemini budget check failed (failing closed)");
+            return anthropic_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                crate::anthropic_gemini::anthropic_error_json(
+                    "api_error",
+                    "budget ledger unavailable; refusing upstream call to protect spend cap",
+                ),
+            );
+        }
+    }
+
+    let tr = match crate::anthropic_gemini::anthropic_to_gemini(&body) {
+        Ok(r) => r,
+        Err(msg) => {
+            return anthropic_json(
+                StatusCode::BAD_REQUEST,
+                crate::anthropic_gemini::anthropic_error_json("invalid_request_error", &msg),
+            );
+        }
+    };
+    let url = if tr.stream {
+        format!(
+            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+            app.gemini_url, tr.upstream_model
+        )
+    } else {
+        format!(
+            "{}/v1beta/models/{}:generateContent",
+            app.gemini_url, tr.upstream_model
+        )
+    };
+    let resp = match app
+        .http
+        .post(url)
+        .header("x-goog-api-key", key)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(tr.body.to_string())
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "gemini API unreachable (central)");
+            return anthropic_json(
+                StatusCode::BAD_GATEWAY,
+                crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API did not answer"),
+            );
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !status.is_success() {
+        let err_bytes = resp.bytes().await.unwrap_or_default();
+        return anthropic_json(
+            status,
+            crate::anthropic_gemini::extract_gemini_error(status.as_u16(), &err_bytes),
+        );
+    }
+
+    let msg_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
+    let pool = app.pool.clone();
+    let conv_id = row.conversation_id;
+    let sbx_id = claims.sandbox;
+    let model_name = tr.upstream_model.clone();
+    let limit_usd = app.gemini_budget_usd;
+
+    if !tr.stream {
+        let Ok(bytes) = resp.bytes().await else {
+            return anthropic_json(
+                StatusCode::BAD_GATEWAY,
+                crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API closed early"),
+            );
+        };
+        let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+            return anthropic_json(
+                StatusCode::BAD_GATEWAY,
+                crate::anthropic_gemini::anthropic_error_json("api_error", "invalid Gemini API response"),
+            );
+        };
+        let u = crate::anthropic_gemini::extract_usage(&parsed);
+        crate::gemini_budget::record_spend(
+            &pool,
+            conv_id,
+            sbx_id,
+            &model_name,
+            u.uncached_input_tokens,
+            u.cached_input_tokens,
+            u.output_tokens,
+            limit_usd,
+        )
+        .await;
+        return anthropic_json(
+            StatusCode::OK,
+            crate::anthropic_gemini::gemini_response_to_anthropic(&tr.request_model, &msg_id, &parsed),
+        );
+    }
+
+    let upstream = resp.bytes_stream();
+    let translated = futures_util::stream::unfold(
+        (
+            upstream,
+            crate::anthropic_gemini::GeminiToAnthropicStream::new(tr.request_model, msg_id),
+            false,
+            Some(pool),
+            conv_id,
+            sbx_id,
+            model_name,
+            limit_usd,
+        ),
+        |(mut upstream, mut translator, done, mut pool, conv_id, sbx_id, model_name, limit_usd)| async move {
+            use futures_util::StreamExt as _;
+            if done {
+                return None;
+            }
+            loop {
+                match upstream.next().await {
+                    Some(Ok(chunk)) => {
+                        let out = translator.push(&chunk);
+                        if !out.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(Bytes::from(out)),
+                                (upstream, translator, false, pool, conv_id, sbx_id, model_name, limit_usd),
+                            ));
+                        }
+                    }
+                    Some(Err(e)) => {
+                        tracing::warn!(error = %e, "gemini API stream read error (central)");
+                        let tail = translator.finish();
+                        let u = translator.usage();
+                        if let Some(p) = pool.take() {
+                            let m = model_name.clone();
+                            tokio::spawn(async move {
+                                crate::gemini_budget::record_spend(
+                                    &p,
+                                    conv_id,
+                                    sbx_id,
+                                    &m,
+                                    u.uncached_input_tokens,
+                                    u.cached_input_tokens,
+                                    u.output_tokens,
+                                    limit_usd,
+                                )
+                                .await;
+                            });
+                        }
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(Bytes::from(tail)),
+                                (upstream, translator, true, None, conv_id, sbx_id, model_name, limit_usd),
+                            ));
+                        }
+                        return None;
+                    }
+                    None => {
+                        let tail = translator.finish();
+                        let u = translator.usage();
+                        if let Some(p) = pool.take() {
+                            let m = model_name.clone();
+                            tokio::spawn(async move {
+                                crate::gemini_budget::record_spend(
+                                    &p,
+                                    conv_id,
+                                    sbx_id,
+                                    &m,
+                                    u.uncached_input_tokens,
+                                    u.cached_input_tokens,
+                                    u.output_tokens,
+                                    limit_usd,
+                                )
+                                .await;
+                            });
+                        }
+                        if !tail.is_empty() {
+                            return Some((
+                                Ok::<_, std::io::Error>(Bytes::from(tail)),
+                                (upstream, translator, true, None, conv_id, sbx_id, model_name, limit_usd),
+                            ));
+                        }
+                        return None;
+                    }
+                }
+            }
+        },
+    );
+    let mut r = Response::new(Body::from_stream(translated));
+    *r.status_mut() = StatusCode::OK;
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
 }
 
 /// Hop-by-hop headers and what Cloudflare and the machine's half add: never forwarded either way.

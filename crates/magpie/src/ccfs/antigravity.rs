@@ -81,12 +81,20 @@ fn task_step_from_system(raw: &str) -> Option<u64> {
     None
 }
 
+fn text_or_blob(v: Option<&Value>) -> Option<Value> {
+    match v {
+        Some(Value::String(s)) if !s.is_empty() => Some(Value::String(s.clone())),
+        Some(t) if t.get("$blob").is_some() => Some(t.clone()),
+        _ => None,
+    }
+}
+
 fn fill_planner_response(line: &Value, step: u64, out: &mut Map<String, Value>) -> Option<()> {
     let mut content = Vec::new();
-    if let Some(t) = line.get("thinking").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(t) = text_or_blob(line.get("thinking")) {
         content.push(json!({"type": "thinking", "thinking": t}));
     }
-    if let Some(t) = line.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(t) = text_or_blob(line.get("content")) {
         content.push(json!({"type": "text", "text": t}));
     }
     if let Some(calls) = line.get("tool_calls").and_then(Value::as_array) {
@@ -145,15 +153,22 @@ pub fn normalise(line: &Value) -> Option<Value> {
     }
     match kind {
         "USER_INPUT" => {
-            let text = unwrap_user_request(line.get("content")?.as_str()?);
-            if text.is_empty() {
-                return None;
-            }
+            let block_text = match line.get("content") {
+                Some(Value::String(s)) => {
+                    let text = unwrap_user_request(s);
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Value::String(text)
+                }
+                Some(t) if t.get("$blob").is_some() => t.clone(),
+                _ => return None,
+            };
             out.insert("type".into(), "user".into());
             out.insert("uuid".into(), format!("agy-step-{step}").into());
             out.insert(
                 "message".into(),
-                json!({"role": "user", "content": [{"type": "text", "text": text}]}),
+                json!({"role": "user", "content": [{"type": "text", "text": block_text}]}),
             );
         }
         "PLANNER_RESPONSE" => fill_planner_response(line, step, &mut out)?,

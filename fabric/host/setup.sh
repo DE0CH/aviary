@@ -172,8 +172,8 @@ ConditionPathExists=/etc/sbx/host.json
 [Service]
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MemoryMin=160M
-MemoryHigh=384M
-MemoryMax=512M
+MemoryHigh=1024M
+MemoryMax=1536M
 # sandboxd splits its cgroup: daemon/ (itself: memory.min = memory.max = its budget, crates/sandboxd/docs/MEMORY.md) and
 # helpers/ (the commands it runs, capped by limits.helperMemoryMaxMiB); systemd starts it in daemon/
 Delegate=yes

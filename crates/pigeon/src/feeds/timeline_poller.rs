@@ -187,7 +187,7 @@ impl Live {
         if self.open.contains_key(key) {
             return Some(key.clone());
         }
-        if thinking || !key.0.starts_with("agy-step-") {
+        if thinking || !(key.0.starts_with("agy-step-") || key.0.starts_with("agy-fallback-")) {
             return None;
         }
         let want = text.trim();

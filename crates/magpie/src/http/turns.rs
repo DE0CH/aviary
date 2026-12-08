@@ -69,6 +69,7 @@ fn spawn_put_sandbox(app: &Magpie, person: &str, id: Uuid, project_id: Option<Uu
         PutSandboxRequest {
             person: person.to_owned(),
             project_id,
+            image: None,
         },
     );
     tokio::spawn(async move {
@@ -159,6 +160,7 @@ pub async fn answer_ask(app: &Magpie, ctx: Ctx, id: Uuid, ask_id: String, body: 
                     PutSandboxRequest {
                         person: person.email.clone(),
                         project_id,
+                        image: None,
                     },
                 );
                 tokio::spawn(async move {

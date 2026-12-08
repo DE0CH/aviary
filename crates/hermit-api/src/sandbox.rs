@@ -289,6 +289,10 @@ pub struct PutSandboxRequest {
     /// mounts it at `/project` in the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Uuid>,
+    /// Optional digest-pinned OCI image reference (`<repo>@sha256:<64 hex>`) for callers that manage per-session
+    /// image pinning (Jarvis 4 kernel spawner). Absent (`None`) on YYC AI, which uses `sandbox.image` as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The answer of get-or-start: 200 for a `ready` sandbox, 202 for one that is starting (or resuming).

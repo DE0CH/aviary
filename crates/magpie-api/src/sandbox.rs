@@ -685,6 +685,16 @@ pub struct TurnStateReport {
     /// (at most [`COMMANDS_MAX`]); magpie keeps the newest list for [`CommandsList`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<Vec<SlashCommand>>,
+    /// End report of an ACP harness whose transcript lines carry no stdout UUID (Antigravity): ask magpie to
+    /// return `409 transcript_pending` if no durable assistant text row has landed for the turn yet, giving the
+    /// harness's transcript writer a brief settle window before committing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_assistant: Option<bool>,
+    /// End report fallback text streamed over ACP (`MessageChunk`): if `wait_for_assistant` is absent/false and
+    /// no durable assistant text row exists for the turn yet, magpie persists this text as a durable
+    /// `cc.assistant` row (`agy-fallback-<turn_id>`) so the reply never vanishes when `live_frames` clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reply: Option<String>,
 }
 
 /// An error the supervisor reports (its codes are [`crate::errors::DataCode`] values).

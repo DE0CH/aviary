@@ -474,16 +474,52 @@ async fn model(state: &State, pq: &str, req: Request<Incoming>) -> Response<Body
 }
 
 /// Translates an Anthropic Messages API call from Claude Code (`POST /v1/messages` or `/v1/messages/count_tokens`)
-/// for a Gemini model (`gemini-4-neon@claude`) into Google AI Studio Gemini v1beta API calls using `GEMINI_API_KEY`.
+/// for a Gemini model (`gemini-4-neon@claude`).
+///
+/// In production (`gemini_api_key` absent on the sandbox), forwards to `hermit-jarvis` (`POST /gemini{path}`),
+/// which holds `HERMIT_GEMINI_KEY` centrally and enforces the real-time Postgres USD budget cap. When a local
+/// `gemini_api_key` is explicitly configured (tests/overrides), translates directly.
 async fn gemini_anthropic(state: &State, path: &str, body: &Bytes) -> Response<Body> {
     let Some(key) = state.cfg.gemini_api_key.as_deref() else {
-        return full(
-            StatusCode::SERVICE_UNAVAILABLE,
-            crate::anthropic_gemini::anthropic_error_json(
-                "unavailable",
-                "no Gemini API key on this machine (GEMINI_API_KEY)",
-            ),
-        );
+        let url = format!("{}/gemini{path}", state.cfg.gateway_url);
+        let resp = match state
+            .http
+            .post(url)
+            .header(TOKEN_HEADER, &state.boot.token)
+            .header("CF-Access-Client-Id", &state.cfg.access_id)
+            .header("CF-Access-Client-Secret", &state.cfg.access_secret)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.clone())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "central gemini proxy unreachable");
+                return full(
+                    StatusCode::BAD_GATEWAY,
+                    crate::anthropic_gemini::anthropic_error_json(
+                        "api_error",
+                        "hermit-jarvis Gemini proxy did not answer",
+                    ),
+                );
+            }
+        };
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .cloned()
+            .unwrap_or_else(|| HeaderValue::from_static("application/json; charset=utf-8"));
+        let stream = resp.bytes_stream().map_ok(hyper::body::Frame::data).map_err(|e| {
+            std::io::Error::other(e.to_string())
+        });
+        let mut r = Response::new(http_body_util::StreamBody::new(stream).boxed());
+        *r.status_mut() = status;
+        r.headers_mut().insert(header::CONTENT_TYPE, content_type);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        return r;
     };
     if path == gateway_api::models::COUNT_TOKENS {
         let (upstream_model, req_body) =

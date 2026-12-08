@@ -193,6 +193,9 @@ async fn a_session_boots_turns_pauses_and_resumes() {
         settings: jarvis_aviary::settings::Settings::parse(include_str!("settings.json")).unwrap(),
         fabric: None,
         chat_schedules: std::sync::Mutex::default(),
+        gemini_api_key: None,
+        gemini_url: jarvis_aviary::anthropic_gemini::GEMINI_API_BASE.to_owned(),
+        gemini_budget_usd: jarvis_aviary::gemini_budget::DEFAULT_MONTHLY_BUDGET_USD,
     }));
     let hermit_router = hermit_api::server::router(Arc::new(app.clone()));
     tokio::spawn(async move { axum::serve(hermit_l, hermit_router).await.unwrap() });
@@ -677,6 +680,9 @@ async fn hermit_jarvis(router_url: &str, magpie_url: &str) -> (App, String, Stri
         settings: jarvis_aviary::settings::Settings::parse(include_str!("settings.json")).unwrap(),
         fabric: None,
         chat_schedules: std::sync::Mutex::default(),
+        gemini_api_key: None,
+        gemini_url: jarvis_aviary::anthropic_gemini::GEMINI_API_BASE.to_owned(),
+        gemini_budget_usd: jarvis_aviary::gemini_budget::DEFAULT_MONTHLY_BUDGET_USD,
     }));
     let hermit_router = hermit_api::server::router(Arc::new(app.clone()));
     tokio::spawn(async move { axum::serve(hermit_l, hermit_router).await.unwrap() });

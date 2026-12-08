@@ -40,6 +40,7 @@ impl Fakes {
                 &PutSandboxRequest {
                     person: "staff@example.org".into(),
                     project_id: None,
+                    image: None,
                 },
             )
             .await

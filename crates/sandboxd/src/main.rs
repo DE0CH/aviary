@@ -243,6 +243,7 @@ fn start() {
         facts: facts(budget, cfg.gateway),
         tls,
         spot_interrupted: core::sync::atomic::AtomicBool::new(false),
+        spot_rebalance: core::sync::atomic::AtomicBool::new(false),
     }));
     if let Err(e) = app.net.init(cfg) {
         fatal("host network", e.msg.as_str());
@@ -319,11 +320,30 @@ fn start() {
         .n("bootUsed", s.boot_used as u64)
         .emit();
 
-    // this thread: the background jobs (CPU samples every 10 s, sweep every 5 min)
+    // this thread: background jobs (IMDS Spot/rebalance every 2 s on burst hosts, CPU/routes every 10 s, sweep every 5 min)
     alloc::set_zone(alloc::zone::APP);
-    let mut n = 0u64;
+    let mut tick = 0u64;
     loop {
-        util::sleep_ms(10_000);
+        util::sleep_ms(2_000);
+        tick += 1;
+        if !cfg.gateway
+            && !cfg.hub
+            && !app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed)
+        {
+            let sig = spot::check_imds_status(app.facts.imds_addr);
+            if sig.rebalance
+                && !app.spot_rebalance.swap(true, core::sync::atomic::Ordering::AcqRel)
+            {
+                Log::info("EC2 Spot rebalance recommendation received; host retiring early").emit();
+            }
+            if sig.interrupted {
+                app.spot_interrupted.store(true, core::sync::atomic::Ordering::Release);
+                Log::error("EC2 Spot interruption notice received; host draining").emit();
+            }
+        }
+        if !tick.is_multiple_of(5) {
+            continue;
+        }
         if let Ok(o) = proc::run(&["ip", "-o", "route", "show", "table", "all"], &mut *sc.small, 10_000)
             && o.code == 0
             && !o.truncated
@@ -339,13 +359,6 @@ fn start() {
         if cfg.gateway {
             continue;
         }
-        if !cfg.hub
-            && !app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed)
-            && spot::check_imds(app.facts.imds_addr)
-        {
-            app.spot_interrupted.store(true, core::sync::atomic::Ordering::Release);
-            Log::error("EC2 Spot interruption notice received; host draining").emit();
-        }
         if let Ok(o) = proc::run(&["ip", "-o", "-4", "route", "show"], &mut *sc.small, 10_000)
             && o.code == 0
             && !o.truncated
@@ -353,8 +366,7 @@ fn start() {
             app.sbx.ensure_routes(o.out_str());
         }
         app.sbx.sample_cpu();
-        n += 1;
-        if n.is_multiple_of(30) {
+        if tick.is_multiple_of(150) {
             app.sbx.sweep(&mut sc);
         }
     }

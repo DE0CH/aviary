@@ -374,6 +374,8 @@ fn report(state: ReportedState) -> TurnStateReport {
         usage: None,
         duration_ms: None,
         commands: None,
+        wait_for_assistant: None,
+        fallback_reply: None,
     }
 }
 

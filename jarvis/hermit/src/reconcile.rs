@@ -252,7 +252,7 @@ pub fn verdict(row: &SandboxRow, state: Option<&str>, now: OffsetDateTime) -> Ve
             ReleaseReason::StartTimedOut,
             "the session's machine did not boot after the resume",
         ),
-        Some("paused") => Verdict::Resume,
+        Some("paused" | "failed") => Verdict::Resume,
         // a resume in flight, or a pause still running (its resume follows once it is paused)
         Some(_) => Verdict::Keep,
     }

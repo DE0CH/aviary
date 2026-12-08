@@ -541,6 +541,7 @@ async fn acquire(d: &Driver, c: &Claimed, turn: Uuid) -> Result<()> {
                 let req = PutSandboxRequest {
                     person: c.person.clone(),
                     project_id,
+                    image: None,
                 };
                 match tokio::time::timeout(limits::HERMIT_PUT_TIMEOUT, d.hermit.put_sandbox(c.conversation, &req)).await
                 {

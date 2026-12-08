@@ -195,6 +195,11 @@ struct Turn {
     /// The person's message is with the writer (a turn is installed before its message is handed over, so stdout
     /// can never open an agent turn for its answer; an interrupt meanwhile is written right after the message).
     handed: bool,
+    /// Latest assistant reply text streamed over ACP (`MessageChunk`) for Antigravity turns, used as a durable
+    /// fallback if `transcript_full.jsonl` never writes a `PLANNER_RESPONSE` for the turn.
+    acp_reply_text: String,
+    /// Set when a tool call opens after streamed text so the next `MessageChunk` starts a fresh final-reply buffer.
+    acp_reply_reset_on_next: bool,
 }
 
 impl Turn {
@@ -208,6 +213,8 @@ impl Turn {
             uuids: Vec::new(),
             usage: None,
             handed: true,
+            acp_reply_text: String::new(),
+            acp_reply_reset_on_next: false,
         }
     }
 
@@ -1229,6 +1236,14 @@ impl Driver {
         st.open_sends.clear();
         let ms = u64::try_from(turn.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(turn = %turn.id, origin = origin_str(turn.origin), outcome = ?out, ms, held, "turn ended");
+        let is_antigravity = st
+            .live
+            .as_ref()
+            .is_some_and(|g| g.harness == Harness::Antigravity);
+        let fallback_reply = (is_antigravity
+            && matches!(outcome, Outcome::Completed)
+            && !turn.acp_reply_text.trim().is_empty())
+        .then(|| turn.acp_reply_text.clone());
         let report = TurnStateReport {
             state,
             at: wire(wall(&self.cfg.clock)),
@@ -1243,6 +1258,8 @@ impl Driver {
             usage: turn.usage,
             duration_ms: Some(ms),
             commands: None,
+            wait_for_assistant: fallback_reply.is_some().then_some(true),
+            fallback_reply,
         };
         let ending = Ending {
             id: turn.id,
@@ -1634,7 +1651,13 @@ impl Driver {
                     g.acp.in_text = true;
                 }
                 let seq = g.acp.live_seq;
-                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                if let Some(t) = st.turn.as_mut() {
+                    if t.acp_reply_reset_on_next {
+                        t.acp_reply_text.clear();
+                        t.acp_reply_reset_on_next = false;
+                    }
+                    t.acp_reply_text.push_str(&text);
+                    let turn = t.id;
                     for frame in st.partial.agy_text(seq, text, false) {
                         fx.push(Fx::Live(turn, frame));
                     }
@@ -1678,7 +1701,11 @@ impl Driver {
                         st.open_sends.push(id);
                     }
                 }
-                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                if let Some(t) = st.turn.as_mut() {
+                    if !t.acp_reply_text.is_empty() {
+                        t.acp_reply_reset_on_next = true;
+                    }
+                    let turn = t.id;
                     if let Some(seq) = close_seq {
                         for frame in st.partial.agy_text(seq, String::new(), true) {
                             fx.push(Fx::Live(turn, frame));
@@ -4359,6 +4386,8 @@ fn end_report(state: ReportedState, err: Option<ReportError>) -> TurnStateReport
         usage: None,
         duration_ms: None,
         commands: None,
+        wait_for_assistant: None,
+        fallback_reply: None,
     }
 }
 

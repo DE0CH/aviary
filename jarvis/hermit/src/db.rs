@@ -23,7 +23,7 @@ pub const MIGRATION_LOCK: &str = "hermit-jarvis-migrations";
 /// A bad URL, or a migration that fails.
 pub async fn open(url: &str) -> anyhow::Result<Pool> {
     let pool = aviary_pg::connect(url, "hermit-jarvis", 8, Duration::from_secs(10))?;
-    let migrations = aviary_pg::migrations!["0001_init.sql", "0002_chat.sql"]?;
+    let migrations = aviary_pg::migrations!["0001_init.sql", "0002_chat.sql", "0003_gemini_spend.sql"]?;
     aviary_pg::migrate(
         &pool,
         &aviary_pg::LockKey::name(MIGRATION_LOCK),

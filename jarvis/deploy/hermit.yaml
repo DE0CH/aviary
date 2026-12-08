@@ -14,7 +14,7 @@ spec:
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
   selector: { matchLabels: { app: hermit } }
   template:
-    metadata: { labels: { app: hermit }, annotations: { services/secrets-rev-chat-hermit: "fcac9ea269a9", services/secrets-rev-chat-openrouter: "77f93d85737a", services/secrets-rev-chat-hermit-fabric: "3b578b268d76" } }
+    metadata: { labels: { app: hermit }, annotations: { services/secrets-rev-chat-hermit: "fcac9ea269a9", services/secrets-rev-chat-openrouter: "77f93d85737a", services/secrets-rev-chat-hermit-fabric: "3b578b268d76", services/secrets-rev-chat-gemini: "ded87f2a4d4b" } }
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -31,6 +31,10 @@ spec:
             - { name: HERMIT_SETTINGS, value: /etc/hermit-jarvis/settings.json }
             # pigeon's query embeddings for the conversation search, on :8082 (Secret chat-openrouter)
             - { name: HERMIT_OPENROUTER_KEY, valueFrom: { secretKeyRef: { name: chat-openrouter, key: HERMIT_OPENROUTER_KEY } } }
+            # Google AI Studio key for gemini-4-neon@claude (Secret chat-gemini in DE0CH/services), metered against
+            # Postgres gemini_spend with a hard monthly USD cap so raw keys never touch session sandboxes.
+            - { name: HERMIT_GEMINI_KEY, valueFrom: { secretKeyRef: { name: chat-gemini, key: HERMIT_GEMINI_KEY, optional: true } } }
+            - { name: HERMIT_GEMINI_BUDGET_USD, value: "100" }
             # Jarvis 4's fabric hermit (jarvis4 aviary/src/fabric.rs, docs/PLAN-fabric.md): a fabric machine's boot adds
             # its control hashes to the descriptor; FABRIC_HERMIT_GATEWAY_TOKEN is Secret chat-hermit-fabric
             - { name: FABRIC_HERMIT_URL, value: "http://hermit.jarvis4-fabric.svc.cluster.local" }

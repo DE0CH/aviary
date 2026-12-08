@@ -54,6 +54,7 @@ pub struct App {
     pub facts: Facts,
     pub tls: Arc<ServerConfig>,
     pub spot_interrupted: core::sync::atomic::AtomicBool,
+    pub spot_rebalance: core::sync::atomic::AtomicBool,
 }
 
 /// One API worker's buffers (from the region).
@@ -586,6 +587,9 @@ fn host(app: &App, w: &mut W, sc: &mut Scratch) -> Res<()> {
     }
     if app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed) {
         w.key("spotInterrupted").bool(true);
+    }
+    if app.spot_rebalance.load(core::sync::atomic::Ordering::Relaxed) {
+        w.key("spotRebalance").bool(true);
     }
     w.key("sandboxes");
     app.sbx.write_list(w);

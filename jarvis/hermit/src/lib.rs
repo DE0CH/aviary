@@ -12,6 +12,7 @@ pub mod db;
 pub mod embeddings;
 pub mod fabric;
 pub mod gemini;
+pub mod gemini_budget;
 pub mod hermit;
 pub mod jarvis;
 pub mod machine;

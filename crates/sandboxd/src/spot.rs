@@ -67,20 +67,20 @@ fn exchange(addr: SocketAddr, req: &[u8], buf: &mut [u8]) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
-/// Poll IMDSv2 once for an EC2 Spot interruption notice using stack buffers only.
-pub fn check_imds(addr: SocketAddr) -> bool {
-    const TOKEN_REQ: &[u8] = b"PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let mut tok_buf = [0u8; 1024];
-    let Some(tn) = exchange(addr, TOKEN_REQ, &mut tok_buf) else {
-        return false;
-    };
-    let Some(token) = parse_imds_token(&tok_buf[..tn]) else {
-        return false;
-    };
+/// EC2 Spot signals read from IMDSv2.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpotSignal {
+    /// True once `/latest/meta-data/spot/instance-action` returns HTTP 200 (2-minute termination warning).
+    pub interrupted: bool,
+    /// True once `/latest/meta-data/events/recommendations/rebalance` returns HTTP 200 (early rebalance signal).
+    pub rebalance: bool,
+}
+
+fn check_imds_path(addr: SocketAddr, token: &str, path: &str) -> bool {
     let mut req: Str<512> = Str::new();
     if write!(
         req,
-        "GET /latest/meta-data/spot/instance-action HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token: {token}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token: {token}\r\nConnection: close\r\n\r\n"
     )
     .is_err()
     {
@@ -91,6 +91,35 @@ pub fn check_imds(addr: SocketAddr) -> bool {
         return false;
     };
     is_spot_interrupted_response(&resp_buf[..rn])
+}
+
+/// Poll IMDSv2 once for both EC2 Spot interruption notice and early rebalance recommendation (stack buffers only).
+pub fn check_imds_status(addr: SocketAddr) -> SpotSignal {
+    const TOKEN_REQ: &[u8] = b"PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let mut tok_buf = [0u8; 1024];
+    let Some(tn) = exchange(addr, TOKEN_REQ, &mut tok_buf) else {
+        return SpotSignal::default();
+    };
+    let Some(token) = parse_imds_token(&tok_buf[..tn]) else {
+        return SpotSignal::default();
+    };
+    SpotSignal {
+        interrupted: check_imds_path(addr, token, "/latest/meta-data/spot/instance-action"),
+        rebalance: check_imds_path(addr, token, "/latest/meta-data/events/recommendations/rebalance"),
+    }
+}
+
+/// Poll IMDSv2 once for an EC2 Spot interruption notice using stack buffers only.
+pub fn check_imds(addr: SocketAddr) -> bool {
+    const TOKEN_REQ: &[u8] = b"PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let mut tok_buf = [0u8; 1024];
+    let Some(tn) = exchange(addr, TOKEN_REQ, &mut tok_buf) else {
+        return false;
+    };
+    let Some(token) = parse_imds_token(&tok_buf[..tn]) else {
+        return false;
+    };
+    check_imds_path(addr, token, "/latest/meta-data/spot/instance-action")
 }
 
 #[cfg(test)]

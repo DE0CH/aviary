@@ -660,6 +660,7 @@ async fn world_models(hermit: HermitConfig, models: gateway_api::models::Models)
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
                 project_id: None,
+                image: None,
             },
         )
         .await

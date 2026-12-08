@@ -43,9 +43,13 @@ async fn main() -> anyhow::Result<()> {
                 || jarvis_aviary::anthropic_gemini::GEMINI_API_BASE.to_owned(),
                 |v| v.trim_end_matches('/').to_owned(),
             ),
-        gemini_api_key: std::env::var("GEMINI_API_KEY")
+        // Only use a local GEMINI_API_KEY when AVIARY_GEMINI_URL is explicitly overridden (tests).
+        // In production every sandbox — even one holding `default` — proxies through hermit-jarvis's
+        // `/gemini/...` endpoint so the centralized Postgres USD 100/month hard cap cannot be bypassed.
+        gemini_api_key: std::env::var("AVIARY_GEMINI_URL")
             .ok()
-            .filter(|v| !v.is_empty()),
+            .filter(|v| !v.is_empty())
+            .and_then(|_| std::env::var("GEMINI_API_KEY").ok().filter(|v| !v.is_empty())),
         env: jarvis_aviary::wire::BOOT_ENV_NAMES
             .iter()
             .filter_map(|k| {

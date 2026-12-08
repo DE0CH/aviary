@@ -48,6 +48,7 @@ async fn world() -> World {
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
                 project_id: None,
+                image: None,
             },
         )
         .await

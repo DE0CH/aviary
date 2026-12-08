@@ -101,6 +101,9 @@ pub struct HostInfo {
     pub jfs_unmounted_since: Option<i64>,
     /// Whether AWS EC2 `IMDSv2` issued a Spot interruption notice for this host.
     pub spot_interrupted: bool,
+    /// Whether AWS EC2 `IMDSv2` issued an early Spot rebalance recommendation for this host.
+    #[serde(default)]
+    pub spot_rebalance: bool,
     /// sandboxd's own RSS and budget, bytes.
     pub sandboxd_rss: Option<u64>,
     pub sandboxd_budget: Option<u64>,
@@ -150,6 +153,7 @@ impl HostInfo {
             jfs_mounted: h.jfs_mounted,
             jfs_unmounted_since: prev.and_then(|p| p.jfs_unmounted_since),
             spot_interrupted: h.spot_interrupted,
+            spot_rebalance: h.spot_rebalance,
             sandboxd_rss: Some(h.sandboxd.memory.rss),
             sandboxd_budget: Some(h.sandboxd.memory.budget),
             active_at: prev.and_then(|p| p.active_at),

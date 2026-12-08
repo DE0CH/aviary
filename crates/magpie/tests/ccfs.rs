@@ -346,6 +346,7 @@ async fn the_lease_asks_hermit() {
         &hermit_api::sandbox::PutSandboxRequest {
             person: ALICE.into(),
             project_id: None,
+            image: None,
         },
     )
     .await
@@ -1280,6 +1281,7 @@ async fn a_lease_never_records_hermits_answer_over_a_newer_feed_record() {
         &hermit_api::sandbox::PutSandboxRequest {
             person: ALICE.into(),
             project_id: None,
+            image: None,
         },
     )
     .await
