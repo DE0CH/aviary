@@ -505,15 +505,17 @@ async fn gemini_anthropic(state: &State, path: &str, body: &Bytes) -> Response<B
                 );
             }
         };
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let content_type = resp
             .headers()
             .get(header::CONTENT_TYPE)
             .cloned()
             .unwrap_or_else(|| HeaderValue::from_static("application/json; charset=utf-8"));
-        let stream = resp.bytes_stream().map_ok(hyper::body::Frame::data).map_err(|e| {
-            std::io::Error::other(e.to_string())
-        });
+        let stream = resp
+            .bytes_stream()
+            .map_ok(hyper::body::Frame::data)
+            .map_err(|e| std::io::Error::other(e.to_string()));
         let mut r = Response::new(http_body_util::StreamBody::new(stream).boxed());
         *r.status_mut() = status;
         r.headers_mut().insert(header::CONTENT_TYPE, content_type);

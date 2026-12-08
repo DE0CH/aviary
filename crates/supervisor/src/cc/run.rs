@@ -1236,14 +1236,10 @@ impl Driver {
         st.open_sends.clear();
         let ms = u64::try_from(turn.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(turn = %turn.id, origin = origin_str(turn.origin), outcome = ?out, ms, held, "turn ended");
-        let is_antigravity = st
-            .live
-            .as_ref()
-            .is_some_and(|g| g.harness == Harness::Antigravity);
-        let fallback_reply = (is_antigravity
-            && matches!(outcome, Outcome::Completed)
-            && !turn.acp_reply_text.trim().is_empty())
-        .then(|| turn.acp_reply_text.clone());
+        let is_antigravity = st.live.as_ref().is_some_and(|g| g.harness == Harness::Antigravity);
+        let fallback_reply =
+            (is_antigravity && matches!(outcome, Outcome::Completed) && !turn.acp_reply_text.trim().is_empty())
+                .then(|| turn.acp_reply_text.clone());
         let report = TurnStateReport {
             state,
             at: wire(wall(&self.cfg.clock)),

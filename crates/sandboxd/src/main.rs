@@ -326,14 +326,9 @@ fn start() {
     loop {
         util::sleep_ms(2_000);
         tick += 1;
-        if !cfg.gateway
-            && !cfg.hub
-            && !app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed)
-        {
+        if !cfg.gateway && !cfg.hub && !app.spot_interrupted.load(core::sync::atomic::Ordering::Relaxed) {
             let sig = spot::check_imds_status(app.facts.imds_addr);
-            if sig.rebalance
-                && !app.spot_rebalance.swap(true, core::sync::atomic::Ordering::AcqRel)
-            {
+            if sig.rebalance && !app.spot_rebalance.swap(true, core::sync::atomic::Ordering::AcqRel) {
                 Log::info("EC2 Spot rebalance recommendation received; host retiring early").emit();
             }
             if sig.interrupted {

@@ -500,14 +500,7 @@ async fn heartbeat(
         retire_by = Some("system".into());
     } else if h.kind == HostKind::Aws && a.spot_rebalance && status != HostStatus::Retiring {
         tracing::warn!(host = %h.name, "EC2 Spot rebalance recommendation: retiring host early");
-        hosts::event(
-            &core.pool,
-            "spot-rebalance",
-            Some(&h.name),
-            None,
-            serde_json::json!({}),
-        )
-        .await;
+        hosts::event(&core.pool, "spot-rebalance", Some(&h.name), None, serde_json::json!({})).await;
         status = HostStatus::Retiring;
         retire_by = Some("system".into());
     }

@@ -49,7 +49,11 @@ async fn main() -> anyhow::Result<()> {
         gemini_api_key: std::env::var("AVIARY_GEMINI_URL")
             .ok()
             .filter(|v| !v.is_empty())
-            .and_then(|_| std::env::var("GEMINI_API_KEY").ok().filter(|v| !v.is_empty())),
+            .and_then(|_| {
+                std::env::var("GEMINI_API_KEY")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+            }),
         env: jarvis_aviary::wire::BOOT_ENV_NAMES
             .iter()
             .filter_map(|k| {

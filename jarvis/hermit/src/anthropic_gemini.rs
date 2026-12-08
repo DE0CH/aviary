@@ -522,7 +522,10 @@ pub fn extract_usage(resp: &Value) -> GeminiUsage {
     let Some(u) = resp.get("usageMetadata") else {
         return GeminiUsage::default();
     };
-    let prompt = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+    let prompt = u
+        .get("promptTokenCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let cached = u
         .get("cachedContentTokenCount")
         .and_then(Value::as_u64)

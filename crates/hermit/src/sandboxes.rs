@@ -374,7 +374,7 @@ async fn put_once(
         Err(PutError::Db(e))
             if e.code() == Some(&aviary_pg::reexports::tokio_postgres::error::SqlState::UNIQUE_VIOLATION) =>
         {
-            Box::pin(put_once(core, cid, person, project_id)).await
+            Box::pin(put_once(core, cid, person, project_id, requested_image)).await
         }
         Err(PutError::Db(e)) => Err(unavailable(&e)),
     }

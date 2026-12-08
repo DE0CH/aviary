@@ -502,7 +502,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
     let Ok(body) = axum::body::to_bytes(req.into_body(), 32 << 20).await else {
         return anthropic_json(
             StatusCode::PAYLOAD_TOO_LARGE,
-            crate::anthropic_gemini::anthropic_error_json("invalid_request_error", "request body too large"),
+            crate::anthropic_gemini::anthropic_error_json(
+                "invalid_request_error",
+                "request body too large",
+            ),
         );
     };
 
@@ -513,11 +516,17 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                 Err(msg) => {
                     return anthropic_json(
                         StatusCode::BAD_REQUEST,
-                        crate::anthropic_gemini::anthropic_error_json("invalid_request_error", &msg),
+                        crate::anthropic_gemini::anthropic_error_json(
+                            "invalid_request_error",
+                            &msg,
+                        ),
                     );
                 }
             };
-        let url = format!("{}/v1beta/models/{upstream_model}:countTokens", app.gemini_url);
+        let url = format!(
+            "{}/v1beta/models/{upstream_model}:countTokens",
+            app.gemini_url
+        );
         let resp = match app
             .http
             .post(url)
@@ -532,11 +541,15 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                 tracing::warn!(error = %e, "gemini API unreachable (central count_tokens)");
                 return anthropic_json(
                     StatusCode::BAD_GATEWAY,
-                    crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API did not answer"),
+                    crate::anthropic_gemini::anthropic_error_json(
+                        "api_error",
+                        "the Gemini API did not answer",
+                    ),
                 );
             }
         };
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let bytes = resp.bytes().await.unwrap_or_default();
         if !status.is_success() {
             return anthropic_json(
@@ -554,7 +567,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
     if path != gateway_api::models::MESSAGES {
         return anthropic_json(
             StatusCode::NOT_FOUND,
-            crate::anthropic_gemini::anthropic_error_json("not_found_error", "unknown Gemini proxy path"),
+            crate::anthropic_gemini::anthropic_error_json(
+                "not_found_error",
+                "unknown Gemini proxy path",
+            ),
         );
     }
 
@@ -628,7 +644,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
             tracing::warn!(error = %e, "gemini API unreachable (central)");
             return anthropic_json(
                 StatusCode::BAD_GATEWAY,
-                crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API did not answer"),
+                crate::anthropic_gemini::anthropic_error_json(
+                    "api_error",
+                    "the Gemini API did not answer",
+                ),
             );
         }
     };
@@ -652,13 +671,19 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
         let Ok(bytes) = resp.bytes().await else {
             return anthropic_json(
                 StatusCode::BAD_GATEWAY,
-                crate::anthropic_gemini::anthropic_error_json("api_error", "the Gemini API closed early"),
+                crate::anthropic_gemini::anthropic_error_json(
+                    "api_error",
+                    "the Gemini API closed early",
+                ),
             );
         };
         let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
             return anthropic_json(
                 StatusCode::BAD_GATEWAY,
-                crate::anthropic_gemini::anthropic_error_json("api_error", "invalid Gemini API response"),
+                crate::anthropic_gemini::anthropic_error_json(
+                    "api_error",
+                    "invalid Gemini API response",
+                ),
             );
         };
         let u = crate::anthropic_gemini::extract_usage(&parsed);
@@ -675,7 +700,11 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
         .await;
         return anthropic_json(
             StatusCode::OK,
-            crate::anthropic_gemini::gemini_response_to_anthropic(&tr.request_model, &msg_id, &parsed),
+            crate::anthropic_gemini::gemini_response_to_anthropic(
+                &tr.request_model,
+                &msg_id,
+                &parsed,
+            ),
         );
     }
 
@@ -703,7 +732,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                         if !out.is_empty() {
                             return Some((
                                 Ok::<_, std::io::Error>(Bytes::from(out)),
-                                (upstream, translator, false, pool, conv_id, sbx_id, model_name, limit_usd),
+                                (
+                                    upstream, translator, false, pool, conv_id, sbx_id, model_name,
+                                    limit_usd,
+                                ),
                             ));
                         }
                     }
@@ -730,7 +762,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                         if !tail.is_empty() {
                             return Some((
                                 Ok::<_, std::io::Error>(Bytes::from(tail)),
-                                (upstream, translator, true, None, conv_id, sbx_id, model_name, limit_usd),
+                                (
+                                    upstream, translator, true, None, conv_id, sbx_id, model_name,
+                                    limit_usd,
+                                ),
                             ));
                         }
                         return None;
@@ -757,7 +792,10 @@ async fn forward_gemini(State(app): State<App>, req: Request) -> Response {
                         if !tail.is_empty() {
                             return Some((
                                 Ok::<_, std::io::Error>(Bytes::from(tail)),
-                                (upstream, translator, true, None, conv_id, sbx_id, model_name, limit_usd),
+                                (
+                                    upstream, translator, true, None, conv_id, sbx_id, model_name,
+                                    limit_usd,
+                                ),
                             ));
                         }
                         return None;

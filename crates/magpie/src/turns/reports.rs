@@ -232,8 +232,7 @@ pub async fn turn_state(pool: &Pool, caller: &Sandbox, turn_id: Uuid, r: TurnSta
             ));
         }
         if outcome == TurnOutcome::Completed
-            && (r.wait_for_assistant == Some(true)
-                || r.fallback_reply.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            && (r.wait_for_assistant == Some(true) || r.fallback_reply.as_deref().is_some_and(|s| !s.trim().is_empty()))
         {
             let has_assistant: bool = t
                 .query_one(

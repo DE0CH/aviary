@@ -505,8 +505,7 @@ impl Reporter {
                         // fallback reply, drop wait_for_assistant so magpie commits the fallback reply
                         // instead of looping forever when agy did not write PLANNER_RESPONSE.
                         let mut attempt_report = report.clone();
-                        if attempt_report.wait_for_assistant == Some(true)
-                            && pending_waits.load(Ordering::Relaxed) >= 3
+                        if attempt_report.wait_for_assistant == Some(true) && pending_waits.load(Ordering::Relaxed) >= 3
                         {
                             attempt_report.wait_for_assistant = None;
                         }
