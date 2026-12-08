@@ -120,7 +120,7 @@ committed with the change; the suites run on every branch and the gate merges on
 ## The managed CLAUDE.md and the skills
 
 Every sandbox's managed CLAUDE.md = `deploy/hermit/system-prompt.md` + `deploy/hermit/sandbox-rules.md` (what lasts,
-the `/workspace` quota of `sandbox.workspace` (1 GiB, 1,000 files), installing, internet, YYC's tools); conversation
+the `/workspace` quota of `sandbox.workspace` (10 TiB, 1,000,000 files), installing, internet, YYC's tools); conversation
 titles use `title-system.md` with egress's `titleModel`. Claude Code has no MCP servers: it reaches YYC's services
 with `curl` as its managed skills say (decision 15; Deyao, 2026-11-04), `deploy/hermit/skills/<skill>/SKILL.md`:
 `web` (web search and fetch, social search, AnyAPI: `http://tools/v1/tools/…`), `newswatch` (the monitoring data,

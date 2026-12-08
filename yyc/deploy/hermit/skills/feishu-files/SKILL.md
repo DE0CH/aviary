@@ -60,7 +60,9 @@ F -X POST -G "$B/upload" --data-urlencode 'name=報告.pdf' --data-binary @/work
 F "$B/feishu/open-apis/drive/v1/files/<file_token>/download" -o /workspace/報告.pdf     # an upload's bytes
 ```
 
-At most 20 MB per file. The answer has `file_token`; the link is `https://jcn7i7l4xk0p.feishu.cn/file/<file_token>`.
+Files over 20 MB stream automatically in 4 MB chunks (up to Feishu's tenant limit) as long as the request sends
+`Content-Length` (`curl --data-binary @file` does). The answer has `file_token`; the link is
+`https://jcn7i7l4xk0p.feishu.cn/file/<file_token>`.
 
 ## Everything else: Feishu's own API
 
