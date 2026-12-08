@@ -1547,6 +1547,8 @@ interface ExpandableBadgeProps {
   borderlessWhenExpanded?: boolean;
   /** When true (e.g. bottom-most thinking block), keep bottom-following and let details open into view instead of scrolling them below the viewport. */
   revealInPlace?: boolean;
+  /** Unclip once settled open and pass RowAnchor straight through to uncapped nested badges (e.g. TurnSummaryLine). */
+  unclipWhenSettled?: boolean;
   testID?: string;
 }
 
@@ -1911,6 +1913,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   disableOuterSpacing,
   borderlessWhenExpanded = false,
   revealInPlace = false,
+  unclipWhenSettled = false,
   testID,
 }: ExpandableBadgeProps) {
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -1921,8 +1924,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const hasDetailContent = Boolean(renderDetails);
   // On a phone the details ease open below the header and ease closed before they go, the header held still
   // (components/ui/ease-height.tsx, agent-stream/row-anchor.tsx; Deyao, 2026-11-20). Web opens and closes at once.
-  const parentRowAnchor = useRowAnchor();
-  const rowAnchor = revealInPlace ? null : parentRowAnchor;
+  const rowAnchor = useRowAnchor();
   const stopFollowing = useStopFollowing();
   const [detailsMounted, setDetailsMounted] = useState(isExpanded);
   if (isExpanded && !detailsMounted) setDetailsMounted(true);
@@ -1948,11 +1950,14 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     },
     [rowAnchor],
   );
-  // Nested badges (e.g. a tool call inside an open OverviewToolCallGroupView) still pre-lock the list's
-  // anchor synchronously on tap so maintainVisibleContentPosition pauses before frame 1, and tell the outer
-  // EaseHeight to follow layout directly instead of launching a second cascading spring at 120 Hz.
+  // Nested badges inside a capped container (e.g. a tool call inside an open OverviewToolCallGroupView)
+  // pre-lock the list's anchor synchronously on tap so maintainVisibleContentPosition pauses before frame 1,
+  // and tell the outer EaseHeight to follow layout directly instead of launching a second cascading spring.
+  // Uncapped containers (unclipWhenSettled, e.g. TurnSummaryLine) pass rowAnchor straight through so nested
+  // badges drive keepTop directly on the UI thread with zero JS layout round-trip once the outer box settles.
   const nestedRowAnchor = useMemo<RowAnchor | null>(() => {
     if (!rowAnchor) return null;
+    if (unclipWhenSettled) return rowAnchor;
     return {
       beginAnchor: () => {
         childAnimatingCountRef.current += 1;
@@ -1967,8 +1972,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       keepTop: () => {
         "worklet";
       },
+      keepTopUnlessAtBottom: () => {
+        "worklet";
+      },
     };
-  }, [rowAnchor]);
+  }, [rowAnchor, unclipWhenSettled]);
   useEffect(() => () => setAnchored(false), [setAnchored]);
   useEffect(() => {
     if (!detailContent && anchoredRef.current) {
@@ -2281,9 +2289,10 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           fromZero
           leaving={!isExpanded}
           onLeft={hideDetails}
-          onHeightDelta={rowAnchor?.keepTop}
+          onHeightDelta={revealInPlace ? rowAnchor?.keepTopUnlessAtBottom : rowAnchor?.keepTop}
           onAnimatingChange={rowAnchor ? setAnchored : undefined}
-          followLayoutImmediately={childAnimating}
+          unclipWhenSettled={unclipWhenSettled}
+          followLayoutImmediately={!unclipWhenSettled && childAnimating}
         >
           <Pressable
             ref={detailWrapperRef}
@@ -2291,7 +2300,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             onHoverIn={handleDetailHoverIn}
             onHoverOut={handleDetailHoverOut}
           >
-            {/* Nested badges pre-lock the anchor on tap, while only this outermost box feeds keepTop deltas. */}
+            {/* Nested badges pre-lock the anchor on tap; uncapped containers pass rowAnchor straight through. */}
             <RowAnchorContext.Provider value={nestedRowAnchor}>{detailContent}</RowAnchorContext.Provider>
           </Pressable>
         </EaseHeight>
@@ -2312,6 +2321,7 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   if (previous.disableOuterSpacing !== next.disableOuterSpacing) return false;
   if (previous.borderlessWhenExpanded !== next.borderlessWhenExpanded) return false;
   if (previous.revealInPlace !== next.revealInPlace) return false;
+  if (previous.unclipWhenSettled !== next.unclipWhenSettled) return false;
   if (previous.testID !== next.testID) return false;
   if (previous.onToggle !== next.onToggle) return false;
   if (previous.onOpenFile !== next.onOpenFile) return false;

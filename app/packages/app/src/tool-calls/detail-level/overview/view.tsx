@@ -12,7 +12,8 @@ interface OverviewGroupProps {
   expanded: boolean;
   isLastInSequence: boolean;
   onExpandedChange: (groupId: string, expanded: boolean) => void;
-  children: ReactNode;
+  renderChildren?: () => ReactNode;
+  children?: ReactNode;
 }
 
 const TOOL_CALL_GROUP_MAX_HEIGHT = 400;
@@ -22,6 +23,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   expanded,
   isLastInSequence,
   onExpandedChange,
+  renderChildren,
   children,
 }: OverviewGroupProps) {
   const scrollRef = useRef<ScrollView>(null);
@@ -42,10 +44,10 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
         showsVerticalScrollIndicator
         onContentSizeChange={group.isLoading ? scrollToLatest : undefined}
       >
-        <IndentRail>{children}</IndentRail>
+        <IndentRail>{renderChildren ? renderChildren() : children}</IndentRail>
       </ScrollView>
     ),
-    [children, group.isLoading, scrollToLatest],
+    [children, group.isLoading, renderChildren, scrollToLatest],
   );
 
   // Opens in place on every screen, as a single tool call does (Deyao, 2026-11-20: no bottom sheet on a phone)

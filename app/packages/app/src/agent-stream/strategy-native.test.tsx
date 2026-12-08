@@ -353,4 +353,65 @@ describe("createNativeStreamStrategy", () => {
     expect(viewportRef.current).toBe(initialHandle);
     expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
   });
+
+  it("clears stuck dragging state and seeds anchorOffset on beginAnchor so keepTop anchors after interrupted momentum", async () => {
+    const reanimated = await import("react-native-reanimated");
+    const scrollToSpy = vi.mocked(reanimated.scrollTo);
+    scrollToSpy.mockClear();
+
+    const strategy = createNativeStreamStrategy();
+    const baseInput = createBaseInput();
+    act(() => {
+      root.render(<>{strategy.render(baseInput)}</>);
+    });
+
+    const onScrollBeginDrag = nativeState.lastFlatListProps?.onScrollBeginDrag as (e: unknown) => void;
+    const onScroll = nativeState.lastFlatListProps?.onScroll as (e: unknown) => void;
+    const onMomentumScrollBegin = nativeState.lastFlatListProps?.onMomentumScrollBegin as () => void;
+    const onLayout = nativeState.lastFlatListProps?.onLayout as (e: unknown) => void;
+    const onContentSizeChange = nativeState.lastFlatListProps?.onContentSizeChange as (
+      w: number,
+      h: number,
+    ) => void;
+
+    act(() => {
+      onLayout({ nativeEvent: { layout: { width: 390, height: 700 } } });
+      onContentSizeChange(390, 2000);
+      // User drags to y=420 and enters momentum, then taps a thinking block before onMomentumScrollEnd fires.
+      onScrollBeginDrag({
+        timeStamp: 100,
+        nativeEvent: { contentOffset: { x: 0, y: 100 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
+      });
+      onScroll({
+        timeStamp: 150,
+        nativeEvent: { contentOffset: { x: 0, y: 420 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
+      });
+      onMomentumScrollBegin();
+    });
+
+    act(() => {
+      nativeState.lastRowAnchor?.beginAnchor();
+      nativeState.lastRowAnchor?.keepTop(50);
+    });
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 470, false);
+
+    // keepTopUnlessAtBottom anchors when scrolled up (> 8), and stays at 0 when at the bottom (<= 8).
+    act(() => {
+      nativeState.lastRowAnchor?.keepTopUnlessAtBottom(30);
+    });
+    expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 500, false);
+
+    act(() => {
+      nativeState.lastRowAnchor?.endAnchor();
+      onScroll({
+        timeStamp: 200,
+        nativeEvent: { contentOffset: { x: 0, y: 0 }, contentSize: { width: 390, height: 2080 }, layoutMeasurement: { width: 390, height: 700 } },
+      });
+      nativeState.lastRowAnchor?.beginAnchor();
+      nativeState.lastRowAnchor?.keepTopUnlessAtBottom(40);
+    });
+    // No extra scrollTo when at offset 0 for revealInPlace
+    expect(scrollToSpy).toHaveBeenCalledTimes(2);
+  });
 });

@@ -92,7 +92,7 @@ import {
   deriveRouteBottomAnchorRequest,
 } from "@/screens/agent/agent-ready-screen-bottom-anchor";
 import { WorkspaceDraftAgentTab } from "@/composer/draft/workspace-tab";
-import { AgentTaskList } from "@/composer/task-list";
+import { AgentTaskList, AgentTaskListDrawer } from "@/composer/task-list";
 import { AgentTracks, hasAgentTracks } from "@/panels/agent-tracks";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -1124,6 +1124,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
   );
+  const [isStepsDrawerOpen, setIsStepsDrawerOpen] = useState(false);
+  useEffect(() => {
+    setIsStepsDrawerOpen(false);
+  }, [agentId]);
   const archiveFinishedSubagents = useArchiveFinishedSubagents({
     serverId,
     parentAgentId: agentId,
@@ -1206,6 +1210,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={handleComposerHeightChange}
         onMessageSent={handleMessageSent}
+        stepsDrawerExpanded={isStepsDrawerOpen}
+        onStepsDrawerExpandedChange={setIsStepsDrawerOpen}
       />
     </RenderProfile>
   ) : (
@@ -1241,6 +1247,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           onArchiveFinished={archiveFinishedSubagents.archiveFinished}
           hasPluginComposerPills={hasPluginComposerPills}
         />
+      ) : null}
+      {showsComposer && hasActiveComposer ? (
+        <AgentTaskListDrawer tasks={tasks} expanded={isStepsDrawerOpen} />
       ) : null}
     </View>
   );
@@ -1481,6 +1490,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  stepsDrawerExpanded,
+  onStepsDrawerExpandedChange,
 }: {
   agentId?: string;
   serverId: string;
@@ -1495,6 +1506,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  stepsDrawerExpanded: boolean;
+  onStepsDrawerExpandedChange: (expanded: boolean) => void;
 }) {
   if (!agentId) {
     return null;
@@ -1519,6 +1532,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
       onAttentionPromptSend={onAttentionPromptSend}
       onComposerHeightChange={onComposerHeightChange}
       onMessageSent={onMessageSent}
+      stepsDrawerExpanded={stepsDrawerExpanded}
+      onStepsDrawerExpandedChange={onStepsDrawerExpandedChange}
     />
   );
 });
@@ -1535,6 +1550,8 @@ function ActiveAgentComposer({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  stepsDrawerExpanded,
+  onStepsDrawerExpandedChange,
 }: {
   agentId: string;
   serverId: string;
@@ -1547,6 +1564,8 @@ function ActiveAgentComposer({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  stepsDrawerExpanded: boolean;
+  onStepsDrawerExpandedChange: (expanded: boolean) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
@@ -1629,7 +1648,12 @@ function ActiveAgentComposer({
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       <SandboxPreparingChip serverId={serverId} agentId={agentId} />
       <TimeMachineCard serverId={serverId} agentId={agentId} />
-      <AgentTaskList tasks={tasks} />
+      <AgentTaskList
+        tasks={tasks}
+        expanded={stepsDrawerExpanded}
+        onExpandedChange={onStepsDrawerExpandedChange}
+        renderInlineDrawer={false}
+      />
       <Composer
         agentId={agentId}
         serverId={serverId}

@@ -297,4 +297,41 @@ describe("EaseHeight (native)", () => {
     expect(animState.animations).toHaveLength(1);
     expect(animState.sharedValues.at(-2)?.value).toBe(220);
   });
+
+  it("re-clips from the latest unclipped height when leaving flips true after unclipWhenSettled", () => {
+    const onLeft = vi.fn();
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero unclipWhenSettled leaving={false} onLeft={onLeft}>
+          <span>turn</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 140 } } });
+    });
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+    // Nested child opens while unclipped: layout updates to 320 without launching an outer spring
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 320 } } });
+    });
+    expect(animState.animations).toHaveLength(1);
+
+    // Closing starts cleanly from 320 -> 0 and calls onLeft when settled
+    act(() => {
+      root.render(
+        <EaseHeight pin="top" curve="open" fromZero unclipWhenSettled leaving onLeft={onLeft}>
+          <span>turn</span>
+        </EaseHeight>,
+      );
+    });
+    expect(animState.animations).toHaveLength(2);
+    expect(animState.animations[1]?.to).toBe(0);
+    act(() => {
+      animState.animations[1]?.done?.(true);
+    });
+    expect(onLeft).toHaveBeenCalledTimes(1);
+  });
 });

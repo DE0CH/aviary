@@ -159,7 +159,14 @@ export function EaseHeight({
       if (!clipped && !unclipWhenSettled) setClipped(true);
       return;
     }
-    if (unclipWhenSettled && !first.current && !clipped) return;
+    if (unclipWhenSettled && !first.current && !clipped) {
+      // Unclipped in normal flow: silently keep height/lastReportedHeight synced so a later close
+      // (leaving=true) starts from the exact current height without emitting a duplicate keepTop delta.
+      const clamped = Math.max(0, nextHeight);
+      lastReportedHeight.value = clamped;
+      height.value = clamped;
+      return;
+    }
     if (!first.current && prevHeight !== null && Math.abs(nextHeight - prevHeight) < 0.5 && !isAnimatingRef.current) {
       return;
     }
@@ -171,6 +178,13 @@ export function EaseHeight({
     const wasLeaving = leavingRef.current;
     leavingRef.current = leaving;
     if (leaving) {
+      if (!clipped && measuredHeightRef.current !== null) {
+        // Re-clip from the exact settled height before springing closed.
+        const start = Math.max(0, measuredHeightRef.current);
+        lastReportedHeight.value = start;
+        height.value = start;
+        setClipped(true);
+      }
       go(0, true);
     } else if (wasLeaving && measuredHeightRef.current !== null) {
       // Interrupted mid-close (re-opened before unmount): immediately reverse from current height.

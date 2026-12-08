@@ -584,10 +584,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       contentHeight: nextContentHeight,
       contentMeasuredForKey: "native-virtualized",
     };
-    bottomAnchorController.handleContentSizeChange({
-      previousContentHeight,
-      contentHeight: nextContentHeight,
-    });
+    if (activeAnchorsRef.current === 0) {
+      bottomAnchorController.handleContentSizeChange({
+        previousContentHeight,
+        contentHeight: nextContentHeight,
+      });
+    }
     evaluateHistoryStart();
     if (historyStartPaginationStateRef.current.status === "settling") {
       scheduleHistoryStartSettle();
@@ -629,6 +631,20 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       beginAnchor: () => {
         activeAnchorsRef.current += 1;
         if (activeAnchorsRef.current === 1) {
+          // A tap on an expandable row proves the user is not dragging, even if iOS skipped
+          // onMomentumScrollEnd after an interrupted fling; also seed the UI-thread offset
+          // and dimensions directly so keepTop never starts from a stale useScrollViewOffset value.
+          clearPendingUserScrollEnd();
+          isUserScrollActiveRef.current = false;
+          isUserDraggingSV.value = false;
+          const metrics = streamViewportMetricsRef.current;
+          if (metrics.contentHeight > 0) {
+            contentHeightSV.value = metrics.contentHeight;
+          }
+          if (metrics.viewportHeight > 0) {
+            viewportHeightSV.value = metrics.viewportHeight;
+          }
+          anchorOffset.value = Math.max(0, scrollOffsetYRef.current);
           setIsRowAnchoring(true);
         }
       },
@@ -659,10 +675,35 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         anchorOffset.value = next;
         scrollTo(animatedListRef, 0, next, false);
       },
+      keepTopUnlessAtBottom: (delta: number) => {
+        "worklet";
+        if (isUserDraggingSV.value) {
+          anchorOffset.value = null;
+          return;
+        }
+        const base =
+          anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
+        if (contentHeightSV.value > 0) {
+          contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
+        }
+        if (base <= 8) {
+          anchorOffset.value = 0;
+          return;
+        }
+        const next = nextAnchoredScrollOffset({
+          current: base,
+          delta,
+          contentHeight: contentHeightSV.value,
+          viewportHeight: viewportHeightSV.value,
+        });
+        anchorOffset.value = next;
+        scrollTo(animatedListRef, 0, next, false);
+      },
     }),
     [
       anchorOffset,
       animatedListRef,
+      clearPendingUserScrollEnd,
       contentHeightSV,
       isUserDraggingSV,
       scrollOffset,

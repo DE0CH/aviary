@@ -150,7 +150,7 @@ describe("AgentTaskList drawer animation", () => {
     });
     expect(container.querySelector('[data-testid="agent-task-list-drawer"]')).not.toBeNull();
     expect(easeState.props.at(-1)).toMatchObject({
-      pin: "top",
+      pin: "bottom",
       curve: "open",
       fromZero: true,
       leaving: false,

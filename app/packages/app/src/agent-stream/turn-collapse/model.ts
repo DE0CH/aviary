@@ -18,6 +18,8 @@ export interface CollapsedTurn {
   hostId: string;
   expanded: boolean;
   summary: TurnSummary;
+  /** The folded steps belonging to this turn (rendered inside TurnSummaryLine's ExpandableBadge details). */
+  items: readonly StreamItem[];
   /** The turn's prompt is not loaded: the summary counts the loaded part and sits above the reply. */
   headless?: true;
 }
@@ -129,12 +131,20 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       return;
     }
     const expanded = input.expandedHostIds.has(host.id);
-    turnsByHostId.set(host.id, { hostId: host.id, expanded, summary, ...(headless ? { headless } : {}) });
+    turnsByHostId.set(host.id, {
+      hostId: host.id,
+      expanded,
+      summary,
+      items: folded,
+      ...(headless ? { headless } : {}),
+    });
     for (const item of folded) {
       hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
       if (expanded) nestedItemIds.add(item.id);
     }
-    if (expanded) output.push(...folded);
+    // Folded steps render inside TurnSummaryLine's ExpandableBadge details (EaseHeight + RowAnchor)
+    // rather than splicing directly into the FlatList array, so opening/closing animates smoothly
+    // with the same component as tool-call groups and individual tool calls.
     // a question or wait card stays where it was asked or read, above the reply; files and schedules go under it
     const cards = pinned.filter(isPersonCardItem);
     output.push(...cards);

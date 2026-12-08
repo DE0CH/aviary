@@ -67,31 +67,111 @@ export function summarizeSteps(tasks: readonly TodoEntry[]): StepsStripSummary {
 }
 
 /**
- * Option B — Docked Live Steps Strip above the composer:
- * A compact docked bar showing live progress (`done/total`), a 2 px progress line, and the active
- * step title. Tapping toggles the full checklist drawer upward above the bar.
+ * Floating checklist drawer anchored above the docked steps bar (pin="bottom"), so opening or
+ * closing it rises over the bottom of the chat without changing the chat FlatList's viewport height.
  */
-export const AgentTaskList = memo(function AgentTaskList({
+export const AgentTaskListDrawer = memo(function AgentTaskListDrawer({
   tasks,
+  expanded,
+  inlinePosition = false,
 }: {
   tasks: TodoEntry[] | undefined;
+  expanded: boolean;
+  /** Used when rendered inside AgentTaskList directly (standalone/test) rather than the stream overlay slot. */
+  inlinePosition?: boolean;
 }) {
-  if (!tasks?.length) return null;
-  return <DockedStepsStrip tasks={tasks} />;
-});
-
-const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: TodoEntry[] }) {
-  const { t } = useTranslation();
-  const summary = useMemo(() => summarizeSteps(tasks), [tasks]);
-  const [expanded, setExpanded] = useState(false);
-  const [drawerMounted, setDrawerMounted] = useState(false);
+  const [drawerMounted, setDrawerMounted] = useState(expanded);
   if (expanded && !drawerMounted) setDrawerMounted(true);
-  const drawerShown = expanded || (!isWeb && drawerMounted);
+  const drawerShown = Boolean(tasks?.length) && (expanded || (!isWeb && drawerMounted));
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const hideDrawer = useCallback(() => {
     if (!expandedRef.current) setDrawerMounted(false);
   }, []);
+
+  if (!drawerShown || !tasks?.length) return null;
+
+  return (
+    <View
+      style={[styles.drawerOverlay, inlinePosition && styles.drawerOverlayAboveBar]}
+      pointerEvents="box-none"
+    >
+      <View style={styles.drawerCard}>
+        <EaseHeight
+          pin="bottom"
+          curve="open"
+          fromZero
+          leaving={!expanded}
+          onLeft={hideDrawer}
+        >
+          <ScrollView
+            style={styles.drawerScroll}
+            contentContainerStyle={styles.drawerContent}
+            testID="agent-task-list-drawer"
+          >
+            {tasks.map((task, index) => (
+              <TaskListRow key={task.id ?? `${index}:${task.text}`} task={task} />
+            ))}
+          </ScrollView>
+        </EaseHeight>
+      </View>
+    </View>
+  );
+});
+
+/**
+ * Option B — Docked Live Steps Strip above the composer:
+ * A compact docked bar showing live progress (`done/total`), a 2 px progress line, and the active
+ * step title. Tapping toggles the floating checklist drawer upward over the bottom of the chat.
+ */
+export const AgentTaskList = memo(function AgentTaskList({
+  tasks,
+  expanded,
+  onExpandedChange,
+  renderInlineDrawer = true,
+}: {
+  tasks: TodoEntry[] | undefined;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  /** When false, the parent mounts AgentTaskListDrawer inside the stream overlay container (for Android hit-testing). */
+  renderInlineDrawer?: boolean;
+}) {
+  if (!tasks?.length) return null;
+  return (
+    <DockedStepsStrip
+      tasks={tasks}
+      controlledExpanded={expanded}
+      onControlledExpandedChange={onExpandedChange}
+      renderInlineDrawer={renderInlineDrawer}
+    />
+  );
+});
+
+const DockedStepsStrip = memo(function DockedStepsStrip({
+  tasks,
+  controlledExpanded,
+  onControlledExpandedChange,
+  renderInlineDrawer,
+}: {
+  tasks: TodoEntry[];
+  controlledExpanded?: boolean;
+  onControlledExpandedChange?: (expanded: boolean) => void;
+  renderInlineDrawer: boolean;
+}) {
+  const { t } = useTranslation();
+  const summary = useMemo(() => summarizeSteps(tasks), [tasks]);
+  const [uncontrolledExpanded, setUncontrolledExpanded] = useState(false);
+  const expanded = controlledExpanded ?? uncontrolledExpanded;
+  const setExpanded = useCallback(
+    (next: boolean) => {
+      if (onControlledExpandedChange) {
+        onControlledExpandedChange(next);
+      } else {
+        setUncontrolledExpanded(next);
+      }
+    },
+    [onControlledExpandedChange],
+  );
   const prevAllDoneRef = useRef(summary.allDone);
 
   // Auto-collapse when a running list transitions to all done.
@@ -100,11 +180,11 @@ const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: Todo
       setExpanded(false);
     }
     prevAllDoneRef.current = summary.allDone;
-  }, [summary.allDone]);
+  }, [setExpanded, summary.allDone]);
 
   const toggle = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
+    setExpanded(!expanded);
+  }, [expanded, setExpanded]);
 
   const currentLabel = summary.activeTitle
     ? summary.activeTitle
@@ -117,26 +197,10 @@ const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: Todo
 
   return (
     <View style={styles.outer} testID="agent-task-list">
+      {renderInlineDrawer ? (
+        <AgentTaskListDrawer tasks={tasks} expanded={expanded} inlinePosition />
+      ) : null}
       <View style={styles.card}>
-        {drawerShown ? (
-          <EaseHeight
-            pin="top"
-            curve="open"
-            fromZero
-            leaving={!expanded}
-            onLeft={hideDrawer}
-          >
-            <ScrollView
-              style={styles.drawerScroll}
-              contentContainerStyle={styles.drawerContent}
-              testID="agent-task-list-drawer"
-            >
-              {tasks.map((task, index) => (
-                <TaskListRow key={task.id ?? `${index}:${task.text}`} task={task} />
-              ))}
-            </ScrollView>
-          </EaseHeight>
-        ) : null}
         <View style={styles.progressTrack} accessibilityElementsHidden>
           <View style={[styles.progressFill, { width: `${summary.progressPct}%` }]} />
         </View>
@@ -167,10 +231,36 @@ const DockedStepsStrip = memo(function DockedStepsStrip({ tasks }: { tasks: Todo
 
 const styles = StyleSheet.create((theme) => ({
   outer: {
+    position: "relative",
     width: "100%",
     alignItems: "center",
     paddingHorizontal: theme.spacing[4],
     paddingBottom: theme.spacing[2],
+    zIndex: 20,
+  },
+  drawerOverlay: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: "center",
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[2],
+    zIndex: 20,
+  },
+  drawerOverlayAboveBar: {
+    bottom: "100%",
+    paddingBottom: theme.spacing[1],
+  },
+  drawerCard: {
+    width: "100%",
+    maxWidth: theme.contentMaxWidth,
+    borderRadius: theme.borderRadius.xl,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
+    ...theme.shadow.md,
   },
   card: {
     width: "100%",

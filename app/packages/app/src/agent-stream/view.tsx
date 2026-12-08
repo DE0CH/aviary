@@ -5,9 +5,16 @@ import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
 import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
 import { EaseHeight } from "@/components/ui/ease-height";
+import { useRowAnchor } from "./row-anchor";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
 import { withLeaving, type Shown } from "@/components/ui/ease-height-motion";
-import { cardViewWhereAsked, readPersonAsk, readPersonRead } from "@/yyc/person-cards-text";
+import {
+  cardViewWhereAsked,
+  readPersonAsk,
+  readPersonRead,
+  type CardView,
+  type PersonCard,
+} from "@/yyc/person-cards-text";
 import { usePersonCardsAvailable } from "@/yyc/me";
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -77,6 +84,8 @@ import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
+import type { CollapsedTurn } from "./turn-collapse/model";
+import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
@@ -157,9 +166,91 @@ function renderPendingPermissionsNode(input: {
 
 const permissionKey = (permission: PendingPermission) => permission.key;
 
+function AnimatedPermissionCard({
+  permission,
+  client,
+  leaving,
+  onLeft,
+}: {
+  permission: PendingPermission;
+  client: DaemonClient | null;
+  leaving: boolean;
+  onLeft: () => void;
+}) {
+  const rowAnchor = useRowAnchor();
+  const anchoredRef = useRef(false);
+  const setAnchored = useCallback(
+    (next: boolean) => {
+      if (anchoredRef.current === next) return;
+      anchoredRef.current = next;
+      if (next) {
+        rowAnchor?.beginAnchor();
+      } else {
+        rowAnchor?.endAnchor();
+      }
+    },
+    [rowAnchor],
+  );
+  useEffect(() => () => setAnchored(false), [setAnchored]);
+  return (
+    <EaseHeight
+      pin="top"
+      curve="open"
+      fromZero
+      leaving={leaving}
+      onLeft={onLeft}
+      onAnimatingChange={rowAnchor ? setAnchored : undefined}
+    >
+      <PermissionRequestCard permission={permission} client={client} />
+    </EaseHeight>
+  );
+}
+
+function AnimatedPersonCard({ card, view }: { card: PersonCard; view: CardView | null }) {
+  const rowAnchor = useRowAnchor();
+  const [mounted, setMounted] = useState(Boolean(view));
+  const [retainedView, setRetainedView] = useState<CardView | null>(view);
+  if (view && (!mounted || retainedView !== view)) {
+    if (!mounted) setMounted(true);
+    if (retainedView !== view) setRetainedView(view);
+  }
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const hide = useCallback(() => {
+    if (!viewRef.current) setMounted(false);
+  }, []);
+  const anchoredRef = useRef(false);
+  const setAnchored = useCallback(
+    (next: boolean) => {
+      if (anchoredRef.current === next) return;
+      anchoredRef.current = next;
+      if (next) {
+        rowAnchor?.beginAnchor();
+      } else {
+        rowAnchor?.endAnchor();
+      }
+    },
+    [rowAnchor],
+  );
+  useEffect(() => () => setAnchored(false), [setAnchored]);
+  const shown = Boolean(view) || (!isWeb && mounted);
+  if (!shown || !retainedView) return null;
+  return (
+    <EaseHeight
+      pin="top"
+      curve="open"
+      leaving={!view}
+      onLeft={hide}
+      onAnimatingChange={rowAnchor ? setAnchored : undefined}
+    >
+      <PersonCardView card={card} view={retainedView} />
+    </EaseHeight>
+  );
+}
+
 /**
  * The answer cards at the bottom. On a phone each eases in, eases to its new height when it changes (the next
- * question), and eases out once answered, its bottom staying put (components/ui/ease-height.tsx; Deyao, 2026-11-20);
+ * question), and eases out once answered using the same open spring as expandable cards (components/ui/ease-height.tsx);
  * an answered card is kept, frozen, until it has eased out. Web has no motion: it goes at once.
  */
 function PendingPermissionCards({
@@ -186,9 +277,13 @@ function PendingPermissionCards({
   return (
     <View style={stylesheet.permissionsContainer}>
       {shown.map(({ item, leaving }) => (
-        <EaseHeight key={item.key} pin="bottom" fromZero leaving={leaving} onLeft={() => drop(item.key)}>
-          <PermissionRequestCard permission={item} client={client} />
-        </EaseHeight>
+        <AnimatedPermissionCard
+          key={item.key}
+          permission={item}
+          client={client}
+          leaving={leaving}
+          onLeft={() => drop(item.key)}
+        />
       ))}
     </View>
   );
@@ -658,10 +753,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // Chat find and the chat outline address messages, and an assistant message is a
     // group of block rows, so these hold message ids and never row ids. Only the head
     // changes per streamed delta, so the history set is keyed on mounted history alone.
-    const mountedHistoryMessageIds = useMemo(
-      () => new Set(baseRenderModel.history.map(getStreamItemMessageId)),
-      [baseRenderModel.history],
-    );
+    const mountedHistoryMessageIds = useMemo(() => {
+      const ids = new Set(baseRenderModel.history.map(getStreamItemMessageId));
+      for (const turn of presentation.turns.turnsByHostId.values()) {
+        if (!turn.expanded) continue;
+        for (const item of turn.items) {
+          ids.add(getStreamItemMessageId(item));
+        }
+      }
+      return ids;
+    }, [baseRenderModel.history, presentation.turns.turnsByHostId]);
     const mountedMessageIds = useMemo(() => {
       const liveHeadMessageIds = new Set(
         baseRenderModel.segments.liveHead.map(getStreamItemMessageId),
@@ -778,14 +879,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const getCollapsedTurn = useStableEvent((hostId: string) =>
       presentation.turns.turnsByHostId.get(hostId),
     );
-    const getTurnIndent = useStableEvent((layoutItem: StreamLayoutItem): TurnIndent => {
-      const { nestedItemIds } = presentation.turns;
-      if (nestedItemIds.has(layoutItem.item.id)) {
-        const below = layoutItem.belowItem;
-        return below && nestedItemIds.has(below.id) ? "nested" : "lastNested";
-      }
-      return getCollapsedTurn(layoutItem.item.id)?.expanded ? "openedHost" : "none";
-    });
+    const getTurnIndent = useStableEvent((_layoutItem: StreamLayoutItem): TurnIndent => "none");
 
     const setToolCallGroupExpanded = useCallback((groupId: string, expanded: boolean) => {
       setExpandedToolCallGroupIds((previous) => {
@@ -798,6 +892,39 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         return next;
       });
     }, []);
+
+    const renderFoldedTurnItemRef = useRef<((layoutItem: StreamLayoutItem) => ReactNode) | null>(null);
+    const renderFoldedTurnItems = useStableEvent((turn: CollapsedTurn) => {
+      const renderItem = renderFoldedTurnItemRef.current;
+      if (!renderItem) return null;
+      const items = turn.items;
+      return items.map((foldedItem, index) => {
+        const aboveItem = index > 0 ? (items[index - 1] ?? null) : null;
+        const belowItem = index < items.length - 1 ? (items[index + 1] ?? null) : null;
+        const gapBelow = getGapBetweenStreamItems(foldedItem, belowItem);
+        const foldedLayoutItem: StreamLayoutItem = {
+          item: foldedItem,
+          aboveItem,
+          belowItem,
+          gapBelow,
+          assistantSpacing: getAssistantMessageSpacing({ item: foldedItem }),
+          completedFooter: null,
+          toolSequence: "none",
+          isFirstInUserGroup: false,
+          isLastInUserGroup: false,
+          isLastInToolSequence: index === items.length - 1,
+          frameOrder: "content-then-footer",
+          phase: "complete",
+        };
+        const content = renderItem(foldedLayoutItem);
+        if (!content) return null;
+        return (
+          <View key={foldedItem.id} style={gapBelow > 0 ? { marginBottom: gapBelow } : undefined}>
+            {content}
+          </View>
+        );
+      });
+    });
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
@@ -836,7 +963,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         return (
           <>
             {message}
-            <TurnSummaryLine turn={collapsedTurn} onExpandedChange={setTurnExpanded} />
+            <TurnSummaryLine
+              turn={collapsedTurn}
+              onExpandedChange={setTurnExpanded}
+              renderItems={renderFoldedTurnItems}
+            />
           </>
         );
       },
@@ -884,7 +1015,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         if (!headlessTurn) return message;
         return (
           <>
-            <TurnSummaryLine turn={headlessTurn} onExpandedChange={setTurnExpanded} />
+            <TurnSummaryLine
+              turn={headlessTurn}
+              onExpandedChange={setTurnExpanded}
+              renderItems={renderFoldedTurnItems}
+            />
             {message}
           </>
         );
@@ -952,12 +1087,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           const asked = readPersonAsk(data.metadata);
           if (asked) {
             const view = cardViewWhereAsked(asked);
-            // on a phone its change of height (answered, its options filled in) eases, its bottom staying put
-            return view ? (
-              <EaseHeight pin="bottom">
-                <PersonCardView card={asked} view={view} />
-              </EaseHeight>
-            ) : null;
+            return <AnimatedPersonCard card={asked} view={view} />;
           }
           const read = readPersonRead(data.metadata);
           if (read.length > 0) {
@@ -1049,19 +1179,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             expanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
             onExpandedChange={setToolCallGroupExpanded}
-          >
-            {expanded
-              ? group.run.calls.map((call, index) => (
-                  <React.Fragment key={call.id}>
-                    {renderSingleToolCallItem(
-                      call,
-                      index === group.run.calls.length - 1,
-                      GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT,
-                    )}
-                  </React.Fragment>
-                ))
-              : null}
-          </OverviewToolCallGroupView>
+            renderChildren={() =>
+              group.run.calls.map((call, index) => (
+                <React.Fragment key={call.id}>
+                  {renderSingleToolCallItem(
+                    call,
+                    index === group.run.calls.length - 1,
+                    GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT,
+                  )}
+                </React.Fragment>
+              ))
+            }
+          />
         );
       },
       [
@@ -1123,6 +1252,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         resolvedServerId,
       ],
     );
+    renderFoldedTurnItemRef.current = renderStreamItemContent;
 
     const bottomTurnFooterHost = streamLayout.auxiliaryTurnFooter;
 

@@ -126,9 +126,10 @@ describe("collapseTurns", () => {
       expect(result.turnsByHostId.get("u1")?.summary.tools).toEqual(
         expect.objectContaining({ commandCount: 1, otherToolCount: 0 }),
       );
-      // opened, the turn's steps show above the reply and the cards stay under it
+      // opened, the turn's steps live on the turn summary (rendered inside ExpandableBadge) and the cards stay under the reply
       const opened = collapse([user("u1"), shell("c1"), sent, reply("final")], { expandedHostIds: new Set(["u1"]) });
-      expect(ids(opened.tail)).toEqual(["u1", "c1", "final", sent.id]);
+      expect(ids(opened.tail)).toEqual(["u1", "final", sent.id]);
+      expect(ids([...(opened.turnsByHostId.get("u1")?.items ?? [])])).toEqual(["c1"]);
       expect([...opened.nestedItemIds]).toEqual(["c1"]);
     }
     // a command that sent nothing folds with the rest
@@ -150,6 +151,7 @@ describe("collapseTurns", () => {
     expect(result.turnsByHostId.get("u1")).toEqual({
       hostId: "u1",
       expanded: false,
+      items: [thought("t1"), reply("early"), shell("c1"), shell("c2")],
       summary: {
         messageCount: 1,
         tools: expect.objectContaining({ commandCount: 2 }),
@@ -158,12 +160,13 @@ describe("collapseTurns", () => {
     expect(result.hostIdByFoldedMessageId.get("early")).toBe("u1");
   });
 
-  it("shows an expanded turn's work as nested rows between the prompt and the reply", () => {
+  it("exposes an expanded turn's folded steps on the turn summary without splicing tail", () => {
     const result = collapse([user("u1"), thought("t1"), shell("c1"), reply("final")], {
       expandedHostIds: new Set(["u1"]),
     });
 
-    expect(ids(result.tail)).toEqual(["u1", "t1", "c1", "final"]);
+    expect(ids(result.tail)).toEqual(["u1", "final"]);
+    expect(ids([...(result.turnsByHostId.get("u1")?.items ?? [])])).toEqual(["t1", "c1"]);
     expect([...result.nestedItemIds]).toEqual(["t1", "c1"]);
     expect(result.turnsByHostId.get("u1")?.expanded).toBe(true);
   });
@@ -223,9 +226,10 @@ describe("collapseTurns", () => {
     const counted = Object.values(result.turnsByHostId.get("r0")?.summary.tools ?? {});
     expect(counted.reduce((sum, count) => sum + count, 0)).toBe(2);
     expect(result.turnsByHostId.get("u1")?.headless).toBeUndefined();
-    // expanded: its steps show above the reply, as a turn's do
+    // expanded: its steps live on the headless turn summary above the reply
     const open = collapse(tail, { expandedHostIds: new Set(["r0"]) });
-    expect(ids(open.tail)).toEqual(["c0", "c00", "r0", "u1", "r1"]);
+    expect(ids(open.tail)).toEqual(["r0", "u1", "r1"]);
+    expect(ids([...(open.turnsByHostId.get("r0")?.items ?? [])])).toEqual(["c0", "c00"]);
     expect(open.nestedItemIds.has("c0")).toBe(true);
   });
 

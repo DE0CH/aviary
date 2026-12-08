@@ -16,6 +16,8 @@ export interface RowAnchor {
   endAnchor: () => void;
   /** Scroll by this frame's change of a row's height (a worklet, on the UI thread). */
   keepTop: (delta: number) => void;
+  /** Like keepTop, except when already at the visual bottom (offset <= 8) so a bottom-most item reveals in view. */
+  keepTopUnlessAtBottom: (delta: number) => void;
 }
 
 export const RowAnchorContext = createContext<RowAnchor | null>(null);

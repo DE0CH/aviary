@@ -760,9 +760,11 @@ describe("a call that sent files to the person", () => {
       commandCount: 0,
       otherToolCount: 0,
     });
-    // opened, the turn's steps show above the reply and the cards stay where they were
+    // opened, the turn's steps live on the turn summary (rendered inside ExpandableBadge) and the cards stay where they were
     const opened = present(source, "collapseTurns", new Set(["prompt"]));
-    expect(rows(opened).map(label)).toEqual(["prompt", "read", "reply", "send"]);
+    expect(rows(opened).map(label)).toEqual(["prompt", "reply", "send"]);
+    expect(opened.turns.turnsByHostId.get("prompt")?.expanded).toBe(true);
+    expect((opened.turns.turnsByHostId.get("prompt")?.items ?? []).map(label)).toEqual(["read"]);
   });
 
   it("shows the cards while the turn is still running", () => {
