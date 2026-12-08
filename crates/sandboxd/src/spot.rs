@@ -109,19 +109,6 @@ pub fn check_imds_status(addr: SocketAddr) -> SpotSignal {
     }
 }
 
-/// Poll IMDSv2 once for an EC2 Spot interruption notice using stack buffers only.
-pub fn check_imds(addr: SocketAddr) -> bool {
-    const TOKEN_REQ: &[u8] = b"PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let mut tok_buf = [0u8; 1024];
-    let Some(tn) = exchange(addr, TOKEN_REQ, &mut tok_buf) else {
-        return false;
-    };
-    let Some(token) = parse_imds_token(&tok_buf[..tn]) else {
-        return false;
-    };
-    check_imds_path(addr, token, "/latest/meta-data/spot/instance-action")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,11 +130,14 @@ mod tests {
         assert!(!is_spot_interrupted_response(b"garbage"));
     }
 
-    fn run_fake_imds(action_status: &'static str) -> (SocketAddr, std::thread::JoinHandle<()>) {
+    fn run_fake_imds(
+        action_status: &'static str,
+        rebalance_status: &'static str,
+    ) -> (SocketAddr, std::thread::JoinHandle<()>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         let h = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let Ok((mut s, _)) = l.accept() else { break };
                 let mut buf = [0u8; 1024];
                 let n = s.read(&mut buf).unwrap_or(0);
@@ -158,6 +148,10 @@ mod tests {
                     && text.contains("X-aws-ec2-metadata-token: imds-tok1\r\n")
                 {
                     action_status
+                } else if text.starts_with("GET /latest/meta-data/events/recommendations/rebalance ")
+                    && text.contains("X-aws-ec2-metadata-token: imds-tok1\r\n")
+                {
+                    rebalance_status
                 } else {
                     "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
                 };
@@ -169,14 +163,18 @@ mod tests {
 
     #[test]
     fn check_imds_detects_404_and_200_spot_notice() {
-        let (addr404, h1) = run_fake_imds("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-        assert!(!check_imds(addr404));
+        let not_found = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
+        let (addr404, h1) = run_fake_imds(not_found, not_found);
+        assert_eq!(check_imds_status(addr404), SpotSignal::default());
         h1.join().unwrap();
 
         let (addr200, h2) = run_fake_imds(
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"action\":\"terminate\",\"time\":\"2026-12-01T00:00:00Z\"}",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"noticeTime\":\"2026-12-01T00:00:00Z\"}",
         );
-        assert!(check_imds(addr200));
+        let sig = check_imds_status(addr200);
+        assert!(sig.interrupted);
+        assert!(sig.rebalance);
         h2.join().unwrap();
     }
 }

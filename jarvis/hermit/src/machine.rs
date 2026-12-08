@@ -1421,13 +1421,11 @@ mod tests {
         let glm = json!({"model": "z-ai/glm-5.3@claude", "max_tokens": 64, "thinking": {"type": "disabled"},
             "output_config": {"effort": "high"}, "messages": [{"role": "user", "content": "hi"}]});
         assert_eq!(call(&client, &glm).await, StatusCode::OK);
-        // Gemini API model without GEMINI_API_KEY returns graceful 503
+        // Gemini API model without local GEMINI_API_KEY proxies to central /gemini/v1/messages
+        // (unreachable gateway_url 127.0.0.1:1 in this unit test -> 502).
         let gemini = json!({"model": "gemini-4-neon@claude", "max_tokens": 64,
             "messages": [{"role": "user", "content": "hi"}]});
-        assert_eq!(
-            call(&client, &gemini).await,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        assert_eq!(call(&client, &gemini).await, StatusCode::BAD_GATEWAY);
         // Unknown non-OpenRouter, non-Gemini model is refused with 400
         let unknown = json!({"model": "claude-opus-5-5", "max_tokens": 64,
             "messages": [{"role": "user", "content": "hi"}]});

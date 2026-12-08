@@ -91,6 +91,7 @@ async fn mock_model_through_the_reference_gateway_passes() {
             &PutSandboxRequest {
                 person: "staff@example.org".into(),
                 project_id: None,
+                image: None,
             },
         )
         .await

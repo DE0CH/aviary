@@ -455,6 +455,7 @@ fn put() -> PutSandboxRequest {
     PutSandboxRequest {
         person: "Staff@Example.org ".into(),
         project_id: None,
+        image: None,
     }
 }
 
@@ -519,6 +520,7 @@ async fn hermit_one_sandbox_per_conversation_and_the_long_poll() {
     let not_allowed = PutSandboxRequest {
         person: "x@elsewhere.test".into(),
         project_id: None,
+        image: None,
     };
     assert_eq!(
         magpie
@@ -531,6 +533,7 @@ async fn hermit_one_sandbox_per_conversation_and_the_long_poll() {
     let other = PutSandboxRequest {
         person: "admin@example.com".into(),
         project_id: None,
+        image: None,
     };
     assert_eq!(
         magpie.put_sandbox(CONV, &other).await.unwrap_err().code(),
