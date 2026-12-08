@@ -8,6 +8,8 @@ import { ExpandableBadge } from "@/components/message";
 import { useOverviewSummaryLabel } from "@/tool-calls/detail-level/overview/label";
 import type { CollapsedTurn } from "./model";
 
+const EMPTY_GROUP_IDS: ReadonlySet<string> = new Set();
+
 /**
  * The row a collapsed turn leaves under its user message, styled like a tool-call group.
  * Pressing it opens the turn's rows smoothly in place using ExpandableBadge + EaseHeight.
@@ -16,10 +18,12 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
   turn,
   onExpandedChange,
   renderItems,
+  expandedToolCallGroupIds = EMPTY_GROUP_IDS,
 }: {
   turn: CollapsedTurn;
   onExpandedChange: (hostId: string, expanded: boolean) => void;
-  renderItems?: (turn: CollapsedTurn) => ReactNode;
+  renderItems?: (turn: CollapsedTurn, expandedToolCallGroupIds: ReadonlySet<string>) => ReactNode;
+  expandedToolCallGroupIds?: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
   const { messageCount, tools } = turn.summary;
@@ -44,11 +48,13 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
       renderItems
         ? () => (
             <View style={styles.content}>
-              <IndentRail style={styles.rail}>{renderItems(turn)}</IndentRail>
+              <IndentRail style={styles.rail}>
+                {renderItems(turn, expandedToolCallGroupIds)}
+              </IndentRail>
             </View>
           )
         : undefined,
-    [renderItems, turn],
+    [expandedToolCallGroupIds, renderItems, turn],
   );
 
   return (

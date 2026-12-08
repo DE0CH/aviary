@@ -284,6 +284,8 @@ const StreamRowContent = React.memo(function StreamRowContent({
   items: StreamItem[];
   render: StreamRenderInput["renderers"]["renderHistoryVirtualizedRow"];
 }) {
+  // React Compiler elides the unused `revision` prop from its memo cache.
+  "use no memo";
   return render(item, index, items);
 });
 

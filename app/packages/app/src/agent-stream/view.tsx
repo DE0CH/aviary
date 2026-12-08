@@ -377,6 +377,9 @@ const StreamRow = memo(function StreamRow({
   layoutItem: StreamLayoutItem;
   renderStreamItem: (layoutItem: StreamLayoutItem) => ReactNode;
 }) {
+  // React Compiler elides the unused `item` prop from its memo cache, which would drop
+  // `useRevisedHistoryRows` identity-busting updates when `layoutItem` stays identical.
+  "use no memo";
   return <>{renderStreamItem(layoutItem)}</>;
 });
 
@@ -893,38 +896,42 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       });
     }, []);
 
-    const renderFoldedTurnItemRef = useRef<((layoutItem: StreamLayoutItem) => ReactNode) | null>(null);
-    const renderFoldedTurnItems = useStableEvent((turn: CollapsedTurn) => {
-      const renderItem = renderFoldedTurnItemRef.current;
-      if (!renderItem) return null;
-      const items = turn.items;
-      return items.map((foldedItem, index) => {
-        const aboveItem = index > 0 ? (items[index - 1] ?? null) : null;
-        const belowItem = index < items.length - 1 ? (items[index + 1] ?? null) : null;
-        const gapBelow = getGapBetweenStreamItems(foldedItem, belowItem);
-        const foldedLayoutItem: StreamLayoutItem = {
-          item: foldedItem,
-          aboveItem,
-          belowItem,
-          gapBelow,
-          assistantSpacing: getAssistantMessageSpacing({ item: foldedItem }),
-          completedFooter: null,
-          toolSequence: "none",
-          isFirstInUserGroup: false,
-          isLastInUserGroup: false,
-          isLastInToolSequence: index === items.length - 1,
-          frameOrder: "content-then-footer",
-          phase: "complete",
-        };
-        const content = renderItem(foldedLayoutItem);
-        if (!content) return null;
-        return (
-          <View key={foldedItem.id} style={gapBelow > 0 ? { marginBottom: gapBelow } : undefined}>
-            {content}
-          </View>
-        );
-      });
-    });
+    const renderFoldedTurnItemRef = useRef<
+      ((layoutItem: StreamLayoutItem, expandedGroups: ReadonlySet<string>) => ReactNode) | null
+    >(null);
+    const renderFoldedTurnItems = useStableEvent(
+      (turn: CollapsedTurn, expandedGroups: ReadonlySet<string>) => {
+        const renderItem = renderFoldedTurnItemRef.current;
+        if (!renderItem) return null;
+        const items = turn.items;
+        return items.map((foldedItem, index) => {
+          const aboveItem = index > 0 ? (items[index - 1] ?? null) : null;
+          const belowItem = index < items.length - 1 ? (items[index + 1] ?? null) : null;
+          const gapBelow = getGapBetweenStreamItems(foldedItem, belowItem);
+          const foldedLayoutItem: StreamLayoutItem = {
+            item: foldedItem,
+            aboveItem,
+            belowItem,
+            gapBelow,
+            assistantSpacing: getAssistantMessageSpacing({ item: foldedItem }),
+            completedFooter: null,
+            toolSequence: "none",
+            isFirstInUserGroup: false,
+            isLastInUserGroup: false,
+            isLastInToolSequence: index === items.length - 1,
+            frameOrder: "content-then-footer",
+            phase: "complete",
+          };
+          const content = renderItem(foldedLayoutItem, expandedGroups);
+          if (!content) return null;
+          return (
+            <View key={foldedItem.id} style={gapBelow > 0 ? { marginBottom: gapBelow } : undefined}>
+              {content}
+            </View>
+          );
+        });
+      },
+    );
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
@@ -967,6 +974,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               turn={collapsedTurn}
               onExpandedChange={setTurnExpanded}
               renderItems={renderFoldedTurnItems}
+              expandedToolCallGroupIds={expandedToolCallGroupIds}
             />
           </>
         );
@@ -976,8 +984,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         cancellableIds,
+        expandedToolCallGroupIds,
         getCollapsedTurn,
         pendingClientMessageIds,
+        renderFoldedTurnItems,
         resolvedServerId,
         setTurnExpanded,
       ],
@@ -1019,6 +1029,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               turn={headlessTurn}
               onExpandedChange={setTurnExpanded}
               renderItems={renderFoldedTurnItems}
+              expandedToolCallGroupIds={expandedToolCallGroupIds}
             />
             {message}
           </>
@@ -1027,8 +1038,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [
         agentId,
         client,
+        expandedToolCallGroupIds,
         getCollapsedTurn,
         handleInlinePathPress,
+        renderFoldedTurnItems,
         resolvedServerId,
         setTurnExpanded,
         toast,
@@ -1167,12 +1180,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       presentation.groupsByHostId.get(hostId),
     );
     const renderToolCallItem = useCallback(
-      (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "tool_call" }>) => {
+      (
+        layoutItem: StreamLayoutItem,
+        item: Extract<StreamItem, { kind: "tool_call" }>,
+        expandedGroups: ReadonlySet<string> = expandedToolCallGroupIds,
+      ) => {
         const group = getToolCallGroup(item.id);
         if (!group) {
           return renderSingleToolCallItem(item, layoutItem.isLastInToolSequence);
         }
-        const expanded = expandedToolCallGroupIds.has(group.run.id);
+        const expanded = expandedGroups.has(group.run.id);
         return (
           <OverviewToolCallGroupView
             group={group}
@@ -1202,7 +1219,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const renderStreamItemContent = useCallback(
-      (layoutItem: StreamLayoutItem) => {
+      (layoutItem: StreamLayoutItem, expandedGroups?: ReadonlySet<string>) => {
         const item = layoutItem.item;
         switch (item.kind) {
           case "user_message":
@@ -1215,7 +1232,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return renderThoughtItem(layoutItem, item);
 
           case "tool_call":
-            return renderToolCallItem(layoutItem, item);
+            return renderToolCallItem(layoutItem, item, expandedGroups);
 
           case "notification":
             return <Notification level={item.level} message={item.message} />;
