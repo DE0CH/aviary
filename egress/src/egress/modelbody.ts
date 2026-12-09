@@ -76,7 +76,7 @@ export class InvalidBody extends Error {}
 
 /** The top-level members held back and written last (every occurrence is dropped where it stood; the last wins, as
  * JSON.parse resolves duplicates). */
-const HELD = new Set(["model", "provider", "thinking", "reasoning", "reasoning_effort", "output_config"]);
+const HELD = new Set(["model", "provider", "thinking", "reasoning", "reasoning_effort", "output_config", "stream", "extra_body"]);
 /** Bytes of held members at most: they are a model id and small option objects. */
 export const HELD_MAX = 1024 * 1024;
 /** Keys longer than this (in bytes, escapes included) are never decoded: none of the keys looked at comes close. */
@@ -708,16 +708,44 @@ export class ModelBodyRewriter {
     const model = this.#model;
     const entry = typeof model === "string" ? entryOf(this.#plan, model) : undefined;
     if (entry?.upstream === "vertex") {
-      // Vertex AI OpenAI-compatible endpoint: rejects OpenRouter's `provider` and `reasoning` objects, and uses
-      // `reasoning_effort` directly (`low`, `medium`, `high`, `max`; `xhigh` from Qwen Code maps to `max`).
+      // Vertex AI OpenAI-compatible endpoint: rejects OpenRouter's `provider` and `reasoning` objects.
+      // For streaming chat completions, emit `extra_body.google.thinking_config` with `include_thoughts: true` (and
+      // omit `reasoning_effort`, which Vertex forbids alongside `thinking_config`) so SSE thought deltas flow during
+      // long reasoning runs instead of leaving the socket silent. Non-streaming requests keep `reasoning_effort` so
+      // plain JSON callers do not receive `<think>` blocks inside `message.content`.
       const wantRaw = askedChat(value("reasoning"), value("reasoning_effort"));
       const want = wantRaw === "xhigh" && entry.levels?.includes("max") ? "max" : wantRaw;
       const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, want) : undefined;
+      const streaming = this.#chat && value("stream") === true;
       const parts: Buffer[] = [];
       const mr = raw("model");
       if (mr) parts.push(Buffer.from(`${this.#any ? "," : ""}"model":`), mr);
-      if (effort && effort !== "none") {
-        parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"reasoning_effort":${JSON.stringify(effort)}`));
+      const sr = raw("stream");
+      if (sr) parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"stream":`), sr);
+      if (streaming) {
+        const eb = value("extra_body");
+        const ebObj = eb && typeof eb === "object" && !Array.isArray(eb) ? (eb as Record<string, unknown>) : {};
+        const gObj = ebObj.google && typeof ebObj.google === "object" && !Array.isArray(ebObj.google) ? (ebObj.google as Record<string, unknown>) : {};
+        const tcObj = gObj.thinking_config && typeof gObj.thinking_config === "object" && !Array.isArray(gObj.thinking_config) ? (gObj.thinking_config as Record<string, unknown>) : {};
+        const thinkingLevel = effort && effort !== "none" ? (effort === "max" ? "xhigh" : effort) : undefined;
+        const mergedExtra = {
+          ...ebObj,
+          google: {
+            ...gObj,
+            thinking_config: {
+              ...tcObj,
+              ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+              include_thoughts: true,
+            },
+          },
+        };
+        parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"extra_body":${JSON.stringify(mergedExtra)}`));
+      } else {
+        const er = raw("extra_body");
+        if (er) parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"extra_body":`), er);
+        if (effort && effort !== "none") {
+          parts.push(Buffer.from(`${this.#any || parts.length ? "," : ""}"reasoning_effort":${JSON.stringify(effort)}`));
+        }
       }
       parts.push(Buffer.from("}"));
       return Buffer.concat(parts);
@@ -729,7 +757,7 @@ export class ModelBodyRewriter {
       ...(pinned ? { order: pinned, only: pinned, allow_fallbacks: false } : {}),
       ...FORCED_PROVIDER,
     };
-    const keep = new Set(["model", "thinking", "reasoning", "reasoning_effort", "output_config"]);
+    const keep = new Set(["model", "thinking", "reasoning", "reasoning_effort", "output_config", "stream", "extra_body"]);
     const add: Record<string, unknown> = { provider };
     const effort = typeof model === "string" ? planned(this.#plan, model, this.#hasTools, this.#chat ? asked(value("reasoning")) : askedOfMessages(value("thinking"), value("output_config"))) : undefined;
     if (effort && this.#chat) {

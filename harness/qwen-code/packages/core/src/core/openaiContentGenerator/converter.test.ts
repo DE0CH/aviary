@@ -2962,6 +2962,24 @@ describe('OpenAIContentConverter', () => {
       );
       expect(parts.find((p) => !p.thought)?.text).toBe('Here is my answer.');
     });
+
+    it('should route Vertex AI extra_content.google.thought deltas to thought parts instead of visible text', () => {
+      const ctx = withStreamParser();
+      const thoughtChunkParts = streamParts(ctx, {
+        content: '**Counting**\n\nWorking through it.',
+        extra_content: { google: { thought: true } },
+      } as unknown as Parameters<typeof streamParts>[1]);
+      expect(thoughtChunkParts).toEqual([
+        thoughtPart('**Counting**\n\nWorking through it.'),
+      ]);
+
+      const answerChunkParts = streamParts(
+        ctx,
+        { content: 'Final answer.' },
+        'stop',
+      );
+      expect(answerChunkParts).toEqual([{ text: 'Final answer.' }]);
+    });
   });
 
   describe('OpenAI -> Gemini tagged thinking content', () => {
