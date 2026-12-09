@@ -442,7 +442,7 @@ fn go_json<T: Serialize + ?Sized>(v: &T) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::similar_names)]
 
     use super::*;
 
