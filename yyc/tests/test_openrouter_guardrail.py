@@ -45,6 +45,45 @@ class Guardrail(unittest.TestCase):
         for m in e["models"]:
             self.assertEqual(m.get("harness"), "qwen", f"{m['id']} must stay on qwen harness")
 
+    def test_reconcile_patches_existing_key_and_guardrail_without_creating_keys(self):
+        import tempfile, unittest.mock
+
+        m = load()
+        calls = []
+
+        def fake_call(method, path, body=None):
+            calls.append((method, path, body))
+            if (method, path) == ("GET", "/keys"):
+                return {"data": [{"name": m.NAME, "hash": "abcdef1234567890"}]}
+            if (method, path) == ("PATCH", "/keys/abcdef1234567890"):
+                return {"data": {"hash": "abcdef1234567890"}}
+            if (method, path) == ("GET", "/guardrails"):
+                return {"data": [{"name": m.NAME, "id": "gr-1"}]}
+            if (method, path) == ("PATCH", "/guardrails/gr-1"):
+                return {"data": {"id": "gr-1", **body}}
+            if (method, path) == ("GET", "/guardrails/gr-1/assignments/keys"):
+                return {"data": [{"key_hash": "abcdef1234567890"}]}
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.object(m, "call", side_effect=fake_call):
+                with unittest.mock.patch.object(m.sys, "argv", ["openrouter.py", tmp, "--reconcile"]):
+                    m.main()
+        self.assertIn(("PATCH", "/keys/abcdef1234567890", {"limit": m.LIMIT_USD, "limit_reset": "monthly"}), calls)
+        self.assertTrue(any(c[0] == "PATCH" and c[1] == "/guardrails/gr-1" for c in calls))
+        self.assertFalse(any(c[0] == "POST" and c[1] == "/keys" for c in calls))
+
+    def test_reconcile_refuses_to_mint_missing_key(self):
+        import tempfile, unittest.mock
+
+        m = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.object(m, "call", return_value={"data": []}):
+                with unittest.mock.patch.object(m.sys, "argv", ["openrouter.py", tmp, "--reconcile"]):
+                    with self.assertRaises(SystemExit) as ctx:
+                        m.main()
+                    self.assertIn("--reconcile", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
