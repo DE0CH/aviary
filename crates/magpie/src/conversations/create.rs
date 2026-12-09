@@ -142,17 +142,18 @@ async fn create_tx(
     named: Option<&str>,
 ) -> Result<(bool, Uuid)> {
     ensure_person(t, &person.email).await?;
-    if let Some(pid) = req.project_id {
-        let owns = t
+    let search_space_id: Option<Uuid> = if let Some(pid) = req.project_id {
+        let row = t
             .query_opt(
-                "select 1 from projects where id = $1 and person = $2 and deleted_at is null",
+                "select search_space_id from projects where id = $1 and person = $2 and deleted_at is null",
                 &[&pid, &person.email],
             )
-            .await?;
-        if owns.is_none() {
-            return Err(Error::not_found());
-        }
-    }
+            .await?
+            .ok_or_else(Error::not_found)?;
+        row.get(0)
+    } else {
+        None
+    };
     let id = Uuid::new_v4();
     let now = OffsetDateTime::now_utc();
     let title = named.map_or_else(|| provisional_title(&req.message.text), |n| Some(n.to_owned()));
@@ -164,8 +165,9 @@ async fn create_tx(
     let inserted = t
         .query_opt(
             "insert into conversations (id, person, create_key, title, created_at, activity_at, origin, picked_model,
-                                        picked_thinking, harness, picked_harness, name_source, project_id)
-             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, $10, $11)
+                                        picked_thinking, harness, picked_harness, name_source, project_id,
+                                        search_space_id)
+             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, $10, $11, $12)
              on conflict (person, create_key) do nothing
              returning id",
             &[
@@ -180,6 +182,7 @@ async fn create_tx(
                 &req.harness.as_str(),
                 &name_source,
                 &req.project_id,
+                &search_space_id,
             ],
         )
         .await?;

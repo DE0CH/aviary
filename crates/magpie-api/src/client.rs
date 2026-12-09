@@ -53,6 +53,7 @@ use crate::sandbox::{
 use crate::schedules::{AdminSchedules, CreateSchedule, PauseAll, Schedule, SchedulesList, UpdateSchedule};
 use crate::search::{
     ConversationSearchRequest, ConversationSearchResponse, EmbeddingsPut, EmbeddingsTodo, EmbeddingsTodoQuery,
+    SandboxSearchRequest,
 };
 use crate::shares::{ContinueResponse, ShareRef, ShareView, SharesList};
 use crate::turns::{AgentPermissionResponse, CancelResponse, SendRequest, SendResponse};
@@ -1331,6 +1332,11 @@ impl SandboxCalls<'_> {
         req: &SandboxProjectSearchRequest,
     ) -> Result<ConversationSearchResponse, ClientError> {
         self.post("sandbox_project_search", &[], req).await
+    }
+
+    /// Search messages across other conversations in this sandbox's search space.
+    pub async fn sandbox_search(&self, req: &SandboxSearchRequest) -> Result<ConversationSearchResponse, ClientError> {
+        self.post("sandbox_search", &[], req).await
     }
 
     /// Read messages of another conversation in this sandbox's project.

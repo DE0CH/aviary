@@ -88,6 +88,8 @@ export interface EgressRoute {
   auth?: RouteAuth;
   /** sandbox routes only: generative media metering + model allowlist + shared budget enforcement */
   meter?: RouteMeter;
+  /** sandbox routes only: roles permitted to reach this route (e.g. ["dev"]); absent = all authenticated callers */
+  allowedRoles?: string[];
 }
 
 /** A sandbox route (not `model` or `tools`). */
@@ -140,6 +142,12 @@ export interface EgressConfig {
   exit?: ExitConfig;
   /** Google Cloud Vertex AI configuration for models with `upstream: "vertex"` */
   vertex?: VertexConfig;
+  /** per-person role grants (lowercase email or "*" -> list of role names such as ["dev"]) */
+  roles?: Record<string, string[]>;
+  /** TCP ports permitted over HTTP CONNECT for callers holding the "dev" role (default [22, 80, 443, 6443, 50000]) */
+  devPorts?: number[];
+  /** internet policy for "dev" role: "blocklist" skips the host allowlist while keeping denyHosts + CIDR/IMDS guards */
+  devPolicy?: "allowlist" | "blocklist";
 }
 
 const strings = (v: unknown, path: string): string[] => {
@@ -285,6 +293,7 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       ...(r.identity === false ? { identity: false as const } : {}),
       ...(r.auth === "vertex" ? { auth: "vertex" as const } : {}),
       ...(meter ? { meter } : {}),
+      ...(r.allowedRoles !== undefined ? { allowedRoles: strings(r.allowedRoles, `routes[${r.name}].allowedRoles`) } : {}),
     });
   }
   for (const n of ["model", "tools"] as const) if (!routes.some((r) => r.name === n)) throw new Error(`egress config: no route ${n}`);
@@ -333,6 +342,27 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
     ...(budget ? { budget } : {}),
     ...(c.exit != null ? { exit: parseExit(c.exit) } : {}),
     ...(vertex ? { vertex } : {}),
+    ...(c.roles != null && typeof c.roles === "object"
+      ? {
+          roles: Object.fromEntries(
+            Object.entries(c.roles as Record<string, unknown>).map(([k, v]) => [
+              k.toLowerCase(),
+              strings(v, `roles[${k}]`),
+            ]),
+          ),
+        }
+      : {}),
+    ...(Array.isArray(c.devPorts)
+      ? {
+          devPorts: (c.devPorts as unknown[]).map((p, i) => {
+            if (typeof p !== "number" || !Number.isInteger(p) || p < 1 || p > 65535) {
+              throw new Error(`egress config: devPorts[${i}] must be a TCP port 1..65535`);
+            }
+            return p;
+          }),
+        }
+      : {}),
+    ...(c.devPolicy === "allowlist" || c.devPolicy === "blocklist" ? { devPolicy: c.devPolicy } : {}),
   };
 }
 

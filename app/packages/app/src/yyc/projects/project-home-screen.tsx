@@ -26,6 +26,7 @@ import {
   Download,
   FileText,
   Folder,
+  Lock,
   MessageSquare,
   Pause,
   Pencil,
@@ -67,6 +68,7 @@ import { useProjectsStore } from "./projects-store";
 import { ProjectUploadManager, type ProjectUploadItem } from "./project-upload-queue";
 
 const ThemedFolder = withUnistyles(Folder);
+const ThemedLock = withUnistyles(Lock);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedShare2 = withUnistyles(Share2);
 const ThemedTrash2 = withUnistyles(Trash2);
@@ -455,13 +457,19 @@ export function ProjectHomeScreen() {
               {/* Hero title matching chat typography */}
               <View style={styles.heroBlock}>
                 <View style={styles.heroTitleRow}>
-                  <ThemedFolder size={22} uniProps={mutedColor} />
+                  {project?.isolated ? (
+                    <ThemedLock size={20} uniProps={mutedColor} />
+                  ) : (
+                    <ThemedFolder size={22} uniProps={mutedColor} />
+                  )}
                   <Text style={styles.heroTitle} numberOfLines={1}>
                     {title}
                   </Text>
                 </View>
-                <Text style={styles.heroSub}>
-                  此專案內的所有對話會自動共享 AI 記憶、專案指示與檔案，亦可跨對話搜尋過往討論。
+                <Text style={styles.heroSub} testID="project-home-subtitle">
+                  {project?.isolated
+                    ? "獨立專項：此專項內的對話記憶、檔案與搜尋僅限本專項內部，不會與主工作區或其他專項互通。"
+                    : "此專案內的所有對話會自動共享 AI 記憶、專案指示與檔案，亦可跨對話搜尋過往討論。"}
                 </Text>
               </View>
 

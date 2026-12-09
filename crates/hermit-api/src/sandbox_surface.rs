@@ -168,6 +168,12 @@ pub struct Claude {
     /// dozen. Absent = never (Claude Code still compacts by itself at its token limit). Not serialised when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at_images: Option<u32>,
+    /// Overridable Personal Environment instructions (user tier, NEVER written into `/etc/claude-code/CLAUDE.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_claude_md: Option<String>,
+    /// Overridable Personal Environment skills (`{"<skill>/<file>": text}`, user tier).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub personal_skills: BTreeMap<String, String>,
 }
 
 /// A managed skill file's key: `<skill>/<file>`, each part `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (no dot segments, no

@@ -18,7 +18,8 @@ use aviary_pg::Pool;
 use magpie_api::Timestamp;
 use magpie_api::search::{
     CHUNK_CHARS, CHUNKS_MAX, ConversationSearchHit, ConversationSearchRequest, ConversationSearchResponse, DIMENSIONS,
-    EmbeddingPiece, EmbeddingsPut, EmbeddingsTodo, EmbeddingsTodoQuery, SEARCH_MAX, SNIPPET_CHARS, TODO_MAX,
+    EmbeddingPiece, EmbeddingsPut, EmbeddingsTodo, EmbeddingsTodoQuery, SEARCH_MAX, SNIPPET_CHARS,
+    SandboxSearchRequest, TODO_MAX,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -363,7 +364,20 @@ fn first_word(text: &str, words: &[String]) -> usize {
         .unwrap_or(0)
 }
 
-/// `POST /v1/search`: the person's messages across their conversations (deleted ones left out).
+/// Scope applied to a conversation search.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchScope {
+    /// Restrict to conversations matching `search_space_id IS NOT DISTINCT FROM` this value (`None` = shared default
+    /// space; `Some(id)` = that isolated project's space).
+    pub search_space_id: Option<Uuid>,
+    /// Optionally restrict further to one project.
+    pub project_id: Option<Uuid>,
+    /// Optionally exclude one conversation (e.g. the caller's own sandbox conversation).
+    pub exclude_conversation: Option<Uuid>,
+}
+
+/// `POST /v1/search`: the person's messages across their conversations in the requested search space (defaulting to
+/// the shared non-isolated space; deleted conversations left out).
 ///
 /// # Errors
 /// 400 for an empty or long query, a bad limit or vector; a statement error.
@@ -372,11 +386,58 @@ pub async fn conversation_search(
     person: &str,
     req: ConversationSearchRequest,
 ) -> Result<ConversationSearchResponse> {
-    conversation_search_scoped(pool, person, req, None).await
+    let scope = SearchScope {
+        search_space_id: req.search_space_id,
+        project_id: None,
+        exclude_conversation: None,
+    };
+    conversation_search_scoped(pool, person, req, scope).await
 }
 
-/// Same as [`conversation_search`], optionally restricted to a single project (and excluding one conversation, e.g.
-/// the caller's own conversation when called from a sandbox).
+/// `POST /v1/sandbox/search`: hybrid keyword + optional semantic search across the caller's own search space
+/// (excluding the caller's current conversation). Isolated conversations only see their isolated project; normal
+/// conversations see all non-isolated conversations of the same person.
+///
+/// # Errors
+/// 400 for invalid query, 404 when the conversation is unknown or deleted; a statement error.
+pub async fn sandbox_search(
+    pool: &Pool,
+    caller: &Sandbox,
+    req: SandboxSearchRequest,
+) -> Result<ConversationSearchResponse> {
+    let conn = pool.get().await?;
+    let row = conn
+        .query_opt(
+            "select person, search_space_id from conversations where id = $1 and deleted_at is null",
+            &[&caller.conversation],
+        )
+        .await?
+        .ok_or_else(Error::not_found)?;
+    let person: String = row.get(0);
+    if person != caller.person {
+        return Err(Error::not_found());
+    }
+    let search_space_id: Option<Uuid> = row.get(1);
+    conversation_search_scoped(
+        pool,
+        &person,
+        ConversationSearchRequest {
+            q: req.q,
+            limit: req.limit,
+            embedding: req.embedding,
+            search_space_id,
+        },
+        SearchScope {
+            search_space_id,
+            project_id: None,
+            exclude_conversation: Some(caller.conversation),
+        },
+    )
+    .await
+}
+
+/// Same as [`conversation_search`], restricted by [`SearchScope`] (`search_space_id IS NOT DISTINCT FROM`, optional
+/// project filter, and optional excluded conversation).
 ///
 /// # Errors
 /// As [`conversation_search`].
@@ -385,7 +446,7 @@ pub async fn conversation_search_scoped(
     pool: &Pool,
     person: &str,
     req: ConversationSearchRequest,
-    project_scope: Option<(Uuid, Uuid)>,
+    scope: SearchScope,
 ) -> Result<ConversationSearchResponse> {
     let q = req.q.trim().to_owned();
     if q.is_empty() {
@@ -407,8 +468,9 @@ pub async fn conversation_search_scoped(
         None => None,
     };
     let person = person.to_owned();
-    let scope_project = project_scope.map(|(p, _)| p);
-    let scope_exclude = project_scope.map(|(_, e)| e);
+    let scope_space = scope.search_space_id;
+    let scope_project = scope.project_id;
+    let scope_exclude = scope.exclude_conversation;
     let (person, patterns, query_vec, words) = (&person, &patterns, &query_vec, &words);
     aviary_pg::tx!(pool, |t| -> Result<ConversationSearchResponse> {
         crate::db::snapshot(t).await?;
@@ -420,12 +482,14 @@ pub async fn conversation_search_scoped(
                      where e.conversation_id in (
                          select id from conversations
                          where person = $1 and deleted_at is null
-                           and ($4::uuid is null or (project_id = $4 and id <> $5))
+                           and search_space_id is not distinct from $4
+                           and ($5::uuid is null or project_id = $5)
+                           and ($6::uuid is null or id <> $6)
                      )
                        and e.text ilike all($2) and {IS_MESSAGE}
                      order by e.at desc limit $3"
                 ),
-                &[person, patterns, &HALF, &scope_project, &scope_exclude],
+                &[person, patterns, &HALF, &scope_space, &scope_project, &scope_exclude],
             )
             .await?
             .into_iter()
@@ -449,12 +513,23 @@ pub async fn conversation_search_scoped(
                     "select m.conversation_id, m.seq, m.piece_start, (m.vec <=> ($2::text)::vector)::float8 as d
                      from embeddings m
                      where m.person = $1 and m.model = $3
-                       and ($5::uuid is null or m.conversation_id in (
+                       and m.conversation_id in (
                            select id from conversations
-                           where person = $1 and deleted_at is null and project_id = $5 and id <> $6
-                       ))
+                           where person = $1 and deleted_at is null
+                             and search_space_id is not distinct from $5
+                             and ($6::uuid is null or project_id = $6)
+                             and ($7::uuid is null or id <> $7)
+                       )
                      order by m.vec <=> ($2::text)::vector limit $4",
-                    &[person, vec, model, &(HALF * 2), &scope_project, &scope_exclude],
+                    &[
+                        person,
+                        vec,
+                        model,
+                        &(HALF * 2),
+                        &scope_space,
+                        &scope_project,
+                        &scope_exclude,
+                    ],
                 )
                 .await?;
             semantic = !near.is_empty();

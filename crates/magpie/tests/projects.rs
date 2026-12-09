@@ -106,6 +106,7 @@ async fn project_crud_and_person_isolation() {
     let created = alice
         .create_project(&CreateProjectRequest {
             name: "  香港電影節籌備  ".into(),
+            isolated: false,
         })
         .await
         .unwrap();
@@ -209,6 +210,7 @@ async fn project_files_round_trip() {
     let p = alice
         .create_project(&CreateProjectRequest {
             name: "品牌專案".into(),
+            isolated: false,
         })
         .await
         .unwrap();
@@ -264,13 +266,15 @@ async fn sandbox_project_recall_is_strictly_scoped() {
 
     let p1 = alice
         .create_project(&CreateProjectRequest {
-            name: "專案甲".into()
+            name: "專案甲".into(),
+            isolated: false,
         })
         .await
         .unwrap();
     let p2 = alice
         .create_project(&CreateProjectRequest {
-            name: "專案乙".into()
+            name: "專案乙".into(),
+            isolated: false,
         })
         .await
         .unwrap();
@@ -369,6 +373,7 @@ async fn project_resumable_upload_and_snapshot_share() {
     let p = alice
         .create_project(&CreateProjectRequest {
             name: "梁朝偉品牌發布會".into(),
+            isolated: false,
         })
         .await
         .unwrap();
@@ -605,6 +610,7 @@ async fn project_trash_restore_and_purge_lifecycle() {
     let p = alice
         .create_project(&CreateProjectRequest {
             name: "可還原專案".into(),
+            isolated: false,
         })
         .await
         .unwrap();

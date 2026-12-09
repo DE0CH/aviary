@@ -1335,6 +1335,21 @@ impl Server for FixtureServer {
         self.answer_json("sandbox_project_search")
     }
 
+    async fn sandbox_search(
+        &self,
+        ctx: Ctx,
+        body: SandboxSearchRequest,
+    ) -> Result<ConversationSearchResponse, ApiError> {
+        self.received(
+            "sandbox_search",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("sandbox_search")
+    }
+
     async fn sandbox_project_messages(
         &self,
         ctx: Ctx,
@@ -1982,6 +1997,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "sandbox_project_search" => c
             .sandbox(None)
             .sandbox_project_search(&request::<SandboxProjectSearchRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_search" => c
+            .sandbox(None)
+            .sandbox_search(&request::<SandboxSearchRequest>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         "sandbox_project_messages" => c

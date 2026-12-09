@@ -195,6 +195,9 @@ fn check_route(id: &str, f: &serde_json::Value) {
                 id, f,
             );
         }
+        "sandbox_search" => {
+            check::<NoQuery, Json<magpie_api::search::SandboxSearchRequest>, Json<ConversationSearchResponse>>(id, f);
+        }
         "sandbox_project_messages" => check::<
             Json<magpie_api::projects::SandboxProjectMessagesQuery>,
             NoBody,

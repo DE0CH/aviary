@@ -874,6 +874,14 @@ impl Server for Magpie {
         http::projects::sandbox_search(self, ctx, body).await
     }
 
+    async fn sandbox_search(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::search::SandboxSearchRequest,
+    ) -> Answer<magpie_api::search::ConversationSearchResponse> {
+        http::search::sandbox_search(self, ctx, body).await
+    }
+
     async fn sandbox_project_messages(
         &self,
         ctx: Ctx,

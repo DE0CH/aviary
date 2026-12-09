@@ -33,4 +33,5 @@ pub mod stats;
 pub mod turns;
 pub mod upload_sessions;
 pub mod uploads;
+pub mod user_env;
 pub mod viewas;

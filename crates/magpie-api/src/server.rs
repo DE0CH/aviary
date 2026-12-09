@@ -62,7 +62,7 @@ use crate::routes::{
     SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER, SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO,
     SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS,
     SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE,
-    SANDBOX_SCHEDULES, SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE,
+    SANDBOX_SCHEDULES, SANDBOX_SEARCH, SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE,
     SANDBOX_TURN_STATE, SANDBOX_TURNS, SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS,
     UPLOAD_LEGACY_PATH, UPLOAD_SESSION, UPLOAD_SESSIONS, UPLOADS, VIEW_AS,
 };
@@ -79,6 +79,7 @@ use crate::sandbox::{
 use crate::schedules::{AdminSchedules, CreateSchedule, PauseAll, Schedule, SchedulesList, UpdateSchedule};
 use crate::search::{
     ConversationSearchRequest, ConversationSearchResponse, EmbeddingsPut, EmbeddingsTodo, EmbeddingsTodoQuery,
+    SandboxSearchRequest,
 };
 use crate::shares::{ContinueResponse, ShareRef, ShareView, SharesList};
 use crate::turns::{AgentPermissionResponse, CancelResponse, SendRequest, SendResponse};
@@ -1177,6 +1178,15 @@ pub trait Server: Send + Sync + 'static {
         async move { Err(not_implemented("sandbox_project_search")) }
     }
 
+    /// Route `sandbox_search`.
+    fn sandbox_search(
+        &self,
+        ctx: Ctx,
+        body: SandboxSearchRequest,
+    ) -> impl Future<Output = Result<ConversationSearchResponse, ApiError>> + Send {
+        async move { Err(not_implemented("sandbox_search")) }
+    }
+
     /// Route `sandbox_project_messages`.
     fn sandbox_project_messages(
         &self,
@@ -1972,6 +1982,7 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .route(PROJECT_SHARE_COPY, post(h_copy_project_share::<S>))
         .route(SANDBOX_PROJECT_CONVERSATIONS, get(h_sandbox_project_conversations::<S>))
         .route(SANDBOX_PROJECT_SEARCH, post(h_sandbox_project_search::<S>))
+        .route(SANDBOX_SEARCH, post(h_sandbox_search::<S>))
         .route(SANDBOX_PROJECT_MESSAGES, get(h_sandbox_project_messages::<S>))
         .fallback(|| async { ApiError::not_found("no such route").into_response() })
         .with_state(server)
@@ -2133,6 +2144,9 @@ async fn h_sandbox_project_search<S: Server>(
     J(body): J<SandboxProjectSearchRequest>,
 ) -> Response {
     reply("sandbox_project_search", s.sandbox_project_search(ctx, body).await)
+}
+async fn h_sandbox_search<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, J(body): J<SandboxSearchRequest>) -> Response {
+    reply("sandbox_search", s.sandbox_search(ctx, body).await)
 }
 async fn h_sandbox_project_messages<S: Server>(
     State(s): State<Arc<S>>,

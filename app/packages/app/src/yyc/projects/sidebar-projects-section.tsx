@@ -17,6 +17,7 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -86,6 +87,7 @@ const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedFolder = withUnistyles(Folder);
 const ThemedFolderOpen = withUnistyles(FolderOpen);
+const ThemedLock = withUnistyles(Lock);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedMoreHorizontal = withUnistyles(MoreHorizontal);
 const ThemedPencil = withUnistyles(Pencil);
@@ -129,6 +131,7 @@ export function SidebarProjectsSection({
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  const [newIsolated, setNewIsolated] = useState(false);
   const [busyCreate, setBusyCreate] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -191,8 +194,9 @@ export function SidebarProjectsSection({
     setBusyCreate(true);
     setError(null);
     try {
-      const created = await createProject(trimmed);
+      const created = await createProject(trimmed, { isolated: newIsolated });
       setNewName("");
+      setNewIsolated(false);
       setCreating(false);
       onWorkspacePress?.();
       router.push(`/projects/${encodeURIComponent(created.id)}` as Href);
@@ -201,7 +205,7 @@ export function SidebarProjectsSection({
     } finally {
       setBusyCreate(false);
     }
-  }, [busyCreate, createProject, newName, onWorkspacePress]);
+  }, [busyCreate, createProject, newIsolated, newName, onWorkspacePress]);
 
   const submitRename = useCallback(async () => {
     const trimmed = renameDraft.trim();
@@ -292,6 +296,20 @@ export function SidebarProjectsSection({
             style={styles.inlineInput}
           />
           <Pressable
+            testID="sidebar-projects-create-isolated"
+            accessibilityRole="button"
+            accessibilityLabel={newIsolated ? "獨立專項（已開啟）" : "獨立專項（未開啟）"}
+            accessibilityState={{ selected: newIsolated }}
+            onPress={() => setNewIsolated((v) => !v)}
+            style={({ pressed }) => [
+              styles.inlineBtn,
+              newIsolated && styles.inlineBtnActive,
+              pressed && styles.pressed,
+            ]}
+          >
+            <ThemedLock size={13} uniProps={newIsolated ? fgColor : mutedColor} />
+          </Pressable>
+          <Pressable
             testID="sidebar-projects-create-submit"
             accessibilityRole="button"
             accessibilityLabel="確認建立"
@@ -308,6 +326,7 @@ export function SidebarProjectsSection({
             onPress={() => {
               setCreating(false);
               setNewName("");
+              setNewIsolated(false);
             }}
             style={({ pressed }) => [styles.inlineBtn, pressed && styles.pressed]}
           >
@@ -426,6 +445,11 @@ export function SidebarProjectsSection({
                 >
                   {project.name}
                 </Text>
+                {project.isolated ? (
+                  <View style={styles.isolatedLock} testID={`sidebar-project-lock-${project.id}`}>
+                    <ThemedLock size={12} uniProps={mutedColor} />
+                  </View>
+                ) : null}
               </Pressable>
 
               {!showActions && count > 0 ? (
@@ -819,6 +843,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,
+  },
+  inlineBtnActive: {
+    backgroundColor: theme.colors.surface2,
+  },
+  isolatedLock: {
+    marginLeft: 2,
+    opacity: 0.72,
+    flexShrink: 0,
   },
   emptyRow: {
     minHeight: density.rowHeight,

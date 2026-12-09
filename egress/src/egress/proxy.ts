@@ -193,6 +193,9 @@ export class Egress {
   readonly #resolve: (host: string) => Promise<string[]>;
   readonly #maxUp: number;
   readonly #ports: Set<number>;
+  readonly #devPorts: Set<number>;
+  readonly #devPolicy: "allowlist" | "blocklist";
+  readonly #roles: Record<string, string[]>;
   readonly #up: { pypi: string; pypiFiles: string; npm: string };
   readonly #self: Set<string>;
   readonly #apt: Set<string>;
@@ -234,6 +237,9 @@ export class Egress {
     this.#resolve = o.resolver ?? ((h) => threat!.resolve(h));
     this.#maxUp = c.maxUploadBytes;
     this.#ports = new Set(o.allowedPorts ?? [80, 443]);
+    this.#devPorts = new Set(c.devPorts ?? [22, 80, 443, 6443, 50000]);
+    this.#devPolicy = c.devPolicy ?? "allowlist";
+    this.#roles = c.roles ?? {};
     this.#up = o.upstreams ?? { pypi: "https://pypi.org", pypiFiles: "https://files.pythonhosted.org", npm: "https://registry.npmjs.org" };
     this.#self = new Set([...c.selfHosts, "127.0.0.1", "localhost"].map(normHost));
     this.#apt = new Set((o.aptHosts ?? ["deb.debian.org", "security.debian.org"]).map(normHost));
@@ -378,6 +384,10 @@ export class Egress {
     // (2) a fixed name, (2b) a sandbox route, (3) a self host, (4) the internet
     if (fixed) return this.#fixed(fixed, req, res, t, caller, w);
     if (named) {
+      if (named.allowedRoles && named.allowedRoles.length > 0 && !this.#hasAnyRole(caller.claims.person, named.allowedRoles)) {
+        this.log.add({ ...this.#row("route", named, req, t, caller), decision: "deny:role", status: 403 });
+        return this.#json(res, 403, "not_allowed", `caller role is not permitted on ${named.name}`);
+      }
       if (!routedOn(named, t.pathq)) {
         this.log.add({ ...this.#row("route", named, req, t, caller), decision: "deny:path", status: 403 });
         return this.#json(res, 403, "not_allowed", `${req.method ?? "GET"} ${t.pathq.split("?")[0]} is not routed on ${named.name}`);
@@ -1092,18 +1102,41 @@ export class Egress {
 
   // ---- the internet ---------------------------------------------------------------------------------------------
 
-  /** Port, allowlist and address checks; null after it has answered the caller with the refusal. */
-  async #admit(host: string, port: number, deny: (status: number, msg: string) => void, row: EgressRow): Promise<string[] | null> {
-    if (!this.#ports.has(port)) {
-      deny(403, `egress: port ${port} is not allowed (only ${[...this.#ports].join(", ")}).\n`);
+  #rolesFor(person?: string): Set<string> {
+    const out = new Set<string>(this.#roles["*"] ?? []);
+    if (person) {
+      for (const r of this.#roles[person.toLowerCase()] ?? []) out.add(r);
+    }
+    return out;
+  }
+
+  #hasAnyRole(person: string | undefined, allowed: string[]): boolean {
+    const held = this.#rolesFor(person);
+    return allowed.some((r) => held.has(r));
+  }
+
+  /** Port, allowlist/blocklist and address checks; null after it has answered the caller with the refusal. */
+  async #admit(host: string, port: number, deny: (status: number, msg: string) => void, row: EgressRow, person?: string): Promise<string[] | null> {
+    const isDev = this.#rolesFor(person).has("dev");
+    const allowedPorts = isDev ? this.#devPorts : this.#ports;
+    if (!allowedPorts.has(port)) {
+      deny(403, `egress: port ${port} is not allowed (only ${[...allowedPorts].join(", ")}).\n`);
       this.#deny(row, "deny:port", 403);
       return null;
     }
-    const verdict = this.#o.policy.check(host);
-    if (!verdict.allow) {
-      deny(403, denyText(this.#o.config.product.name));
-      this.#deny(row, verdict.reason, 403);
-      return null;
+    if (isDev && this.#devPolicy === "blocklist") {
+      if (this.#o.policy.configDeny.match(host) > 0) {
+        deny(403, denyText(this.#o.config.product.name));
+        this.#deny(row, "deny:config", 403);
+        return null;
+      }
+    } else {
+      const verdict = this.#o.policy.check(host);
+      if (!verdict.allow) {
+        deny(403, denyText(this.#o.config.product.name));
+        this.#deny(row, verdict.reason, 403);
+        return null;
+      }
     }
     // with an exit the name goes there as it is: the exit resolves it and checks the address (#open)
     if (this.#exit) return [];
@@ -1187,7 +1220,7 @@ export class Egress {
     row.sandbox_id = v.claims.sandboxId;
     row.conversation_id = v.claims.conversationId;
     row.person = v.claims.person;
-    const addrs = await this.#admit(host, port, deny, row);
+    const addrs = await this.#admit(host, port, deny, row, v.claims.person);
     if (!addrs) return;
     const upstream = await this.#open(host, port, addrs, deny, row, t0);
     if (!upstream) return;
@@ -1248,7 +1281,7 @@ export class Egress {
       request: caller.request,
     };
     const deny = (status: number, msg: string) => this.#text(res, status, msg);
-    const addrs = await this.#admit(host, port, deny, row);
+    const addrs = await this.#admit(host, port, deny, row, caller.claims.person);
     if (!addrs) return;
     const cacheable = req.method === "GET" && this.#apt.has(normHost(host));
     const url = `http://${t.authority}${t.pathq}`;

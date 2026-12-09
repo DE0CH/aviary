@@ -36,6 +36,12 @@ pub struct Project {
     /// Number of active conversations (when active) or conversations deleted with this project (when in Trash).
     #[serde(default)]
     pub conversation_count: u64,
+    /// Whether this project is isolated into its own search space (two-way isolation from normal chats and other isolated projects).
+    #[serde(default)]
+    pub isolated: bool,
+    /// Search space id when `isolated` is true (`None` for the person's shared default search space).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_space_id: Option<Uuid>,
 }
 
 /// `GET /v1/projects` query.
@@ -61,6 +67,9 @@ pub struct ProjectList {
 pub struct CreateProjectRequest {
     /// Display name (trimmed, 1..=120 chars).
     pub name: String,
+    /// When true, isolates conversations in this project into their own search space.
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 /// `PATCH /v1/projects/{projectId}`.

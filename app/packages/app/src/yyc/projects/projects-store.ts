@@ -26,7 +26,7 @@ interface ProjectsState {
   toggleExpanded: (projectId: string) => void;
   setExpanded: (projectId: string, expanded: boolean) => void;
   bumpMemoryRevision: () => void;
-  create: (name: string) => Promise<YycProject>;
+  create: (name: string, options?: { isolated?: boolean }) => Promise<YycProject>;
   rename: (projectId: string, name: string) => Promise<YycProject>;
   remove: (projectId: string) => Promise<void>;
   restore: (projectId: string) => Promise<YycProject>;
@@ -83,9 +83,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
         : { expandedIds: { ...state.expandedIds, [projectId]: expanded } },
     ),
   bumpMemoryRevision: () => set((state) => ({ memoryRevision: state.memoryRevision + 1 })),
-  create: async (name) => {
+  create: async (name, options) => {
     const { createProject } = await import("./projects-api");
-    const project = await createProject(name);
+    const project = await createProject(name, options);
     get().upsert(project);
     get().setExpanded(project.id, true);
     return project;

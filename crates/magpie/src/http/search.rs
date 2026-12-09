@@ -3,6 +3,7 @@
 
 use magpie_api::search::{
     ConversationSearchRequest, ConversationSearchResponse, EmbeddingsPut, EmbeddingsTodo, EmbeddingsTodoQuery,
+    SandboxSearchRequest,
 };
 use magpie_api::server::Ctx;
 
@@ -19,6 +20,11 @@ pub async fn conversation_search(
     body: ConversationSearchRequest,
 ) -> Answer<ConversationSearchResponse> {
     answer(async { search::conversation_search(&app.pool, &Person::from_ctx(&ctx)?.email, body).await }.await)
+}
+
+/// `POST /v1/sandbox/search`.
+pub async fn sandbox_search(app: &Magpie, ctx: Ctx, body: SandboxSearchRequest) -> Answer<ConversationSearchResponse> {
+    answer(async { search::sandbox_search(&app.pool, &Sandbox::from_ctx(&ctx)?, body).await }.await)
 }
 
 /// `GET /v1/sandbox/embeddings/todo`.

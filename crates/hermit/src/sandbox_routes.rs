@@ -83,6 +83,8 @@ pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
             // YYC loads only the managed files (Deyao, 2026-11-11)
             project_settings: false,
             compact_at_images: s.compact_at_images,
+            personal_claude_md: None,
+            personal_skills: BTreeMap::new(),
         },
         title: Title {
             system: cfg.title_system.clone(),

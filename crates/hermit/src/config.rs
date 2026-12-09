@@ -148,6 +148,39 @@ pub struct SandboxJson {
     /// Absent or empty = none.
     #[serde(default)]
     pub mounts: Vec<MountJson>,
+    /// Named per-role resource profiles (e.g. `"dev"` with higher CPU/pids/workspace quota).
+    #[serde(default)]
+    pub profiles: BTreeMap<String, SandboxProfileJson>,
+    /// Maps lowercase person email (or `"*"`) to a profile name in `sandbox.profiles`.
+    #[serde(default)]
+    pub person_profiles: BTreeMap<String, String>,
+}
+
+/// Optional per-role resource overrides (`sandbox.profiles.<name>`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxProfileJson {
+    #[serde(default)]
+    pub cpu: Option<f32>,
+    #[serde(default)]
+    pub memory: Option<String>,
+    #[serde(default)]
+    pub pids: Option<u32>,
+    #[serde(default, rename = "workspaceQuotaGiB")]
+    pub workspace_quota_gib: Option<u32>,
+}
+
+impl SandboxJson {
+    /// Resolves the resource profile assigned to `person` (exact lowercase email, then `"*"`), if any.
+    #[must_use]
+    pub fn profile_for(&self, person: &str) -> Option<&SandboxProfileJson> {
+        let lower = person.to_ascii_lowercase();
+        let name = self
+            .person_profiles
+            .get(&lower)
+            .or_else(|| self.person_profiles.get("*"))?;
+        self.profiles.get(name)
+    }
 }
 
 /// One of `sandbox.mounts`.

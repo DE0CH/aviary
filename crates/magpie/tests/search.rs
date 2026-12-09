@@ -56,6 +56,7 @@ fn search(q: &str, vector: Option<Vec<f32>>) -> ConversationSearchRequest {
             vector: v,
         }),
         limit: None,
+        search_space_id: None,
     }
 }
 

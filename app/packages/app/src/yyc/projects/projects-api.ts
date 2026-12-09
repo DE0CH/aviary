@@ -13,6 +13,8 @@ export interface YycProject {
   deletedAt?: string | null;
   purgeAt?: string | null;
   conversationCount?: number;
+  isolated?: boolean;
+  searchSpaceId?: string | null;
 }
 
 export interface ProjectFileEntry {
@@ -38,10 +40,13 @@ export async function listDeletedProjects(): Promise<YycProject[]> {
   return res?.projects ?? [];
 }
 
-export async function createProject(name: string): Promise<YycProject> {
+export async function createProject(
+  name: string,
+  options?: { isolated?: boolean },
+): Promise<YycProject> {
   return api<YycProject>("/api/jarvis/projects", {
     method: "POST",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, isolated: Boolean(options?.isolated) }),
   });
 }
 

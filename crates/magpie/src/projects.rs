@@ -54,10 +54,13 @@ fn project_from_row(r: &aviary_pg::Row) -> Project {
         deleted_at: deleted_at.map(Timestamp),
         purge_at: deleted_at.map(|d| Timestamp(d + limits::RECENTLY_DELETED)),
         conversation_count: u64::try_from(r.get::<_, i64>("conversation_count")).unwrap_or(0),
+        isolated: r.get("isolated"),
+        search_space_id: r.get("search_space_id"),
     }
 }
 
 const PROJECT_SELECT: &str = "select p.id, p.name, p.created_at, p.updated_at, p.deleted_at,
+    p.isolated, p.search_space_id,
     case when p.deleted_at is null
       then (select count(*) from conversations c where c.project_id = p.id and c.deleted_at is null)
       else (select count(*) from conversations c where c.project_id = p.id and c.deleted_at = p.deleted_at)
@@ -119,11 +122,14 @@ pub async fn create(app: &Magpie, person: &Person, req: &CreateProjectRequest) -
         return Err(Error::code(ErrorCode::Unavailable, "project storage is unavailable"));
     }
     let name_ref = &name;
+    let isolated = req.isolated;
+    let search_space_id = isolated.then_some(id);
     let project = aviary_pg::tx!(&app.pool, |t| -> Result<Project> {
         ensure_person(t, &person.email).await?;
         t.execute(
-            "insert into projects (id, person, name, created_at, updated_at) values ($1, $2, $3, $4, $4)",
-            &[&id, &person.email, name_ref, &now],
+            "insert into projects (id, person, name, isolated, search_space_id, created_at, updated_at)
+             values ($1, $2, $3, $4, $5, $6, $6)",
+            &[&id, &person.email, name_ref, &isolated, &search_space_id, &now],
         )
         .await?;
         let p = Project {
@@ -134,6 +140,8 @@ pub async fn create(app: &Magpie, person: &Person, req: &CreateProjectRequest) -
             deleted_at: None,
             purge_at: None,
             conversation_count: 0,
+            isolated,
+            search_space_id,
         };
         changes::emit(
             t,
@@ -825,6 +833,8 @@ pub async fn copy_share(app: &Magpie, person: &Person, share_id: &str) -> Result
             deleted_at: None,
             purge_at: None,
             conversation_count: 0,
+            isolated: false,
+            search_space_id: None,
         };
         changes::emit(
             t,
@@ -924,13 +934,13 @@ pub async fn file_delete(app: &Magpie, person: &Person, id: Uuid, q: &ProjectRaw
     }
 }
 
-/// Resolves `(person, project_id, project_name, conversation_id)` for a sandbox caller.
-async fn sandbox_project(app: &Magpie, ctx: &Ctx) -> Result<(String, Uuid, String, Uuid)> {
+/// Resolves `(person, project_id, project_name, search_space_id, conversation_id)` for a sandbox caller.
+async fn sandbox_project(app: &Magpie, ctx: &Ctx) -> Result<(String, Uuid, String, Option<Uuid>, Uuid)> {
     let who = Sandbox::from_ctx(ctx)?;
     let conn = app.pool.get().await?;
     let row = conn
         .query_opt(
-            "select c.person, p.id, p.name
+            "select c.person, p.id, p.name, p.search_space_id
              from conversations c
              join projects p on p.id = c.project_id and p.deleted_at is null
              where c.id = $1 and c.deleted_at is null",
@@ -942,7 +952,7 @@ async fn sandbox_project(app: &Magpie, ctx: &Ctx) -> Result<(String, Uuid, Strin
     if person != who.person {
         return Err(Error::not_found());
     }
-    Ok((person, row.get(1), row.get(2), who.conversation))
+    Ok((person, row.get(1), row.get(2), row.get(3), who.conversation))
 }
 
 /// `GET /v1/sandbox/project/conversations`: other active conversations in the sandbox's own project.
@@ -950,7 +960,7 @@ async fn sandbox_project(app: &Magpie, ctx: &Ctx) -> Result<(String, Uuid, Strin
 /// # Errors
 /// 400 when sandbox headers are missing, 404 when the conversation is not in a project; a statement error.
 pub async fn sandbox_conversations(app: &Magpie, ctx: &Ctx) -> Result<SandboxProjectConversations> {
-    let (person, project_id, project_name, current_conv) = sandbox_project(app, ctx).await?;
+    let (person, project_id, project_name, _space, current_conv) = sandbox_project(app, ctx).await?;
     let conn = app.pool.get().await?;
     let rows = conn
         .query(
@@ -988,7 +998,7 @@ pub async fn sandbox_search(
     ctx: &Ctx,
     req: SandboxProjectSearchRequest,
 ) -> Result<ConversationSearchResponse> {
-    let (person, project_id, _name, current_conv) = sandbox_project(app, ctx).await?;
+    let (person, project_id, _name, search_space_id, current_conv) = sandbox_project(app, ctx).await?;
     search::conversation_search_scoped(
         &app.pool,
         &person,
@@ -996,8 +1006,13 @@ pub async fn sandbox_search(
             q: req.q,
             limit: req.limit,
             embedding: req.embedding,
+            search_space_id,
         },
-        Some((project_id, current_conv)),
+        search::SearchScope {
+            search_space_id,
+            project_id: Some(project_id),
+            exclude_conversation: Some(current_conv),
+        },
     )
     .await
 }
@@ -1013,7 +1028,7 @@ pub async fn sandbox_messages(
     other_id: Uuid,
     q: SandboxProjectMessagesQuery,
 ) -> Result<SandboxProjectMessages> {
-    let (person, project_id, _name, _current_conv) = sandbox_project(app, ctx).await?;
+    let (person, project_id, _name, _space, _current_conv) = sandbox_project(app, ctx).await?;
     let limit = q.limit.unwrap_or(SANDBOX_MESSAGES_DEFAULT);
     if limit == 0 || limit > SANDBOX_MESSAGES_MAX {
         return Err(Error::bad_request(format!("limit must be 1-{SANDBOX_MESSAGES_MAX}")));

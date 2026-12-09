@@ -90,6 +90,25 @@ pub struct ConversationSearchRequest {
     /// At most this many hits (1-[`SEARCH_MAX`], default 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Optional search space id (`None` searches the person's default non-isolated space; `Some(id)` searches that isolated project's space).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_space_id: Option<Uuid>,
+}
+
+/// `POST /v1/sandbox/search`: hybrid keyword + optional semantic search across the caller's search space
+/// (excluding the caller's own conversation). Isolated conversations only see their isolated project's space;
+/// normal conversations see all non-isolated conversations of the same person.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxSearchRequest {
+    /// Search query text.
+    pub q: String,
+    /// Maximum hits (1-[`SEARCH_MAX`], default 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Optional query vector for semantic + keyword hybrid search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<QueryEmbedding>,
 }
 
 /// A query's vector and the model it is of (only vectors of the same model are compared).

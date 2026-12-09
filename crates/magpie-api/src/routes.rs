@@ -154,6 +154,8 @@ pub const PROJECT_SHARE_COPY: &str = "/v1/project-shares/{shareId}/copy";
 pub const SANDBOX_PROJECT_CONVERSATIONS: &str = "/v1/sandbox/project/conversations";
 /// `POST` search messages across other conversations in the sandbox's project.
 pub const SANDBOX_PROJECT_SEARCH: &str = "/v1/sandbox/project/search";
+/// `POST` search messages across other conversations in the sandbox's search space.
+pub const SANDBOX_SEARCH: &str = "/v1/sandbox/search";
 /// `GET` messages of another conversation in the sandbox's project.
 pub const SANDBOX_PROJECT_MESSAGES: &str = "/v1/sandbox/project/conversations/{otherId}/messages";
 /// `PUT` a teed upload's old asset path (the legacy-path set, until A7: [`crate::legacy`]).
@@ -487,6 +489,7 @@ pub const ROUTES: &[Route] = &[
         false,
     ),
     sandbox("sandbox_project_search", Post, SANDBOX_PROJECT_SEARCH, &[200], false),
+    sandbox("sandbox_search", Post, SANDBOX_SEARCH, &[200], false),
     sandbox("sandbox_project_messages", Get, SANDBOX_PROJECT_MESSAGES, &[200], false),
     // 16.3 hermit
     service("person_purge", Post, HERMIT_PERSON_PURGE, HERMIT, &[202], false),
@@ -691,7 +694,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 120);
+        assert_eq!(ROUTES.len(), 121);
     }
 
     #[test]

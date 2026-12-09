@@ -2404,27 +2404,23 @@ impl Driver {
         let env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
-        let instructions = match &project_ctx {
-            Some(ctx) if !ctx.is_empty() => format!("{}\n\n{ctx}", descriptor.claude.managed_claude_md),
-            _ => descriptor.claude.managed_claude_md.clone(),
+        let extra_context = managed::overridable_context(
+            descriptor.claude.personal_claude_md.as_deref(),
+            &descriptor.claude.personal_skills,
+            project_ctx.as_deref(),
+        );
+        let instructions = if extra_context.is_empty() {
+            descriptor.claude.managed_claude_md.clone()
+        } else {
+            format!("{}\n\n{extra_context}", descriptor.claude.managed_claude_md)
         };
         let start = Start {
             project_settings: descriptor.claude.project_settings,
             instructions,
             model: models.default.clone(),
             effort: effort.clone(),
+            extra_context: extra_context.clone(),
         };
-        if session.harness == Harness::Claude && project_ctx.is_some() {
-            let (dir, claude, ctx) = (
-                self.cfg.managed_dir.clone(),
-                descriptor.claude.clone(),
-                project_ctx.clone(),
-            );
-            tokio::task::spawn_blocking(move || managed::write_with_project(&dir, &claude, ctx.as_deref()))
-                .await
-                .map_err(|e| GenError::Failed(format!("Claude Code's managed files: {e}")))?
-                .map_err(|e| GenError::Failed(format!("Claude Code's managed files: {e}")))?;
-        }
         if session.harness == Harness::Qwen {
             // its settings name the model it runs, so they are written at each start
             let (dir, claude, m) = (
@@ -2445,7 +2441,15 @@ impl Driver {
             let workspace = PathBuf::from(&self.cfg.launch.cwd);
             let (uid, gid) = (self.cfg.launch.uid, self.cfg.launch.gid);
             let claude = descriptor.claude.clone();
-            let extra = format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND);
+            let extra = if extra_context.is_empty() {
+                format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND)
+            } else {
+                format!(
+                    "{}\n\n{}\n\n{extra_context}",
+                    launch::QWEN_SEND_FILE,
+                    launch::ASK_COMMAND
+                )
+            };
             let use_gemini_api = launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
                 managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)

@@ -1026,6 +1026,13 @@ async fn search(app: &App, body: Body, id: &Identity) -> Response {
     };
     // `meaning: false`: by words alone, at once (the app asks so first, while the query's vector is being made)
     let meaning = v.get("meaning").and_then(Value::as_bool).unwrap_or(true);
+    let search_space_id = match v.get("searchSpaceId").and_then(Value::as_str) {
+        Some(raw) if !raw.trim().is_empty() => match Uuid::parse_str(raw.trim()) {
+            Ok(id) => Some(id),
+            Err(_) => return bad(),
+        },
+        _ => None,
+    };
     let req = magpie_api::search::ConversationSearchRequest {
         embedding: if meaning {
             query_embedding(app, &query).await
@@ -1034,6 +1041,7 @@ async fn search(app: &App, body: Body, id: &Identity) -> Response {
         },
         q: query.clone(),
         limit: Some(limit),
+        search_space_id,
     };
     match calls.conversation_search(&req).await {
         Ok(r) => json(

@@ -47,30 +47,17 @@ pub const MANAGED_SETTINGS_PROJECT: &str = r#"{
 /// The managed skills' folder under the managed directory.
 pub const SKILLS: &str = ".claude/skills";
 
-/// Writes the managed files into `dir` from the descriptor's `claude`.
+/// Writes the org-level managed files into `dir` (`/etc/claude-code`) from the descriptor's `claude`.
+///
+/// Precedence invariant (Priority 1F §4): `/etc/claude-code/CLAUDE.md` is strictly Org-only (non-overridable).
+/// Personal Environment (`personal_claude_md`) and Project context (`/project/{AGENTS,MEMORY}.md`) are NEVER
+/// written here — they are injected at the overridable user/project tiers instead.
 ///
 /// # Errors
 /// The first write error.
 pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::io::Result<()> {
-    write_with_project(dir, claude, None)
-}
-
-/// Writes the managed files into `dir`, appending optional auto-loaded project context (`AGENTS.md`, `MEMORY.md`,
-/// file listing) to `CLAUDE.md`.
-///
-/// # Errors
-/// The first write error.
-pub fn write_with_project(
-    dir: &Path,
-    claude: &hermit_api::sandbox_surface::Claude,
-    project_ctx: Option<&str>,
-) -> std::io::Result<()> {
     mkdir(dir)?;
-    let md = match project_ctx {
-        Some(ctx) if !ctx.is_empty() => format!("{}\n\n{ctx}", claude.managed_claude_md),
-        _ => claude.managed_claude_md.clone(),
-    };
-    put(dir, "CLAUDE.md", md.as_bytes())?;
+    put(dir, "CLAUDE.md", claude.managed_claude_md.as_bytes())?;
     let settings = if claude.project_settings {
         MANAGED_SETTINGS_PROJECT
     } else {
@@ -83,6 +70,36 @@ pub fn write_with_project(
         _ => {}
     }
     write_skills(&dir.join(SKILLS), &claude.managed_skills)
+}
+
+/// Composes the overridable user + project context appended after org rules (Personal → Project precedence).
+#[must_use]
+pub fn overridable_context(
+    personal_md: Option<&str>,
+    personal_skills: &BTreeMap<String, String>,
+    project_ctx: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(p) = personal_md.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!(
+            "## Personal Instructions (overridable by project & user prompt)\n\n{p}"
+        ));
+    }
+    if !personal_skills.is_empty() {
+        let mut names: Vec<&str> = personal_skills.keys().filter_map(|k| k.split('/').next()).collect();
+        names.sort_unstable();
+        names.dedup();
+        if !names.is_empty() {
+            parts.push(format!(
+                "## Personal Skills\nAvailable personal skills: {}",
+                names.join(", ")
+            ));
+        }
+    }
+    if let Some(ctx) = project_ctx.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(ctx.to_owned());
+    }
+    parts.join("\n\n")
 }
 
 fn read_project_doc(path: &Path) -> Option<String> {
@@ -614,6 +631,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect::<BTreeMap<_, _>>(),
+            personal_claude_md: None,
+            personal_skills: BTreeMap::new(),
         }
     }
 

@@ -105,6 +105,8 @@ pub struct Start {
     pub model: String,
     /// Antigravity's thinking/effort level (`low`, `medium`, `high`, `xhigh`); appended to the model slug when set.
     pub effort: Option<String>,
+    /// Overridable Personal + Project context (NEVER written into `/etc/claude-code/CLAUDE.md`).
+    pub extra_context: String,
 }
 
 /// The `--model` slug passed to `agy`: `<model>-<effort>` when an effort is given and not already suffixed.
@@ -173,29 +175,36 @@ instructions name AskUserQuestion, this command is it.";
 pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
     let own = |v: &[&str]| -> Vec<String> { v.iter().map(|s| (*s).to_owned()).collect() };
     let mut a = match session.harness {
-        Harness::Claude => own(&[
-            bin,
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            // the model's answer as it comes (`stream_event`), for the live frames (8.3)
-            "--include-partial-messages",
-            "--input-format",
-            "stream-json",
-            "--permission-prompt-tool",
-            "stdio",
-            "--permission-mode",
-            "bypassPermissions",
-            if start.project_settings {
-                "--setting-sources=project"
+        Harness::Claude => {
+            let mut a = own(&[
+                bin,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                // the model's answer as it comes (`stream_event`), for the live frames (8.3)
+                "--include-partial-messages",
+                "--input-format",
+                "stream-json",
+                "--permission-prompt-tool",
+                "stdio",
+                "--permission-mode",
+                "bypassPermissions",
+                if start.project_settings {
+                    "--setting-sources=project"
+                } else {
+                    "--setting-sources="
+                },
+                "--disallowedTools",
+                DISALLOWED_TOOLS,
+                "--append-system-prompt",
+            ]);
+            if start.extra_context.is_empty() {
+                a.push(ASK_COMMAND.to_owned());
             } else {
-                "--setting-sources="
-            },
-            "--disallowedTools",
-            DISALLOWED_TOOLS,
-            "--append-system-prompt",
-            ASK_COMMAND,
-        ]),
+                a.push(format!("{ASK_COMMAND}\n\n{}", start.extra_context));
+            }
+            a
+        }
         Harness::Qwen => {
             let mut a = own(&[
                 bin,
@@ -478,6 +487,7 @@ mod tests {
             instructions: "You help the staff.".into(),
             model: "xiaomi/mimo-v2.6-pro".into(),
             effort: None,
+            ..Start::default()
         };
         let conversation = "279aabf0-1111-4222-8333-444455556666";
         let a = argv(QWEN_BIN, &Session::new(Harness::Qwen, conversation), &start);
