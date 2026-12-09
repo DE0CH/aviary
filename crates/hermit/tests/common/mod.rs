@@ -667,6 +667,7 @@ impl Harness {
             catalogue: self.catalogue.clone(),
             reload_catalogue: false,
             keys: self.keys.clone(),
+            spawn_signer: None,
             database_url: self.db.url.clone(),
             pod: pod.to_owned(),
             pool_size: 4,

@@ -316,6 +316,16 @@ jobs:
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_SECRET }}
         run: yyc-code/tools/yyc-apply/connect.sh
+      - name: OpenRouter key cap & guardrail (yyc-chat; reconciled before pods roll)
+        env:
+          YYC_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.YYC_OPENROUTER_MANAGEMENT_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$YYC_OPENROUTER_MANAGEMENT_KEY" ]; then
+            echo "::warning title=OpenRouter reconciliation skipped::YYC_OPENROUTER_MANAGEMENT_KEY is not set in environment yyc-ai"
+            exit 0
+          fi
+          python3 yyc/infra/openrouter.py "$RUNNER_TEMP/openrouter" --reconcile
       - name: plan
         run: |
           set +e

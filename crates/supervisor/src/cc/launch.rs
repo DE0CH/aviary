@@ -550,6 +550,7 @@ mod tests {
             path: "/usr/local/bin:/usr/bin".into(),
             lang: None,
             lc_all: None,
+            ..BootEnv::default()
         };
         let mut d = BTreeMap::new();
         d.insert("HTTPS_PROXY".to_owned(), "http://sbx:x@p:3128".to_owned());
@@ -583,6 +584,7 @@ mod tests {
             path: "/usr/local/bin:/usr/bin".into(),
             lang: Some("C.UTF-8".into()),
             lc_all: None,
+            ..BootEnv::default()
         };
         let mut d = BTreeMap::new();
         d.insert("HTTPS_PROXY".to_owned(), "http://sbx:x@p:3128".to_owned());
@@ -655,6 +657,7 @@ mod tests {
             path: "/usr/local/bin:/usr/bin".into(),
             lang: None,
             lc_all: None,
+            ..BootEnv::default()
         };
         let mut d = BTreeMap::new();
         d.insert("GEMINI_API_KEY".to_owned(), "stale".to_owned());

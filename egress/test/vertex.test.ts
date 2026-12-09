@@ -16,7 +16,7 @@ import { checkInjectEnv, modelPlan, modelsAnswer, parseEgressConfig } from "../s
 import type { EgressLog, EgressRow } from "../src/egress/egresslog.ts";
 import { FORCED_PROVIDER, ModelBodyRewriter } from "../src/egress/modelbody.ts";
 import { CostSniffer, Egress } from "../src/egress/proxy.ts";
-import { parseServiceAccount, VertexAuth, vertexEndpointUrl } from "../src/egress/vertex.ts";
+import { parseServiceAccount, VertexAuth, vertexEndpointUrl, VertexThoughtRewriter } from "../src/egress/vertex.ts";
 
 function fakeSa(tokenUri: string): { json: string; publicKey: string } {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", {
@@ -541,6 +541,187 @@ test("Egress proxy: large (>256 KiB) messages-before-model requests (Qwen Code w
     assert.equal(vertexHits, 1);
     assert.equal(orHits, 1);
     assert.deepEqual(readdirSync(join(cacheDir, "tmp")), [], "spool file deleted after refusal");
+  } finally {
+    await egress.drain();
+    fakeUp.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("ModelBodyRewriter: streaming Vertex requests enable extra_body.google.thinking_config (include_thoughts) without reasoning_effort", () => {
+  const cfg = parseEgressConfig(baseConfig());
+  const plan = modelPlan(cfg);
+  const run = (body: object) => {
+    const rw = new ModelBodyRewriter(plan, "chat");
+    const raw = Buffer.from(JSON.stringify(body));
+    const parts: Buffer[] = [];
+    for (let i = 0; i < raw.length; i += 11) parts.push(...rw.push(raw.subarray(i, i + 11)));
+    parts.push(rw.end());
+    return JSON.parse(Buffer.concat(parts).toString("utf8")) as Record<string, unknown>;
+  };
+
+  const tools = [{ type: "function", function: { name: "run_shell" } }];
+
+  // Streaming + max/xhigh -> thinking_level "xhigh" (Vertex rejects "max" in thinking_config) + include_thoughts: true, no reasoning_effort
+  const sMax = run({ model: "google/gemini-4-hydrogen", stream: true, messages: [], tools, reasoning: { effort: "xhigh" } });
+  assert.equal(sMax.stream, true);
+  assert.equal(sMax.reasoning_effort, undefined);
+  assert.equal(sMax.reasoning, undefined);
+  assert.equal(sMax.provider, undefined);
+  assert.deepEqual(sMax.extra_body, { google: { thinking_config: { thinking_level: "xhigh", include_thoughts: true } } });
+
+  // Streaming + default (high) -> thinking_level "high" + include_thoughts: true
+  const sHigh = run({ model: "google/gemini-4-hydrogen", stream: true, messages: [], tools });
+  assert.equal(sHigh.reasoning_effort, undefined);
+  assert.deepEqual(sHigh.extra_body, { google: { thinking_config: { thinking_level: "high", include_thoughts: true } } });
+
+  // Streaming + low -> thinking_level "low" + include_thoughts: true
+  const sLow = run({ model: "google/gemini-4-hydrogen", stream: true, messages: [], tools, reasoning: { effort: "none" } });
+  assert.equal(sLow.reasoning_effort, undefined);
+  assert.deepEqual(sLow.extra_body, { google: { thinking_config: { thinking_level: "low", include_thoughts: true } } });
+
+  // Non-streaming Vertex stays on reasoning_effort (avoids <think> tags in plain JSON responses)
+  const nonStream = run({ model: "google/gemini-4-hydrogen", stream: false, messages: [], tools, reasoning: { effort: "high" } });
+  assert.equal(nonStream.stream, false);
+  assert.equal(nonStream.reasoning_effort, "high");
+  assert.equal(nonStream.extra_body, undefined);
+
+  // OpenRouter streaming keeps stream and forces ZDR without touching extra_body
+  const orStream = run({ model: "deepseek/deepseek-v4.1-flash-1017", stream: true, messages: [], tools, extra_body: { custom: 1 } });
+  assert.equal(orStream.stream, true);
+  assert.deepEqual(orStream.extra_body, { custom: 1 });
+  assert.deepEqual((orStream.provider as Record<string, unknown>).zdr, true);
+});
+
+test("VertexThoughtRewriter: translates Vertex extra_content.google.thought SSE deltas to reasoning_content across 1-byte UTF-8 splits", () => {
+  const sse = [
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "思考中：鬼腳圖結構", extra_content: { google: { thought: true } }, role: "assistant" }, index: 0 }] })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "這是最終回答。", role: "assistant" }, index: 0 }] })}\n\n`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "", extra_content: { google: { thought_signature: "SIG123" } }, role: "assistant" }, finish_reason: "stop", index: 0 }], usage: { prompt_tokens: 10, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 20 }, total_tokens: 35 } })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join("");
+
+  const rw = new VertexThoughtRewriter();
+  const raw = Buffer.from(sse, "utf8");
+  const out: Buffer[] = [];
+  for (let i = 0; i < raw.length; i++) out.push(rw.push(raw.subarray(i, i + 1)));
+  out.push(rw.end());
+  const text = Buffer.concat(out).toString("utf8");
+  const events = text
+    .split("\n\n")
+    .filter((s) => s.startsWith("data: ") && !s.includes("[DONE]"))
+    .map((s) => JSON.parse(s.slice(6)));
+
+  assert.equal(events.length, 3);
+  assert.equal(events[0].choices[0].delta.reasoning_content, "思考中：鬼腳圖結構");
+  assert.equal(events[0].choices[0].delta.content, undefined);
+  assert.equal(events[0].choices[0].delta.extra_content, undefined);
+  assert.equal(events[1].choices[0].delta.content, "這是最終回答。");
+  assert.equal(events[1].choices[0].delta.reasoning_content, undefined);
+  assert.equal(events[2].choices[0].delta.extra_content.google.thought_signature, "SIG123");
+  assert.equal(events[2].usage.total_tokens, 35);
+});
+
+test("Egress proxy: Vertex SSE streams rewrite thought deltas to reasoning_content, bill usage, and honor model route timeoutSeconds", async () => {
+  let delayMs = 0;
+  let lastReqBody: Record<string, unknown> = {};
+  const fakeUp = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/oauth-token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ access_token: "ya29.stream-test", expires_in: 3600 }));
+        return;
+      }
+      lastReqBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      const respond = () => {
+        if (res.destroyed) return;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Thinking...", extra_content: { google: { thought: true } }, role: "assistant" }, index: 0 }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Answer!", role: "assistant" }, index: 0 }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "" }, finish_reason: "stop", index: 0 }], usage: { prompt_tokens: 1000, completion_tokens: 100, completion_tokens_details: { reasoning_tokens: 400 }, total_tokens: 1500 } })}\n\n`);
+        res.end("data: [DONE]\n\n");
+      };
+      if (delayMs > 0) setTimeout(respond, delayMs);
+      else respond();
+    });
+  });
+  await new Promise<void>((r) => fakeUp.listen(0, "127.0.0.1", r));
+  const upPort = (fakeUp.address() as AddressInfo).port;
+  const sa = fakeSa(`http://127.0.0.1:${upPort}/oauth-token`);
+  const cacheDir = mkdtempSync(join(tmpdir(), "egress-vx-stream-"));
+  const logged: EgressRow[] = [];
+  const fakeLog = { add: (r: EgressRow) => logged.push(r) } as unknown as EgressLog;
+  const cfg = parseEgressConfig(
+    baseConfig({
+      vertex: { project: "yyc-ai-vertex", location: "global", serviceAccountEnv: "VERTEX_SERVICE_ACCOUNT_JSON", apiOrigin: `http://127.0.0.1:${upPort}` },
+      routes: [
+        { name: "model", upstream: `http://127.0.0.1:${upPort}/openrouter`, model: true, inject: { Authorization: "Bearer or-key" }, allowPaths: ["/v1/chat/completions"], timeoutSeconds: 0.2 },
+        { name: "tools", upstream: "http://tools", inject: { Authorization: "Bearer t" }, allowPaths: ["/v1/"] },
+      ],
+    }),
+  );
+  const egress = new Egress({
+    config: cfg,
+    log: fakeLog,
+    tokens: {
+      verify: async () => ({
+        ok: true as const,
+        claims: { sandboxId: "sbx-s", conversationId: "conv-s", person: "tester@yyc.hk", source: "hst1", expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      }),
+    },
+    policy: new HostPolicy({ allow: [] }),
+    pairTokens: { magpie: "m", hermit: "h" },
+    cacheDir,
+    cacheBytes: 1024 * 1024,
+    env: { OPENROUTER_API_KEY: "or-k", TOOLS_KEY: "t-k", VERTEX_SERVICE_ACCOUNT_JSON: sa.json },
+  });
+  const port = await egress.listen(0, "127.0.0.1");
+  const post = (body: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const r = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "http://model/v1/chat/completions",
+          headers: {
+            host: "model",
+            "proxy-authorization": `Basic ${Buffer.from("sbx:tok").toString("base64")}`,
+            "content-type": "application/json",
+            "content-length": String(Buffer.byteLength(body)),
+          },
+        },
+        (res) => {
+          const buf: Buffer[] = [];
+          res.on("data", (c: Buffer) => buf.push(c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(buf).toString("utf8") }));
+          res.on("error", reject);
+        },
+      );
+      r.on("error", reject);
+      r.end(body);
+    });
+  try {
+    // 1. Streaming Vertex request sends thinking_config and client receives reasoning_content + text + exact cost
+    const r1 = await post(JSON.stringify({ model: "google/gemini-4-hydrogen", stream: true, messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "x" } }] }));
+    assert.equal(r1.status, 200);
+    assert.deepEqual(lastReqBody.extra_body, { google: { thinking_config: { thinking_level: "high", include_thoughts: true } } });
+    assert.equal(lastReqBody.reasoning_effort, undefined);
+    assert.ok(r1.body.includes('"reasoning_content":"Thinking..."'), `expected reasoning_content in ${r1.body}`);
+    assert.ok(!r1.body.includes('"thought":true'), "raw Vertex thought flag should be stripped");
+    assert.ok(r1.body.includes('"content":"Answer!"'));
+    assert.equal(logged.length, 1);
+    assert.ok(Math.abs((logged[0]!.cost_usd ?? 0) - (1000 * 1.5 + 500 * 7.5) / 1e6) < 1e-12);
+
+    // 2. route.timeoutSeconds (0.2 s) is honored on the model route
+    delayMs = 500;
+    const t0 = Date.now();
+    const r2 = await post(JSON.stringify({ model: "google/gemini-4-hydrogen", stream: true, messages: [{ role: "user", content: "slow" }] }));
+    const elapsed = Date.now() - t0;
+    assert.equal(r2.status, 504);
+    assert.ok(elapsed < 450, `expected timeout near 200ms, got ${elapsed}ms`);
   } finally {
     await egress.drain();
     fakeUp.close();

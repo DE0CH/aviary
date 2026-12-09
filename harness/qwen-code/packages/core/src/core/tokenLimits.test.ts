@@ -487,9 +487,16 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gpt-5-mini', 'output')).toBe(131072);
     });
 
-    it('should return correct output limits for Gemini 3.x', () => {
+    it('should return correct output limits for Gemini 3.x and 4.x', () => {
       expect(tokenLimit('gemini-3-pro-preview', 'output')).toBe(65536);
       expect(tokenLimit('gemini-3-flash-preview', 'output')).toBe(65536);
+      expect(tokenLimit('google/gemini-4-hydrogen', 'output')).toBe(65536);
+      expect(tokenLimit('google/gemini-4-neon', 'output')).toBe(65536);
+      expect(tokenLimit('google/gemini-4-carbon', 'output')).toBe(65536);
+      expect(defaultOutputCeiling('google/gemini-4-carbon')).toBe(
+        OUTPUT_TOKEN_CEILING,
+      );
+      expect(tokenLimit('gemini-2.5-pro', 'output')).toBe(8192);
     });
 
     it('should return correct output limits for Claude Opus 4.6 through 4.8', () => {

@@ -95,6 +95,12 @@ export interface ExtendedCompletionChunkDelta
   extends OpenAI.Chat.ChatCompletionChunk.Choice.Delta {
   reasoning_content?: string | null;
   reasoning?: string | null;
+  extra_content?: {
+    google?: {
+      thought?: boolean;
+      thought_signature?: string;
+    };
+  };
 }
 
 type OpenAIToolCallWithThoughtSignature =
@@ -1632,10 +1638,17 @@ export function convertOpenAIChunkToLlm(
     let parts: Part[] = [];
     let contentParts: Part[] = [];
 
-    // Handle reasoning content (thoughts).
+    // Handle reasoning content (thoughts). Vertex AI's OpenAI-compatible
+    // endpoint streams thought deltas in `delta.content` flagged with
+    // `delta.extra_content.google.thought === true`.
+    const delta = choice.delta as ExtendedCompletionChunkDelta | undefined;
+    const isGoogleThoughtDelta = delta?.extra_content?.google?.thought === true;
     const reasoningText =
-      (choice.delta as ExtendedCompletionChunkDelta)?.reasoning_content ??
-      (choice.delta as ExtendedCompletionChunkDelta)?.reasoning;
+      delta?.reasoning_content ??
+      delta?.reasoning ??
+      (isGoogleThoughtDelta && typeof delta?.content === 'string'
+        ? delta.content
+        : undefined);
 
     if (
       !requestContext.responseParsingOptions?.taggedThinkingTags &&
@@ -1645,7 +1658,7 @@ export function convertOpenAIChunkToLlm(
     }
 
     // Handle text content
-    if (typeof choice.delta?.content === 'string') {
+    if (typeof choice.delta?.content === 'string' && !isGoogleThoughtDelta) {
       const rawContent = choice.delta.content;
       const replayState = requestContext.textDeltaState;
       const replayedTaggedThinkingSnapshot =

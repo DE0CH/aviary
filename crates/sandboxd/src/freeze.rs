@@ -120,6 +120,84 @@ impl Transfer {
     }
 }
 
+/// Object-storage transfer for `POST /v1/sandboxes/{name}/workspace/{restore,sync}`.
+#[derive(Clone, Copy)]
+pub struct WorkspaceTransfer {
+    pub object: Object,
+    pub manifest_object: Object,
+    pub region: Str<32>,
+    pub access_key_id: Str<128>,
+    pub secret_access_key: Str<128>,
+    pub session_token: Str<4096>,
+}
+
+impl WorkspaceTransfer {
+    pub fn parse(o: &[u8]) -> Res<WorkspaceTransfer> {
+        let mut t = WorkspaceTransfer {
+            object: Str::new(),
+            manifest_object: Str::new(),
+            region: Str::new(),
+            access_key_id: Str::new(),
+            secret_access_key: Str::new(),
+            session_token: Str::new(),
+        };
+        let mut tmp = [0u8; 4096];
+        json::object::<Error>(o, |k, v| {
+            if matches!(v, Val::Null) {
+                return Ok(());
+            }
+            let Val::Str(s) = v else { return Ok(()) };
+            let text = s.decode(&mut tmp).ok_or_else(|| Error::new(400, "a value is too long"))?;
+            let fits = if k.is("object") {
+                t.object.push(text)
+            } else if k.is("manifestObject") {
+                t.manifest_object.push(text)
+            } else if k.is("region") {
+                t.region.push(text)
+            } else if k.is("accessKeyId") {
+                t.access_key_id.push(text)
+            } else if k.is("secretAccessKey") {
+                t.secret_access_key.push(text)
+            } else if k.is("sessionToken") {
+                t.session_token.push(text)
+            } else {
+                true
+            };
+            if fits { Ok(()) } else { Err(Error::new(400, "a value is too long")) }
+        })?;
+        if !safe_object(t.object.as_str()) {
+            return Err(Error::new(400, "object must be s3://<bucket>/<key> (letters, digits, - _ . /)"));
+        }
+        if !t.manifest_object.is_empty() && !safe_object(t.manifest_object.as_str()) {
+            return Err(Error::new(400, "manifestObject must be s3://<bucket>/<key>"));
+        }
+        if t.region.is_empty()
+            || !t.region.as_bytes().iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        {
+            return Err(Error::new(400, "bad region"));
+        }
+        for (v, what) in [
+            (t.access_key_id.as_str(), "accessKeyId"),
+            (t.secret_access_key.as_str(), "secretAccessKey"),
+            (t.session_token.as_str(), "sessionToken"),
+        ] {
+            if !plain(v) {
+                return Err(err!(400, "{what} is missing or not plain text"));
+            }
+        }
+        Ok(t)
+    }
+
+    pub fn aws_env(&self) -> [Str<4160>; 4] {
+        let mut e = [Str::<4160>::new(); 4];
+        let _ = write!(e[0], "AWS_ACCESS_KEY_ID={}", self.access_key_id.as_str());
+        let _ = write!(e[1], "AWS_SECRET_ACCESS_KEY={}", self.secret_access_key.as_str());
+        let _ = write!(e[2], "AWS_SESSION_TOKEN={}", self.session_token.as_str());
+        let _ = write!(e[3], "AWS_DEFAULT_REGION={}", self.region.as_str());
+        e
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
