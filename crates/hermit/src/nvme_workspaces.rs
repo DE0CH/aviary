@@ -285,7 +285,7 @@ impl NvmeS3Workspaces {
         let core = handle.core.upgrade()?;
         let gvisor = handle.gvisor.upgrade()?;
         let row = crate::db::latest_of(&core.pool, wid).await.ok()??;
-        if row.status != hermit_api::sandboxes::SandboxState::Ready {
+        if row.status != hermit_api::sandbox::SandboxState::Ready {
             return None;
         }
         let host_name = row.host.as_deref()?;
