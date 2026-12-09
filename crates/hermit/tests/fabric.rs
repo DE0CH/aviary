@@ -3126,3 +3126,77 @@ async fn thaw_takeover_adopts_already_running_sandbox() {
     assert_eq!(got.host.as_deref(), Some(a.as_str()));
     assert!(got.frozen.is_none(), "frozen metadata should be cleared once adopted");
 }
+
+/// Priority 1C: frozen (Time Machine) sandboxes do not consume `max_active` slots, so starting a new sandbox with
+/// frozen sandboxes in the pool claims a slot immediately without evicting a live `ready` sandbox, and thawing a
+/// frozen sandbox re-claims a slot through `capacity()`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frozen_sandboxes_do_not_consume_active_slots() {
+    let rig = Rig::new(
+        "fabric_frozen_slots",
+        |v| {
+            v["fabric"]["freeze"] = json!({"bucket": "frozen-images"});
+            v["sandbox"]["maxActive"] = json!(2);
+        },
+        manual(),
+    )
+    .await;
+    let (r, g) = rig.replica("hermit-a").await;
+    let a = one_host(&rig, &g, &r).await;
+    rig.sql(&format!("update hosts set max_sandboxes = 4 where name = '{a}'"))
+        .await;
+
+    // Two sandboxes freeze (e.g. Time Machine waits), releasing their active slots.
+    let (f1, _) = rig.ready_on(&a, "198.18.0.60").await;
+    let (f2, _) = rig.ready_on(&a, "198.18.0.61").await;
+    rig.sql("update sandboxes set slot_claimed = true").await;
+    ::hermit::freezing::freeze(r.core(), row(&rig, f1).await.conversation_id, &until_in(3600))
+        .await
+        .unwrap();
+    ::hermit::freezing::freeze(r.core(), row(&rig, f2).await.conversation_id, &until_in(3600))
+        .await
+        .unwrap();
+    assert!(eventually(|| frozen_here(&rig, f1)).await && eventually(|| frozen_here(&rig, f2)).await);
+    assert!(
+        !row(&rig, f1).await.slot_claimed,
+        "frozen sandbox must release slot_claimed"
+    );
+    assert!(
+        !row(&rig, f2).await.slot_claimed,
+        "frozen sandbox must release slot_claimed"
+    );
+    // Simulate a legacy frozen row that still has slot_claimed = true: capacity() must still ignore frozen rows.
+    rig.sql(&format!("update sandboxes set slot_claimed = true where id = '{f1}'"))
+        .await;
+
+    // One active `ready` sandbox sits alongside the two frozen ones; starting a second active sandbox must claim a
+    // slot immediately (live=1 < max_active=2) without asking the ready sandbox to release.
+    let (live_ready, _) = rig.ready_on(&a, "198.18.0.62").await;
+    rig.sql(&format!(
+        "update sandboxes set slot_claimed = true where id = '{live_ready}'"
+    ))
+    .await;
+    let fresh_cid = Uuid::now_v7();
+    let req = hermit_api::sandbox::PutSandboxRequest {
+        person: STAFF.into(),
+        project_id: None,
+        image: None,
+    };
+    let started = match ::hermit::sandboxes::put(r.core(), fresh_cid, &req).await.unwrap() {
+        hermit_api::sandbox::PutSandbox::Starting(s) | hermit_api::sandbox::PutSandbox::Ready(s) => s,
+    };
+    assert!(
+        eventually(|| async { row(&rig, started.id).await.slot_claimed }).await,
+        "new sandbox should claim an active slot immediately despite 2 frozen sandboxes: {:?}",
+        row(&rig, started.id).await
+    );
+    assert_eq!(
+        row(&rig, live_ready).await.status,
+        SandboxState::Ready,
+        "existing ready sandbox must not be evicted when frozen sandboxes are excluded from max_active"
+    );
+    assert!(
+        row(&rig, live_ready).await.release_pending.is_none(),
+        "existing ready sandbox must not have release_pending set"
+    );
+}
