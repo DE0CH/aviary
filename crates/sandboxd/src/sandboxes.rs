@@ -1674,12 +1674,7 @@ impl Sandboxes {
 
     /// `POST /v1/sandboxes/{name}/workspace/restore`: prepares `/var/lib/sbx/scratch/ws/{name}` on local NVMe and
     /// restores the zstd tar archive from S3 when present (a missing S3 object leaves an empty directory).
-    pub fn workspace_restore(
-        &self,
-        name: &str,
-        t: &crate::freeze::WorkspaceTransfer,
-        sc: &mut Scratch,
-    ) -> Res<(bool, u64)> {
+    pub fn workspace_restore(name: &str, t: &crate::freeze::WorkspaceTransfer, sc: &mut Scratch) -> Res<(bool, u64)> {
         let t0 = mono_ms();
         crate::util::mkdir(path!("/var/lib/sbx/scratch").as_str(), 0o700)?;
         crate::util::mkdir(path!("/var/lib/sbx/scratch/ws").as_str(), 0o755)?;
@@ -1689,6 +1684,7 @@ impl Sandboxes {
         if !existed {
             let mut b = [0u8; 512];
             if let Some(c) = crate::fixed::cstr(ws.as_str(), &mut b) {
+                // SAFETY: `c` is a NUL-terminated path buffer constructed by `fixed::cstr`.
                 unsafe {
                     libc::chown(c.as_ptr(), 1000, 1000);
                 }
@@ -1714,7 +1710,7 @@ impl Sandboxes {
 
     /// `POST /v1/sandboxes/{name}/workspace/sync`: archives `/var/lib/sbx/scratch/ws/{name}` to S3 (`tar | zstd | s3-put`)
     /// and optionally writes the directory listing manifest to `manifestObject`.
-    pub fn workspace_sync(&self, name: &str, t: &crate::freeze::WorkspaceTransfer) -> Res<(u64, u64)> {
+    pub fn workspace_sync(name: &str, t: &crate::freeze::WorkspaceTransfer) -> Res<(u64, u64)> {
         let t0 = mono_ms();
         let ws = crate::storage::nvme_workspace_dir(name);
         if std::fs::metadata(ws.as_str()).is_err() {
@@ -1741,7 +1737,7 @@ impl Sandboxes {
     }
 
     /// `GET /v1/sandboxes/{name}/workspace/entries?path=<rel>`: list entries inside a local NVMe workspace.
-    pub fn workspace_entries(&self, name: &str, rel: &str, w: &mut W) -> Res<()> {
+    pub fn workspace_entries(name: &str, rel: &str, w: &mut W) -> Res<()> {
         use std::os::unix::fs::MetadataExt as _;
         let target = resolve_ws_path(name, rel, false)?;
         let rd = std::fs::read_dir(target.as_str()).map_err(|e| {
@@ -1771,7 +1767,7 @@ impl Sandboxes {
     }
 
     /// `GET /v1/sandboxes/{name}/workspace/file?path=<rel>&offset=<u64>&len=<usize>`: read file slice into `out`.
-    pub fn workspace_file(&self, name: &str, rel: &str, offset: u64, max_len: usize, out: &mut [u8]) -> Res<usize> {
+    pub fn workspace_file(name: &str, rel: &str, offset: u64, max_len: usize, out: &mut [u8]) -> Res<usize> {
         use std::io::{Read as _, Seek as _, SeekFrom};
         let target = resolve_ws_path(name, rel, false)?;
         let meta = std::fs::symlink_metadata(target.as_str()).map_err(|_| Error::new(404, "not found"))?;
@@ -1796,7 +1792,7 @@ impl Sandboxes {
     }
 
     /// `PUT /v1/sandboxes/{name}/workspace/file?path=<rel>`: atomically write a file inside a local NVMe workspace.
-    pub fn put_workspace_file(&self, name: &str, rel: &str, data: &[u8]) -> Res<()> {
+    pub fn put_workspace_file(name: &str, rel: &str, data: &[u8]) -> Res<()> {
         let target = resolve_ws_path(name, rel, true)?;
         if let Some(parent) = std::path::Path::new(target.as_str()).parent() {
             std::fs::create_dir_all(parent).map_err(|_| Error::new(500, "mkdir failed"))?;
@@ -1805,7 +1801,7 @@ impl Sandboxes {
     }
 
     /// `DELETE /v1/sandboxes/{name}/workspace/file?path=<rel>`: delete a file or directory inside a local NVMe workspace.
-    pub fn delete_workspace_file(&self, name: &str, rel: &str) -> Res<()> {
+    pub fn delete_workspace_file(name: &str, rel: &str) -> Res<()> {
         if rel.is_empty() {
             return Err(Error::new(400, "cannot delete workspace root"));
         }

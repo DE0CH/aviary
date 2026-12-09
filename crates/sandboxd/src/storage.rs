@@ -266,6 +266,7 @@ pub fn ensure_nvme_workspace(spec: &Spec) -> Res<P> {
         };
         let mut b = [0u8; 512];
         if let Some(c) = crate::fixed::cstr(ws.as_str(), &mut b) {
+            // SAFETY: `c` is a NUL-terminated path buffer constructed by `fixed::cstr`.
             unsafe {
                 libc::chown(c.as_ptr(), uid, gid);
                 libc::chmod(c.as_ptr(), mode);

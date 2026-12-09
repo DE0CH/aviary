@@ -218,7 +218,7 @@ pub fn handle(app: &App, req: &Req, out: &mut [u8], sc: &mut Scratch) -> (u16, u
             let rel = decode_query_path(req.query);
             let offset = query_param(req.query, "offset").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
             let max_len = query_param(req.query, "len").and_then(|v| v.parse::<usize>().ok()).unwrap_or(out.len());
-            app.sbx.workspace_file(name, rel.as_str(), offset, max_len, out)
+            crate::sandboxes::Sandboxes::workspace_file(name, rel.as_str(), offset, max_len, out)
         } else {
             Err(Error::new(400, "bad sandbox name"))
         };
@@ -495,30 +495,30 @@ fn route(app: &App, req: &Req, w: &mut W, sc: &mut Scratch) -> Res<u16> {
         if np == 5 && parts[3] == "workspace" {
             if parts[4] == "restore" && m == "POST" {
                 let t = crate::freeze::WorkspaceTransfer::parse(body_obj(req)?)?;
-                let (restored, ms) = app.sbx.workspace_restore(name, &t, sc)?;
+                let (restored, ms) = crate::sandboxes::Sandboxes::workspace_restore(name, &t, sc)?;
                 w.obj().key("restored").bool(restored).ku64("ms", ms).end();
                 return Ok(200);
             }
             if parts[4] == "sync" && m == "POST" {
                 let t = crate::freeze::WorkspaceTransfer::parse(body_obj(req)?)?;
-                let (entries, ms) = app.sbx.workspace_sync(name, &t)?;
+                let (entries, ms) = crate::sandboxes::Sandboxes::workspace_sync(name, &t)?;
                 w.obj().ku64("entries", entries).ku64("ms", ms).end();
                 return Ok(200);
             }
             if parts[4] == "entries" && m == "GET" {
                 let rel = decode_query_path(req.query);
-                app.sbx.workspace_entries(name, rel.as_str(), w)?;
+                crate::sandboxes::Sandboxes::workspace_entries(name, rel.as_str(), w)?;
                 return Ok(200);
             }
             if parts[4] == "file" && m == "PUT" {
                 let rel = decode_query_path(req.query);
-                app.sbx.put_workspace_file(name, rel.as_str(), req.body)?;
+                crate::sandboxes::Sandboxes::put_workspace_file(name, rel.as_str(), req.body)?;
                 w.obj().key("ok").bool(true).end();
                 return Ok(200);
             }
             if parts[4] == "file" && m == "DELETE" {
                 let rel = decode_query_path(req.query);
-                app.sbx.delete_workspace_file(name, rel.as_str())?;
+                crate::sandboxes::Sandboxes::delete_workspace_file(name, rel.as_str())?;
                 w.obj().key("ok").bool(true).end();
                 return Ok(200);
             }

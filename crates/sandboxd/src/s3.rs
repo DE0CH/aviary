@@ -893,10 +893,10 @@ fn write_json_str(out: &mut impl std::io::Write, s: &str) -> std::io::Result<()>
     for b in s.bytes() {
         match b {
             b'"' => out.write_all(br#"\""#)?,
-            b'\\' => out.write_all(br#"\\"#)?,
-            b'\n' => out.write_all(br#"\n"#)?,
-            b'\r' => out.write_all(br#"\r"#)?,
-            b'\t' => out.write_all(br#"\t"#)?,
+            b'\\' => out.write_all(br"\\")?,
+            b'\n' => out.write_all(br"\n")?,
+            b'\r' => out.write_all(br"\r")?,
+            b'\t' => out.write_all(br"\t")?,
             c if c < 0x20 => write!(out, "\\u{c:04x}")?,
             c => out.write_all(&[c])?,
         }

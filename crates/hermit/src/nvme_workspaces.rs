@@ -91,7 +91,7 @@ fn is_not_found_code(code: Option<&str>) -> bool {
     matches!(code, Some("NoSuchKey" | "NotFound" | "404"))
 }
 
-fn s3_err<E: std::fmt::Display + std::error::Error>(e: &aws_sdk_s3::error::SdkError<E>) -> String {
+fn s3_err<E: std::fmt::Display + std::error::Error + 'static>(e: &aws_sdk_s3::error::SdkError<E>) -> String {
     aws_sdk_s3::error::DisplayErrorContext(e).to_string()
 }
 
