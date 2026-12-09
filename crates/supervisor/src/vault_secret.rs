@@ -404,7 +404,8 @@ pub fn open_sealed(eph: EphemeralPrivateKey, sealed: &Sealed, info: &str) -> Res
     let peer = UnparsedPublicKey::new(&ECDH_P256, &peer_bytes);
     let key_bytes: [u8; 32] = agree_ephemeral(eph, &peer, |shared| {
         let prk = Salt::new(HKDF_SHA256, &[]).extract(shared);
-        let okm = prk.expand(&[info.as_bytes()], KeyLen32).ok()?;
+        let info_slice = [info.as_bytes()];
+        let okm = prk.expand(&info_slice, KeyLen32).ok()?;
         let mut out = [0u8; 32];
         okm.fill(&mut out).ok()?;
         Some(out)
@@ -455,7 +456,8 @@ mod tests {
         let peer = UnparsedPublicKey::new(&ECDH_P256, &recipient);
         let key_bytes: [u8; 32] = agree_ephemeral(eph, &peer, |shared| {
             let prk = Salt::new(HKDF_SHA256, &[]).extract(shared);
-            let okm = prk.expand(&[info.as_bytes()], KeyLen32).unwrap();
+            let info_slice = [info.as_bytes()];
+            let okm = prk.expand(&info_slice, KeyLen32).unwrap();
             let mut out = [0u8; 32];
             okm.fill(&mut out).unwrap();
             out
