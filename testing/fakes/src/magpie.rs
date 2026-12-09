@@ -1748,6 +1748,14 @@ impl Server for FakeMagpie {
         scripted!(self, "sandbox_project_search", ctx, json!({}), None, ser(&body), typed)
     }
 
+    async fn sandbox_search(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::search::SandboxSearchRequest,
+    ) -> Result<magpie_api::search::ConversationSearchResponse, ApiError> {
+        scripted!(self, "sandbox_search", ctx, json!({}), None, ser(&body), typed)
+    }
+
     async fn sandbox_project_messages(
         &self,
         ctx: Ctx,

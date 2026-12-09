@@ -717,6 +717,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .sandbox_project_search(&request::<SandboxProjectSearchRequest>(&f))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_search" => c
+            .sandbox(None)
+            .sandbox_search(&request::<magpie_api::search::SandboxSearchRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
         "sandbox_project_messages" => c
             .sandbox(None)
             .sandbox_project_messages(param_uuid(&f, "otherId"), &query::<SandboxProjectMessagesQuery>(&f))
