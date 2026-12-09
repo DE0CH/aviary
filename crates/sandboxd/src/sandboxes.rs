@@ -1105,7 +1105,10 @@ impl Sandboxes {
     pub fn thaw(&self, spec: &Spec, t: &crate::freeze::Transfer, sc: &mut Scratch) -> Res<()> {
         let name = spec.name.as_str();
         let lk = self.lock(name)?;
-        if self.get(name).is_some() {
+        if let Some(cur) = self.get(name) {
+            if cur.spec.ip == spec.ip && cur.state == RUNNING {
+                return Ok(());
+            }
             return Err(err!(409, "{name} is already here"));
         }
         self.check_ip(spec)?;
