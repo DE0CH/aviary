@@ -140,7 +140,7 @@ pub async fn put(core: &Arc<Core>, cid: Uuid, body: &PutSandboxRequest) -> Resul
                     "image digest must be 64 hex characters",
                 ));
             }
-            Some((hex.to_ascii_lowercase(), raw.to_owned()))
+            Some((format!("sha256:{}", hex.to_ascii_lowercase()), raw.to_owned()))
         }
         None => None,
     };
