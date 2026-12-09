@@ -873,7 +873,7 @@ pub fn ws_manifest_main(args: &[String]) -> i32 {
             if i > 0 {
                 out.write_all(b",")?;
             }
-            let ts = crate::util::iso(mtime.saturating_mul(1000));
+            let ts = crate::util::iso(u64::try_from((*mtime).max(0)).unwrap_or(0).saturating_mul(1000));
             out.write_all(br#"{"name":"#)?;
             write_json_str(&mut out, rel)?;
             write!(out, r#","kind":"{kind}","size":{size},"modified":"{}"}}"#, ts.as_str())?;

@@ -561,8 +561,7 @@ impl Client {
             req = req.header("range", r);
         }
         let exchange = async {
-            #[allow(clippy::expect_used)]
-            let _slot = self.control.acquire().await.expect("never closed");
+            let _slot = self.control.acquire().await.map_err(|_| Error::Timeout(TIMEOUT))?;
             let res = req.send().await?;
             let status = res.status().as_u16();
             let bytes = res.bytes().await?;
@@ -595,8 +594,7 @@ impl Client {
             .header("content-type", "application/octet-stream")
             .body(bytes);
         let exchange = async {
-            #[allow(clippy::expect_used)]
-            let _slot = self.control.acquire().await.expect("never closed");
+            let _slot = self.control.acquire().await.map_err(|_| Error::Timeout(TIMEOUT))?;
             let res = req.send().await?;
             let status = res.status().as_u16();
             let body = res.bytes().await?;

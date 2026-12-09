@@ -1763,7 +1763,7 @@ impl Sandboxes {
             } else {
                 ("file", meta.len())
             };
-            let ts = iso(meta.mtime().saturating_mul(1000));
+            let ts = iso(u64::try_from(meta.mtime().max(0)).unwrap_or(0).saturating_mul(1000));
             w.obj().kstr("name", &fname).kstr("kind", kind).ku64("size", size).kstr("modified", ts.as_str()).end();
         }
         w.end_arr().end();

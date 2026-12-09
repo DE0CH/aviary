@@ -683,7 +683,7 @@ impl Spec {
             w.end_arr();
         }
         if self.workspace_local {
-            w.kbool("workspaceLocal", true);
+            w.key("workspaceLocal").bool(true);
         }
         w.end();
     }

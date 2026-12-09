@@ -496,7 +496,7 @@ fn route(app: &App, req: &Req, w: &mut W, sc: &mut Scratch) -> Res<u16> {
             if parts[4] == "restore" && m == "POST" {
                 let t = crate::freeze::WorkspaceTransfer::parse(body_obj(req)?)?;
                 let (restored, ms) = app.sbx.workspace_restore(name, &t, sc)?;
-                w.obj().kbool("restored", restored).ku64("ms", ms).end();
+                w.obj().key("restored").bool(restored).ku64("ms", ms).end();
                 return Ok(200);
             }
             if parts[4] == "sync" && m == "POST" {
@@ -513,13 +513,13 @@ fn route(app: &App, req: &Req, w: &mut W, sc: &mut Scratch) -> Res<u16> {
             if parts[4] == "file" && m == "PUT" {
                 let rel = decode_query_path(req.query);
                 app.sbx.put_workspace_file(name, rel.as_str(), req.body)?;
-                w.obj().kbool("ok", true).end();
+                w.obj().key("ok").bool(true).end();
                 return Ok(200);
             }
             if parts[4] == "file" && m == "DELETE" {
                 let rel = decode_query_path(req.query);
                 app.sbx.delete_workspace_file(name, rel.as_str())?;
-                w.obj().kbool("ok", true).end();
+                w.obj().key("ok").bool(true).end();
                 return Ok(200);
             }
         }
