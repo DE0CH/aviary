@@ -58,7 +58,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   text: {
     color: "#d97706",
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: "500",
   },
 }));

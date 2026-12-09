@@ -872,7 +872,7 @@ fn http_get_parallel(url: &str, out: &mut dyn std::io::Write) -> Result<(), Stri
             s.spawn(|| {
                 loop {
                     let idx = {
-                        let mut g = state.lock().unwrap();
+                        let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         loop {
                             if g.err.is_some() || g.next_fetch >= num_chunks {
                                 return;
@@ -882,19 +882,19 @@ fn http_get_parallel(url: &str, out: &mut dyn std::io::Write) -> Result<(), Stri
                                 g.next_fetch += 1;
                                 break i;
                             }
-                            g = cv.wait(g).unwrap();
+                            g = cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                     };
                     let start = (idx as u64) * GET_CHUNK;
                     let end = ((idx as u64 + 1) * GET_CHUNK).min(total) - 1;
                     match http_get_range(url, start, end) {
                         Ok(buf) => {
-                            let mut g = state.lock().unwrap();
+                            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             g.ready.insert(idx, buf);
                             cv.notify_all();
                         }
                         Err(e) => {
-                            let mut g = state.lock().unwrap();
+                            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             g.err.get_or_insert(e);
                             cv.notify_all();
                             return;
@@ -905,7 +905,7 @@ fn http_get_parallel(url: &str, out: &mut dyn std::io::Write) -> Result<(), Stri
         }
         loop {
             let chunk = {
-                let mut g = state.lock().unwrap();
+                let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 loop {
                     if let Some(e) = g.err.clone() {
                         return Err(e);
@@ -917,16 +917,16 @@ fn http_get_parallel(url: &str, out: &mut dyn std::io::Write) -> Result<(), Stri
                     if let Some(buf) = g.ready.remove(&idx) {
                         break buf;
                     }
-                    g = cv.wait(g).unwrap();
+                    g = cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
             if let Err(e) = out.write_all(chunk.as_slice()) {
-                let mut g = state.lock().unwrap();
+                let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 g.err.get_or_insert_with(|| e.to_string());
                 cv.notify_all();
                 return Err(e.to_string());
             }
-            let mut g = state.lock().unwrap();
+            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             g.next_write += 1;
             cv.notify_all();
         }
