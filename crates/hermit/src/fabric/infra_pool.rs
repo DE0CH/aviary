@@ -460,6 +460,29 @@ pub fn user_data(
     ud
 }
 
+/// Builds EC2 launch overrides only when deviating from the launch template's default subnet or instance type.
+///
+/// Leaving `subnet_id` as `None` for the template's primary subnet avoids `InvalidParameterCombination` when the
+/// launch template defines `NetworkInterfaces[0]`; overriding to a secondary AZ passes `security_group_id` so
+/// `ec2::Aws` replaces `NetworkInterfaces[0]` cleanly with public IPv4 + IPv6 + the host security group.
+#[must_use]
+pub(crate) fn launch_overrides<'a>(
+    default_subnet: &str,
+    default_type: Option<&str>,
+    security_group: Option<&'a str>,
+    chosen_subnet: &'a str,
+    chosen_type: Option<&'a str>,
+) -> ec2::LaunchOverrides<'a> {
+    let subnet_id = (chosen_subnet != default_subnet).then_some(chosen_subnet);
+    let security_group_id = subnet_id.and(security_group);
+    let instance_type = chosen_type.filter(|t| Some(*t) != default_type);
+    ec2::LaunchOverrides {
+        subnet_id,
+        security_group_id,
+        instance_type,
+    }
+}
+
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
@@ -497,10 +520,13 @@ async fn run_instance(
         let mut spot_res: Option<Result<ec2::Instance, ec2::Ec2Error>> = None;
         let mut last_fallback_code: Option<String> = None;
         for (sub, ity) in candidates {
-            let ov = ec2::LaunchOverrides {
-                subnet_id: Some(sub),
-                instance_type: ity,
-            };
+            let ov = launch_overrides(
+                &f.aws.subnet,
+                f.aws.instance_type.as_deref(),
+                f.aws.security_group.as_deref(),
+                sub,
+                ity,
+            );
             match ec2
                 .run_instance_with(&f.aws.launch_template, &ud, &tags, true, ov)
                 .await
@@ -533,10 +559,13 @@ async fn run_instance(
         } else {
             market = "on-demand";
             spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
-            let ov = ec2::LaunchOverrides {
-                subnet_id: Some(chosen_subnet.as_str()),
-                instance_type: chosen_type.as_deref(),
-            };
+            let ov = launch_overrides(
+                &f.aws.subnet,
+                f.aws.instance_type.as_deref(),
+                f.aws.security_group.as_deref(),
+                &chosen_subnet,
+                chosen_type.as_deref(),
+            );
             tracing::warn!(
                 host = %p.name,
                 subnet = %chosen_subnet,
@@ -547,10 +576,13 @@ async fn run_instance(
                 .await
         }
     } else {
-        let ov = ec2::LaunchOverrides {
-            subnet_id: Some(chosen_subnet.as_str()),
-            instance_type: chosen_type.as_deref(),
-        };
+        let ov = launch_overrides(
+            &f.aws.subnet,
+            f.aws.instance_type.as_deref(),
+            f.aws.security_group.as_deref(),
+            &chosen_subnet,
+            chosen_type.as_deref(),
+        );
         ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
             .await
     };
@@ -822,5 +854,33 @@ mod tests {
         assert!(!cands.contains(&("subnet-1a", Some("m6id.xlarge"))));
         assert!(cands.contains(&("subnet-1b", Some("m6id.xlarge"))));
         assert!(cands.contains(&("subnet-1a", Some("m7id.xlarge"))));
+    }
+
+    #[test]
+    fn launch_overrides_omit_defaults_and_include_sg_for_secondary_az() {
+        let same = launch_overrides(
+            "subnet-1a",
+            Some("m6id.xlarge"),
+            Some("sg-123"),
+            "subnet-1a",
+            Some("m6id.xlarge"),
+        );
+        assert_eq!(same, ec2::LaunchOverrides::default());
+
+        let secondary = launch_overrides(
+            "subnet-1a",
+            Some("m6id.xlarge"),
+            Some("sg-123"),
+            "subnet-1b",
+            Some("c6id.xlarge"),
+        );
+        assert_eq!(
+            secondary,
+            ec2::LaunchOverrides {
+                subnet_id: Some("subnet-1b"),
+                security_group_id: Some("sg-123"),
+                instance_type: Some("c6id.xlarge"),
+            }
+        );
     }
 }

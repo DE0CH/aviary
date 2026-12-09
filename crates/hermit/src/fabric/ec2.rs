@@ -47,6 +47,7 @@ pub fn is_spot_fallback_error(code: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOverrides<'a> {
     pub subnet_id: Option<&'a str>,
+    pub security_group_id: Option<&'a str>,
     pub instance_type: Option<&'a str>,
 }
 
@@ -305,8 +306,9 @@ impl Ec2 for Aws {
         overrides: LaunchOverrides<'a>,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
         use aws_sdk_ec2::types::{
-            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, InstanceType, LaunchTemplateSpecification,
-            MarketType, ResourceType, SpotInstanceType, SpotMarketOptions, Tag, TagSpecification,
+            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, InstanceNetworkInterfaceSpecification,
+            InstanceType, LaunchTemplateSpecification, MarketType, ResourceType, SpotInstanceType, SpotMarketOptions,
+            Tag, TagSpecification,
         };
         Box::pin(async move {
             let tagged = |rt: ResourceType| {
@@ -333,7 +335,22 @@ impl Ec2 for Aws {
             if let Some(sub) = overrides.subnet_id
                 && !sub.is_empty()
             {
-                req = req.subnet_id(sub);
+                if let Some(sg) = overrides.security_group_id
+                    && !sg.is_empty()
+                {
+                    req = req.network_interfaces(
+                        InstanceNetworkInterfaceSpecification::builder()
+                            .device_index(0)
+                            .subnet_id(sub)
+                            .groups(sg)
+                            .associate_public_ip_address(true)
+                            .ipv6_address_count(1)
+                            .delete_on_termination(true)
+                            .build(),
+                    );
+                } else {
+                    req = req.subnet_id(sub);
+                }
             }
             if let Some(ity) = overrides.instance_type
                 && !ity.is_empty()

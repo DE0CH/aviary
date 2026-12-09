@@ -412,6 +412,9 @@ pub struct AwsJson {
     /// Multi-AZ subnets for Spot diversification (e.g. eu-central-1a/b/c). Falls back to `[subnet]` when empty.
     #[serde(default)]
     pub subnets: Vec<String>,
+    /// Optional security group ID attached to device 0 when overriding the launch template's subnet for multi-AZ Spot.
+    #[serde(default)]
+    pub security_group: Option<String>,
     /// Diversified compatible local-NVMe instance types (e.g. `["m6id.xlarge", "m7id.xlarge"]`).
     /// Falls back to `[instance_type]` when empty.
     #[serde(default)]
