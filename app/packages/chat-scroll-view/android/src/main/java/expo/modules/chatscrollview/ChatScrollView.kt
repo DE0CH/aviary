@@ -9,7 +9,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
-import com.facebook.react.R as ReactR
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -492,9 +491,18 @@ class ChatScrollView(
     return y
   }
 
+  private val reactTestIdResId: Int by lazy {
+    resources.getIdentifier("react_test_id", "id", context.packageName)
+  }
+
   private fun testIdOf(view: View): String? {
-    val reactTag = view.getTag(ReactR.id.react_test_id)
-    if (reactTag is String) return reactTag
+    val directTag = view.tag
+    if (directTag is String) return directTag
+    val resId = reactTestIdResId
+    if (resId != 0) {
+      val reactTag = view.getTag(resId)
+      if (reactTag is String) return reactTag
+    }
     return null
   }
 
