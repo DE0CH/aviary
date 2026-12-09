@@ -104,6 +104,19 @@ pub fn status(e: &Error) -> Option<u16> {
     }
 }
 
+/// Whether `e` is a 409 from `sandboxd` saying the sandbox is already present on the host (e.g. a thaw retried after
+/// a rolling restart took over the `start` task while the first pod's thaw completed).
+#[must_use]
+pub fn is_already_here(e: &Error) -> bool {
+    matches!(e, Error::Status { status: 409, body } if body.contains("is already here"))
+}
+
+/// Whether `e` is a 409 from `sandboxd` saying the sandbox is not paused (e.g. a resume retried after takeover).
+#[must_use]
+pub fn is_not_paused(e: &Error) -> bool {
+    matches!(e, Error::Status { status: 409, body } if body.contains("is not paused"))
+}
+
 /// A create's failure as the start reads it (11.2 step 5): 503 busy (a fixed table full, the shared filesystem not
 /// mounted) is retried; 409 `ip … is used by <name>` names the stale sandbox; no answer is `Unreachable`; any
 /// other answer fails the start with its class.
@@ -150,5 +163,10 @@ mod tests {
             create_error(&Error::Timeout(std::time::Duration::from_secs(1))),
             CreateError::Unreachable(_)
         ));
+        assert!(is_already_here(&st(409, "sbx-0a1b is already here")));
+        assert!(!is_already_here(&st(409, "workspace missing")));
+        assert!(!is_already_here(&st(500, "sbx-0a1b is already here")));
+        assert!(is_not_paused(&st(409, "sbx-0a1b is not paused")));
+        assert!(!is_not_paused(&st(404, "sbx-0a1b is not running here")));
     }
 }

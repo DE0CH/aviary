@@ -138,7 +138,8 @@ impl Server for App {
         {
             // a use of a session waiting in the time machine (a message, an answer, or Wake now) thaws it: mark waking
             // immediately so the UI shows thawing progress right away, then ask the router to resume in the background.
-            let row = if row.state == SandboxState::Frozen {
+            let locally_frozen = row.state == SandboxState::Frozen;
+            let row = if locally_frozen {
                 db::update(&self.pool, row.id, |r| {
                     db::mark_waking(r, OffsetDateTime::now_utc())
                 })
@@ -148,7 +149,7 @@ impl Server for App {
             } else {
                 row
             };
-            self.thaw_if_frozen(&session.session_id);
+            self.thaw_if_frozen(&session.session_id, locally_frozen);
             return Ok(answer(row.sandbox()));
         }
         // the session's machine is not up: resume it, and wait for its boot (central::boot adopts this row); a refusal
@@ -360,21 +361,19 @@ impl Server for App {
         })
     }
 
-    async fn ops_page(&self, _ctx: Ctx) -> Answer<String> {
-        Ok("<!doctype html><meta charset=utf-8><title>hermit-jarvis</title><p>hermit-jarvis: Jarvis 4's sessions as \
-            aviary sandboxes. <a href=snapshot>snapshot</a>"
-            .to_owned())
+    async fn ops_page(&self, ctx: Ctx) -> Answer<String> {
+        self.admit_ops(&ctx)?;
+        Ok(crate::ops::render_page(
+            &self.settings.product.name,
+            crate::ops::DEFAULT_TZ,
+        ))
     }
 
-    async fn ops_snapshot(&self, _ctx: Ctx, _q: hermit_api::ops::SnapshotQuery) -> Answer<Value> {
-        let rows = db::live(&self.pool).await.map_err(internal)?;
-        Ok(serde_json::json!({
-            "health": {"state": "ok"},
-            "sandboxes": rows.iter().map(|r| serde_json::json!({
-                "id": r.id, "session": r.session_id, "machine": r.machine, "state": r.state.as_str(),
-                "busy": r.busy, "lastActiveAt": ts(r.last_active_at),
-            })).collect::<Vec<_>>(),
-        }))
+    async fn ops_snapshot(&self, ctx: Ctx, q: hermit_api::ops::SnapshotQuery) -> Answer<Value> {
+        self.admit_ops(&ctx)?;
+        crate::ops::snapshot(self, q.tz.as_deref())
+            .await
+            .map_err(internal)
     }
 }
 
@@ -400,6 +399,31 @@ pub fn liveness(row: &SandboxRow, owner: &str) -> TokenLiveness {
 }
 
 impl App {
+    /// Admits `GET /ops/` and `GET /ops/snapshot` for the owner via pigeon, or admin/monitor callers.
+    fn admit_ops(&self, ctx: &Ctx) -> Result<(), ApiError> {
+        match ctx.caller {
+            Some(hermit_api::routes::Caller::Pigeon) => {
+                let person = ctx.person().and_then(hermit_api::people::normalise_email);
+                if person.as_deref() == Some(self.owner.as_str()) {
+                    Ok(())
+                } else {
+                    Err(error::api(
+                        403,
+                        hermit_api::error::codes::NOT_ADMIN,
+                        "the operator page is for admins",
+                    ))
+                }
+            }
+            Some(hermit_api::routes::Caller::Admin | hermit_api::routes::Caller::Monitor)
+            | None => Ok(()),
+            _ => Err(error::api(
+                403,
+                hermit_api::error::codes::NOT_ADMIN,
+                "the operator page is for admins",
+            )),
+        }
+    }
+
     /// Asks the router to resume `session` (no prompt: no approval) for a start waiting on it. A refusal is logged and
     /// changes nothing: the start's own clock decides when it ends (`reconcile`).
     pub async fn resume(&self, session: &str) {
@@ -411,22 +435,31 @@ impl App {
         }
     }
 
-    /// When the router lists `session` as frozen (the time machine), resumes it, which thaws it; in the background:
-    /// the use (a turn, an answer) is answered with the live sandbox and goes in once the supervisor is back.
-    fn thaw_if_frozen(&self, session: &str) {
+    /// When the router lists `session` as frozen (the time machine), or our local row is already `frozen`, or the
+    /// router's session list cannot be read, resumes it (which thaws it) in the background: the use (a turn, an
+    /// answer) is answered with the live sandbox and goes in once the supervisor is back.
+    fn thaw_if_frozen(&self, session: &str, locally_frozen: bool) {
         let (app, sid) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
-            let frozen = match app.jarvis.sessions().await {
-                Ok(list) => list
-                    .iter()
-                    .any(|r| r.id == sid && r.state == crate::jarvis::FROZEN),
-                Err(e) => {
-                    tracing::warn!(session = %sid, error = %e, "the session list for a use was not read");
-                    return;
+            let should_resume = if locally_frozen {
+                true
+            } else {
+                match app.jarvis.sessions().await {
+                    Ok(list) => list
+                        .iter()
+                        .any(|r| r.id == sid && r.state == crate::jarvis::FROZEN),
+                    Err(e) => {
+                        tracing::warn!(
+                            session = %sid,
+                            error = %e,
+                            "the session list for a use was not read; attempting resume directly"
+                        );
+                        true
+                    }
                 }
             };
-            if frozen {
-                tracing::info!(session = %sid, "a use of a frozen session: thawing it");
+            if should_resume {
+                tracing::info!(session = %sid, locally_frozen, "a use of a frozen session: thawing it");
                 if let Err(e) = app.jarvis.resume(&sid).await {
                     tracing::warn!(session = %sid, error = %e, "the thaw was refused");
                 }

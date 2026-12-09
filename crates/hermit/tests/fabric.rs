@@ -357,6 +357,9 @@ impl Server for HostSim {
     }
     async fn thaw(&self, req: sandboxd_api::ThawRequest) -> Answer<Listed> {
         self.saw(format!("thaw {} {}", req.spec.name, req.frozen.object));
+        if self.sandboxes.lock().unwrap().contains_key(&req.spec.name) {
+            return Err(ApiError::new(409, format!("{} is already here", req.spec.name)));
+        }
         let fleet = self.fleet.upgrade().unwrap();
         fleet.supervisor_for(&req.spec).await;
         self.sandboxes.lock().unwrap().insert(
@@ -3024,4 +3027,102 @@ async fn spot_interruption_while_starting_relocates_sandbox_to_replacement_host(
     );
     assert_eq!(row(&rig, id).await.host.as_deref(), Some(b.as_str()));
     assert!(rig.fleet.sim(&a).sandboxes.lock().unwrap().is_empty());
+}
+
+/// When a rolling restart hands a `start` task to a new hermit pod after the old pod's `sandboxd` thaw already
+/// restored the sandbox, `sandboxd` returns HTTP 409 `"sbx-... is already here"`. Hermit must verify the sandbox is
+/// running on that host and adopt it to `ready` instead of failing with `sandboxd_409` and releasing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thaw_takeover_adopts_already_running_sandbox() {
+    let rig = Rig::new(
+        "fabric_thaw_takeover",
+        |v| {
+            v["fabric"]["freeze"] = json!({"bucket": "frozen-images"});
+            v["fabric"]["migration"]["minAgeSeconds"] = json!(315_360_000);
+        },
+        manual(),
+    )
+    .await;
+    let (r, g) = rig.replica("hermit-a").await;
+    let a = one_host(&rig, &g, &r).await;
+
+    let id = Uuid::now_v7();
+    let name = format!("sbx-{}", &id.simple().to_string()[..16]);
+    let ip: IpAddr = "198.18.0.45".parse().unwrap();
+    let image = rig.h.config.image_digest.clone();
+    let spec = Spec {
+        name: name.clone(),
+        ip: ip.to_string(),
+        image: image.trim_start_matches("sha256:").into(),
+        image_ref: None,
+        env: sandboxd_api::Env::default(),
+        cpu: 1.0,
+        memory: 2 * GIB,
+        cpu_features: String::new(),
+        workspace: None,
+        pids: None,
+        scratch_bytes: None,
+        mounts: Vec::new(),
+        drive: None,
+    };
+
+    // Simulate Pod A having already finished `sandboxd` thaw (sandbox running + supervisor ready) before dying, while
+    // the database row is still in `starting / creating` with `frozen` set.
+    rig.fleet.sim(&a).sandboxes.lock().unwrap().insert(
+        name.clone(),
+        OnHost {
+            spec: spec.clone(),
+            state: HostState::Running,
+            alive: Some(true),
+            sending: false,
+            scratch_used: Some(0),
+            created_at: iso_now(),
+        },
+    );
+    let fk = ::hermit::fabric::freezekey::FreezeKey::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let (_, sealed) = fk.fresh(id).unwrap();
+    let frozen_json = json!({
+        "object": format!("frozen/{id}.mem"),
+        "key": sealed,
+    });
+    rig.h
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "insert into sandboxes (id, conversation_id, person, status, phase, name, token_kid, host, ip, image, cpu,
+               memory_bytes, frozen, start_deadline, expires_at, hard_expires_at, created_at)
+             values ($1, $2, $3, 'starting', 'creating', $4, 1, $5, $6, $7, 1, $8, $9, now() + interval '1 hour',
+               now() + interval '8 hours', now() + interval '9 hours', now())",
+            &[
+                &id,
+                &Uuid::now_v7(),
+                &STAFF,
+                &name,
+                &a,
+                &ip,
+                &image,
+                &i64::try_from(2 * GIB).unwrap(),
+                &frozen_json,
+            ],
+        )
+        .await
+        .unwrap();
+    rig.fleet.supervisor_for(&spec).await;
+
+    // Pod B takes over the `start` task, calls `client.thaw`, receives 409 `is already here`, adopts it, and reaches Ready.
+    let claim = ::hermit::tasks::take(r.core(), id, ::hermit::tasks::Kind::Start)
+        .await
+        .unwrap()
+        .unwrap();
+    ::hermit::tasks::run(r.core(), claim);
+    assert!(
+        eventually(|| async { row(&rig, id).await.status == SandboxState::Ready }).await,
+        "thaw takeover should adopt the already-running sandbox instead of releasing it: {:?}",
+        row(&rig, id).await
+    );
+    let got = row(&rig, id).await;
+    assert_eq!(got.host.as_deref(), Some(a.as_str()));
+    assert!(got.frozen.is_none(), "frozen metadata should be cleared once adopted");
 }

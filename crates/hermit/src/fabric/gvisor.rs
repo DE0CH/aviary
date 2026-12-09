@@ -18,7 +18,9 @@ use crate::fabric::ec2::Ec2;
 use crate::fabric::hosts::{self, HostRow, HostStatus, Sizing};
 use crate::fabric::network::{self, EgressSource};
 use crate::fabric::sandboxd::{self, Clients, Connect};
-use crate::fabric::{CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, migrate, placement, scaler};
+use crate::fabric::{
+    CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, infra_pool, migrate, placement, scaler,
+};
 use crate::tasks::Claim;
 
 /// The secrets a new AWS host gets in its user data (hermit 13.5): the shared host server certificate and the CA
@@ -328,7 +330,7 @@ impl Fabric for Gvisor {
             let Ok(core) = self.core() else {
                 return Launch::Off;
             };
-            match scaler::launch(self, &core, "a sandbox waits for a host", false).await {
+            match infra_pool::launch(self, &core, "a sandbox waits for a host", false).await {
                 Ok(l) => l,
                 Err(e) => {
                     tracing::warn!(error = %e, "launch failed");
@@ -448,7 +450,20 @@ impl Fabric for Gvisor {
                     key: hex,
                 },
             };
-            client.thaw(&req).await.map_err(|e| sandboxd::create_error(&e))?;
+            match client.thaw(&req).await {
+                Ok(_) => {}
+                Err(e) if sandboxd::is_already_here(&e) => {
+                    if !is_running_on_host(&client, &spec.name, Some(spec.ip)).await {
+                        return Err(sandboxd::create_error(&e));
+                    }
+                    tracing::info!(
+                        sandbox = %spec.sandbox_id,
+                        host = %spec.host,
+                        "sandbox already running on host after thaw takeover; adopting"
+                    );
+                }
+                Err(e) => return Err(sandboxd::create_error(&e)),
+            }
             if let Err(e) = self.push_gateway_peers(&core).await {
                 tracing::warn!(sandbox = %spec.sandbox_id, error = %e, "gateway peers after a thaw (the next pass pushes them)");
             }
@@ -473,12 +488,22 @@ impl Fabric for Gvisor {
                     class: "host_gone".into(),
                     message: format!("the host it was paused on ({host}) is gone"),
                 })?;
-            self.client(&h)
-                .map_err(|e| sandboxd::create_error(&e))?
-                .resume(name)
-                .await
-                .map(|_| ())
-                .map_err(|e| sandboxd::create_error(&e))
+            let client = self.client(&h).map_err(|e| sandboxd::create_error(&e))?;
+            match client.resume(name).await {
+                Ok(_) => Ok(()),
+                Err(e) if sandboxd::is_not_paused(&e) => {
+                    if is_running_on_host(&client, name, None).await {
+                        tracing::info!(
+                            host,
+                            sandbox = name,
+                            "sandbox already running on host after resume takeover; adopting"
+                        );
+                        return Ok(());
+                    }
+                    Err(sandboxd::create_error(&e))
+                }
+                Err(e) => Err(sandboxd::create_error(&e)),
+            }
         })
     }
 
@@ -604,6 +629,19 @@ impl Fabric for Gvisor {
             .remove(&claim.id);
         Box::pin(migrate::run(core, claim, fresh, self.clients.clone()))
     }
+}
+
+/// Checks whether `sandboxd` already reports `name` as [`sandboxd_api::SandboxState::Running`] (and on `expected_ip`
+/// when specified), so a rolling-restart `start` takeover can adopt an already-thawed or already-resumed sandbox.
+async fn is_running_on_host(client: &sandboxd_api::Client, name: &str, expected_ip: Option<IpAddr>) -> bool {
+    let Ok(listed) = client.list().await else {
+        return false;
+    };
+    listed.sandboxes.iter().any(|s| {
+        s.name == name
+            && s.state == sandboxd_api::SandboxState::Running
+            && expected_ip.is_none_or(|ip| s.ip == ip.to_string())
+    })
 }
 
 #[cfg(test)]

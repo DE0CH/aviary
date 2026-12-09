@@ -27,6 +27,20 @@ impl HostKind {
     }
 }
 
+/// Why a host is draining its sandboxes, independent of the underlying infrastructure or cloud signal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HostDrain {
+    /// Host is not draining.
+    #[default]
+    None,
+    /// Graceful drain (e.g. operator retire, rebalance recommendation, missing CPU features):
+    /// live-migrate sandboxes off the host.
+    Graceful,
+    /// Urgent drain (e.g. imminent host termination): evacuate running and paused sandboxes
+    /// immediately and relocate starting sandboxes.
+    Urgent,
+}
+
 /// A host's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostStatus {
@@ -107,6 +121,9 @@ pub struct HostInfo {
     /// sandboxd's own RSS and budget, bytes.
     pub sandboxd_rss: Option<u64>,
     pub sandboxd_budget: Option<u64>,
+    /// sandboxd's concurrent migration limit per direction (`sandboxd.limits.maxMigrations`); `None` if unreported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_migrations: Option<u32>,
     /// When the host became active (unix ms): the fresh-host switch compares it (16).
     pub active_at: Option<i64>,
     /// The gateway only: when the scaler leader last finished a pass (unix ms), for the ops page.
@@ -156,6 +173,7 @@ impl HostInfo {
             spot_rebalance: h.spot_rebalance,
             sandboxd_rss: Some(h.sandboxd.memory.rss),
             sandboxd_budget: Some(h.sandboxd.memory.budget),
+            max_migrations: u32::try_from(h.sandboxd.limits.max_migrations).ok().filter(|&n| n > 0),
             active_at: prev.and_then(|p| p.active_at),
             last_pass_at: prev.and_then(|p| p.last_pass_at),
         }
@@ -174,6 +192,18 @@ impl HostInfo {
         self.images
             .iter()
             .any(|i| i.strip_prefix("sha256:").unwrap_or(i) == hex)
+    }
+
+    /// Cloud-agnostic drain urgency implied by this host's heartbeat signals (`Urgent` takes precedence).
+    #[must_use]
+    pub fn drain_mode(&self) -> HostDrain {
+        if self.spot_interrupted {
+            HostDrain::Urgent
+        } else if self.spot_rebalance {
+            HostDrain::Graceful
+        } else {
+            HostDrain::None
+        }
     }
 }
 
@@ -256,6 +286,28 @@ impl HostRow {
             .as_ref()
             .map(|i| i.gvisor_release.as_str())
             .filter(|r| !r.is_empty())
+    }
+
+    /// Cloud-agnostic drain mode for this host (`Urgent` takes precedence over `Graceful` and `Retiring`).
+    #[must_use]
+    pub fn drain_mode(&self) -> HostDrain {
+        match self.info.as_ref().map(HostInfo::drain_mode).unwrap_or_default() {
+            HostDrain::Urgent => HostDrain::Urgent,
+            HostDrain::Graceful => HostDrain::Graceful,
+            HostDrain::None if self.status == HostStatus::Retiring => HostDrain::Graceful,
+            HostDrain::None => HostDrain::None,
+        }
+    }
+
+    /// Concurrent migrations this host accepts per direction (defaults to 4 when unreported).
+    #[must_use]
+    pub fn max_migrations(&self) -> usize {
+        self.info
+            .as_ref()
+            .and_then(|i| i.max_migrations)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(4)
     }
 }
 
@@ -511,5 +563,50 @@ mod tests {
         let i = h.info.as_ref().unwrap();
         assert!(i.has_image(&format!("sha256:{}", "ab".repeat(32))));
         assert!(!i.has_image("sha256:00"));
+    }
+
+    #[test]
+    fn drain_mode_maps_signals_with_urgent_precedence() {
+        let info = HostInfo::default();
+        assert_eq!(info.drain_mode(), HostDrain::None);
+
+        let rebalance = HostInfo {
+            spot_rebalance: true,
+            ..HostInfo::default()
+        };
+        assert_eq!(rebalance.drain_mode(), HostDrain::Graceful);
+
+        let interrupted = HostInfo {
+            spot_interrupted: true,
+            spot_rebalance: true,
+            ..HostInfo::default()
+        };
+        assert_eq!(interrupted.drain_mode(), HostDrain::Urgent);
+
+        // Active host with no signals -> None
+        let mut h = row("a", 8 * GIB, None, Some(HostInfo::default()));
+        assert_eq!(h.drain_mode(), HostDrain::None);
+        assert_eq!(h.max_migrations(), 4);
+
+        // Active host with rebalance -> Graceful
+        h.info = Some(rebalance);
+        assert_eq!(h.drain_mode(), HostDrain::Graceful);
+
+        // Retiring host with no spot flags -> Graceful
+        h.status = HostStatus::Retiring;
+        h.info = Some(HostInfo {
+            max_migrations: Some(2),
+            ..HostInfo::default()
+        });
+        assert_eq!(h.drain_mode(), HostDrain::Graceful);
+        assert_eq!(h.max_migrations(), 2);
+
+        // Retiring host with spot_interrupted -> Urgent takes precedence over Graceful/Retiring
+        h.info = Some(interrupted);
+        assert_eq!(h.drain_mode(), HostDrain::Urgent);
+
+        // Active host with spot_interrupted -> Urgent
+        h.status = HostStatus::Active;
+        assert_eq!(h.drain_mode(), HostDrain::Urgent);
     }
 }

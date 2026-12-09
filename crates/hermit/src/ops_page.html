@@ -151,6 +151,22 @@ function hostWord(x){
   return x.sandboxes ? "running" : "ready, empty";
 }
 function mib(b){ return Math.round(b / 1048576).toLocaleString("en-GB"); }
+function toneClass(tone){
+  if (tone === "ok") return "okc";
+  if (tone === "watch" || tone === "warming") return "warmc";
+  if (tone === "problem") return "bad";
+  if (tone === "blind") return "blindc";
+  return "";
+}
+function statusLevel(st){
+  var s = String(st || "").toLowerCase();
+  if (s === "ok" || s === "healthy") return "ok";
+  if (s === "warming") return "warming";
+  if (s === "watch" || s === "warning" || s === "degraded") return "watch";
+  if (s === "blind" || s === "unknown" || s === "unreachable") return "blind";
+  if (s === "problem" || s === "error" || s === "exceeded" || s === "critical") return "problem";
+  return "none";
+}
 
 // a card about the chat beside hermit (magpie and egress): none when hermit has no chat (hermit.json ops.chat false)
 var CHAT = true;
@@ -225,6 +241,18 @@ function renderNow(d){
     scb += "<h4>Warm hints counted now (typing in the last " + sc.windowS + " s)</h4>" + rows(sc.hints, function(x){ return '<div class="row"><span class="main">' + who(x.who) + "</span>" + f("typed", ago(x.at)) + "</div>"; }, "Nobody is typing.");
   }
   out.push(card("Scaler", "", scb, E.scaler));
+
+  // 5b. optional deployment-supplied extra cards (empty/absent -> nothing rendered)
+  if (d.extraSections && d.extraSections.length) {
+    d.extraSections.forEach(function(sec){
+      var eb = rows(sec.rows, function(x){
+        var cls = toneClass(x.tone);
+        return '<div class="row"><span class="main">' + esc(x.label) + '</span><span class="r' + (cls ? " " + cls : "") + '">' + esc(x.value) + "</span></div>";
+      }, "No data.");
+      var sub = sec.status ? chip(statusLevel(sec.status), sec.status) : "";
+      out.push(card(sec.title || "", sub, eb, null));
+    });
+  }
 
   // 6. budget
   var b = d.budget, st = b && b.status, bb = "";

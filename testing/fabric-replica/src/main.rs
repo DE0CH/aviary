@@ -170,7 +170,7 @@ fn up(hermit_json: &Path, aviary: &Path) -> Result<()> {
         juicefs_meta_url: meta.clone(),
         juicefs_meta_password: String::new(),
     };
-    let ud = hermit::fabric::scaler::user_data(&cfg, "replica", wg_ip, &private_key, &gateway_key, &secrets);
+    let ud = hermit::fabric::infra_pool::user_data(&cfg, "replica", wg_ip, &private_key, &gateway_key, &secrets);
     let ud_path = dir.join("user-data.json");
     fs::write(&ud_path, serde_json::to_vec(&ud)?)?;
     fs::write(dir.join("wg-ip"), wg_ip.to_string())?;

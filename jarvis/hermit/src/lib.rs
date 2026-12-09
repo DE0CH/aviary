@@ -16,6 +16,7 @@ pub mod gemini_budget;
 pub mod hermit;
 pub mod jarvis;
 pub mod machine;
+pub mod ops;
 pub mod reconcile;
 pub mod settings;
 pub mod wire;
