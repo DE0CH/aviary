@@ -397,8 +397,14 @@ pub fn user_data(
         },
         "wgPrivateKey": private_key,
         "tls": { "ca": s.ca, "cert": s.cert, "key": s.key },
-        "juicefs": { "metaUrl": s.juicefs_meta_url, "metaPassword": s.juicefs_meta_password, "rootSquash": "1000:1000" },
     });
+    if !s.juicefs_meta_url.is_empty() {
+        ud["juicefs"] = serde_json::json!({
+            "metaUrl": s.juicefs_meta_url,
+            "metaPassword": s.juicefs_meta_password,
+            "rootSquash": "1000:1000",
+        });
+    }
     // named only when on: a deployment without it sends the host.json it always sent
     if f.direct_egress {
         ud["host"]["directEgress"] = true.into();

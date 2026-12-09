@@ -4909,6 +4909,7 @@ dependencies = [
  "mock-model",
  "prometheus-client",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
