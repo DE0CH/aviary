@@ -13,7 +13,7 @@ data retention"); the guardrail holds even if that were missing. A key made here
 store-put.py as YYC_AI_OPENROUTER_KEY; nothing secret is printed.
 
   YYC_OPENROUTER_MANAGEMENT_KEY=… infra/openrouter.py OUT
-  … infra/openrouter.py OUT --reconcile       GitOps/CI mode: update existing key limit + guardrail (never creates a new key)
+  … infra/openrouter.py OUT --reconcile       GitOps/CI mode: patch existing key cap + guardrail (never mints a new key)
   … infra/openrouter.py OUT --rotate          make a second key `yyc-chat-next` under the same guardrail (deploy it)
   … infra/openrouter.py OUT --finish-rotate   delete the old `yyc-chat` and rename `yyc-chat-next` to `yyc-chat`
   YYC_AI_OPENROUTER_KEY=… infra/openrouter.py OUT --verify
