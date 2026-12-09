@@ -37,8 +37,8 @@ xcrun simctl install "$UDID" "$APP"
 export MAESTRO_DRIVER_STARTUP_TIMEOUT=600000
 status=0
 maestro --device "$UDID" test "${FLOW_ENV[@]}" --test-output-dir "$OUT/sign-in" "$HERE/maestro/sign-in-screen.yaml" 2>&1 | tee "$OUT/maestro-1.log" || status=$?
-if [ "$status" -ne 0 ] && grep -q "IOSDriverTimeoutException" "$OUT/maestro-1.log"; then
-  echo "Maestro's driver did not start; trying once more"
+if [ "$status" -ne 0 ] && grep -Eq "IOSDriverTimeoutException|Wants to Use" "$OUT/maestro-1.log"; then
+  echo "Maestro driver or sign-in prompt timed out on cold simulator; trying once more"
   status=0
   maestro --device "$UDID" test "${FLOW_ENV[@]}" --test-output-dir "$OUT/sign-in-2" "$HERE/maestro/sign-in-screen.yaml" || status=$?
 fi

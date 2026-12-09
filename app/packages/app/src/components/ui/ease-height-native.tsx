@@ -71,12 +71,21 @@ export function EaseHeight({
   };
   const first = useRef(true);
   const measuredHeightRef = useRef<number | null>(null);
+  const lastTargetRef = useRef<number | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
   const leavingRef = useRef(leaving);
   const onLeftRef = useRef(onLeft);
   const onAnimatingChangeRef = useRef(onAnimatingChange);
   const followLayoutRef = useRef(followLayoutImmediately);
   const isAnimatingRef = useRef(false);
   const animGenRef = useRef(0);
+
+  const cancelResizeRaf = () => {
+    if (resizeRafRef.current !== null) {
+      cancelAnimationFrame(resizeRafRef.current);
+      resizeRafRef.current = null;
+    }
+  };
 
   onLeftRef.current = onLeft;
   onAnimatingChangeRef.current = onAnimatingChange;
@@ -117,6 +126,7 @@ export function EaseHeight({
 
   const go = (to: number, closing = false) => {
     const target = Math.max(0, to);
+    lastTargetRef.current = target;
     const motion = heightMotion({ to: target, first: first.current, fromZero, curve, reduceMotion });
     const wasFirst = first.current;
     first.current = false;
@@ -156,6 +166,7 @@ export function EaseHeight({
       setAnimating(true);
     }
     return () => {
+      cancelResizeRaf();
       setAnimating(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount/unmount lifecycle only
@@ -172,23 +183,59 @@ export function EaseHeight({
       // (and row-anchor keepTop deltas) in sync even when the outer wrapper is already unclipped.
       // Release our own animating flag if an outer spring was still in flight so activeAnchorsRef
       // can never leak when animGenRef invalidates its onOpenSettled callback.
+      cancelResizeRaf();
       if (isAnimatingRef.current) {
         setAnimating(false);
       }
       animGenRef.current += 1;
-      height.value = Math.max(0, nextHeight);
+      const clamped = Math.max(0, nextHeight);
+      lastTargetRef.current = clamped;
+      height.value = clamped;
       if (!clipped && !unclipWhenSettled) enableClip();
       return;
     }
     if (unclipWhenSettled && !first.current && !clipped) {
       // Settled unclipped: update height.value directly (without launching an outer spring or
       // emitting a duplicate keepTop delta) so Fabric grows/shrinks with nested content.
+      cancelResizeRaf();
       const clamped = Math.max(0, nextHeight);
+      lastTargetRef.current = clamped;
       lastReportedHeight.value = clamped;
       height.value = clamped;
       return;
     }
-    if (!first.current && prevHeight !== null && Math.abs(nextHeight - prevHeight) < 0.5 && !isAnimatingRef.current) {
+    if (
+      !first.current &&
+      prevHeight !== null &&
+      Math.abs(nextHeight - prevHeight) < 0.5 &&
+      !isAnimatingRef.current &&
+      resizeRafRef.current === null
+    ) {
+      return;
+    }
+    if (!first.current && !reduceMotion) {
+      // Coalesce multi-pass Fabric onLayout ticks (e.g. QuestionFormCard switching questions
+      // while MarkdownRenderer remeasures) into a single spring on the next animation frame so
+      // transient intermediate measurements never launch competing opposite-direction springs.
+      setAnimating(true);
+      if (resizeRafRef.current === null) {
+        resizeRafRef.current = requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          if (leavingRef.current) return;
+          const latest = measuredHeightRef.current;
+          if (latest === null) return;
+          const target = Math.max(0, latest);
+          if (
+            Math.abs(target - height.value) < 0.5 &&
+            (lastTargetRef.current === null || Math.abs(target - lastTargetRef.current) < 0.5)
+          ) {
+            setAnimating(false);
+            return;
+          }
+          go(target);
+          if (!clipped && !unclipWhenSettled) enableClip();
+        });
+      }
       return;
     }
     go(nextHeight);
@@ -200,6 +247,7 @@ export function EaseHeight({
     leavingRef.current = leaving;
     let closeRaf: number | null = null;
     if (leaving) {
+      cancelResizeRaf();
       if (!clipped && measuredHeightRef.current !== null) {
         // Re-clip from the exact settled height before springing closed.
         const start = Math.max(0, measuredHeightRef.current);

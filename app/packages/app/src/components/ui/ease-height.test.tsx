@@ -407,4 +407,47 @@ describe("EaseHeight (native)", () => {
     });
     expect(onLeft).toHaveBeenCalledTimes(1);
   });
+
+  it("coalesces rapid multi-pass onLayout ticks when already mounted into a single spring", async () => {
+    const animatingChanges: boolean[] = [];
+    act(() => {
+      root.render(
+        <EaseHeight
+          pin="bottom"
+          curve="open"
+          fromZero
+          leaving={false}
+          onAnimatingChange={(a) => animatingChanges.push(a)}
+        >
+          <span>question card</span>
+        </EaseHeight>,
+      );
+    });
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 300 } } });
+    });
+    act(() => {
+      animState.animations[0]?.done?.(true);
+    });
+    expect(animState.animations).toHaveLength(1);
+    expect(animatingChanges).toEqual([true, false]);
+
+    // Switching questions causes a transient 140pt layout pass before Markdown measures 320pt
+    act(() => {
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 140 } } });
+      animState.lastOnLayout?.({ nativeEvent: { layout: { height: 320 } } });
+    });
+    // No competing shrink spring launched synchronously before the frame coalesces
+    expect(animState.animations).toHaveLength(1);
+    expect(animatingChanges).toEqual([true, false, true]);
+
+    await flushRaf();
+    expect(animState.animations).toHaveLength(2);
+    expect(animState.animations[1]?.to).toBe(320);
+
+    act(() => {
+      animState.animations[1]?.done?.(true);
+    });
+    expect(animatingChanges).toEqual([true, false, true, false]);
+  });
 });

@@ -7,6 +7,7 @@
  * - Dynamically imports `tus-js-client` so it adds 0 KB to the initial app bundle.
  */
 import { accessHeaders } from "@/yyc/access-token";
+import { wrapTusHttpStack, type TusHttpStack } from "@/yyc/tus-http-stack";
 
 export const PROJECT_TUS_CHUNK_SIZE = 5 * 1024 * 1024;
 export const PROJECT_TUS_RETRY_DELAYS = [0, 1000, 3000, 5000, 10000, 15000];
@@ -38,6 +39,7 @@ export interface TusUploadOptions {
   headers?: Record<string, string>;
   storeFingerprintForResuming?: boolean;
   removeFingerprintOnSuccess?: boolean;
+  httpStack?: TusHttpStack;
   onBeforeRequest?: (req: { getUnderlyingObject?: () => unknown }) => void;
   onProgress?: (bytesUploaded: number, bytesTotal: number) => void;
   onShouldRetry?: (err: unknown, retryAttempt: number, options: TusUploadOptions) => boolean;
@@ -59,6 +61,7 @@ export interface ProjectUploadManagerConfig {
   projectId: string;
   endpoint: string;
   createUpload?: TusUploadFactory;
+  httpStack?: TusHttpStack;
   onChange?: (items: ProjectUploadItem[]) => void;
   onFileCompleted?: (fileName: string) => void;
 }
@@ -134,7 +137,16 @@ export class ProjectUploadManager {
 
   private async loadTusHandle(file: Blob, options: TusUploadOptions): Promise<TusUploadHandle> {
     const tus = await import("tus-js-client");
-    return new tus.Upload(file, options as unknown as ConstructorParameters<typeof tus.Upload>[1]) as unknown as TusUploadHandle;
+    const baseStack =
+      this.cfg.httpStack ?? (tus.defaultOptions.httpStack as unknown as TusHttpStack);
+    const resolvedOptions: TusUploadOptions = {
+      ...options,
+      httpStack: wrapTusHttpStack(baseStack, options.endpoint),
+    };
+    return new tus.Upload(
+      file,
+      resolvedOptions as unknown as ConstructorParameters<typeof tus.Upload>[1],
+    ) as unknown as TusUploadHandle;
   }
 
   private async startEntry(entry: InternalEntry, file: Blob): Promise<void> {

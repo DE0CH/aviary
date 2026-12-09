@@ -138,6 +138,23 @@ jobs:
           echo "::notice title=android emulator test::foldable profile: $dev"
           echo "device=$dev" >> "$GITHUB_OUTPUT"
 
+      # Google's dl.google.com occasionally drops truncated zips (SeekableByteChannel error inside sdkmanager);
+      # pre-installing emulator + system-image with retries prevents android-emulator-runner from flaking on first download.
+      - name: Pre-install Android emulator packages (with retries)
+        if: matrix.build == 'replica'
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes 2>/dev/null | "$sdk" --licenses >/dev/null 2>&1 || true
+          for attempt in 1 2 3; do
+            if "$sdk" --install "emulator" "system-images;android-35;google_apis_playstore;x86_64"; then
+              exit 0
+            fi
+            echo "::warning title=android sdkmanager::attempt $attempt of 3 failed; cleaning partial downloads and retrying"
+            rm -rf "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp" || true
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 10))
+          done
+
       - name: Emulator test
         if: matrix.build == 'replica'
         # the emulator's boot and the whole path take about 15 min; a hang ends here, not at the job's limit
@@ -186,6 +203,8 @@ jobs:
           path: out/jarvis-chat.apk
           retention-days: 30
 
+      - if: matrix.build == 'yyc-ai'
+        uses: ./.github/actions/runner-apt
       - name: Encrypt the YYC AI APK
         if: matrix.build == 'yyc-ai'
         working-directory: .

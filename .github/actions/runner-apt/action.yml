@@ -1,14 +1,30 @@
 # The runner's apt reads Ubuntu's own archive alone: GitHub's runner image also carries packages.microsoft.com (and
 # other vendors'), which no job installs from, and an update fails on any source that fails (a 403 from
-# packages.microsoft.com turned a ci run's fabric-host red, 2026-11-26). Used before every runner-side apt-get update,
-# and before the fabric host recipe (fabric/host/setup.sh runs one on the runner): a fabric host has its
-# distribution's sources alone.
+# packages.microsoft.com turned a ci run's fabric-host red, 2026-11-26). It also strips the flaky EC2 us-west-2
+# mirror (which stalls 30s+ on GitHub runners vs 0.7s on archive.ubuntu.com) and bounds HTTP timeouts/retries.
+# Used before every runner-side apt-get / playwright install-deps call.
 name: runner-apt
-description: Leaves the runner's apt with Ubuntu's own sources only
+description: Leaves the runner's apt with reliable Ubuntu sources and bounded network timeouts
 runs:
   using: composite
   steps:
     - shell: bash
       run: |
+        set -euo pipefail
         sudo find /etc/apt/sources.list.d -mindepth 1 ! -name ubuntu.sources -print -delete
+        if [ -f /etc/apt/apt-mirrors.txt ]; then
+          sudo sed -i '/us-west-2\.ec2\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          if ! grep -q 'archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt; then
+            echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee -a /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+        fi
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+          [ -f "$f" ] || continue
+          sudo sed -i 's|us-west-2\.ec2\.archive\.ubuntu\.com|archive.ubuntu.com|g' "$f"
+        done
+        sudo tee /etc/apt/apt.conf.d/99-ci-net >/dev/null <<'EOF'
+        Acquire::http::Timeout "15";
+        Acquire::https::Timeout "15";
+        Acquire::Retries "3";
+        EOF
         test -s /etc/apt/sources.list.d/ubuntu.sources || test -s /etc/apt/sources.list

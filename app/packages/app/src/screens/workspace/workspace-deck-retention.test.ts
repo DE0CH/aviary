@@ -30,15 +30,25 @@ function retainedWorkspaceIds(
 }
 
 describe("reconcileRetainedWorkspaceSelections", () => {
-  it("retains only the active workspace on native", () => {
-    const entries = reconcileRetainedWorkspaceSelections({
+  it("retains up to three recent workspaces on native and evicts older inactive ones", () => {
+    const limit = resolveWorkspaceDeckRetentionLimit({ isNative: true });
+    expect(limit).toBe(3);
+
+    const afterSecond = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("A", null)],
       activeSelection: workspace("B"),
       now: 2,
-      maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative: true }),
+      maxMountedWorkspaces: limit,
     });
+    expect(retainedWorkspaceIds(afterSecond)).toEqual(["B", "A"]);
 
-    expect(retainedWorkspaceIds(entries)).toEqual(["B"]);
+    const afterFourth = reconcileRetainedWorkspaceSelections({
+      currentEntries: [retained("C", null), retained("B", 3), retained("A", 2)],
+      activeSelection: workspace("D"),
+      now: 4,
+      maxMountedWorkspaces: limit,
+    });
+    expect(retainedWorkspaceIds(afterFourth)).toEqual(["D", "C", "B"]);
   });
 
   it("retains the desktop deck limit on web", () => {

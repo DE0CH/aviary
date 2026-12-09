@@ -1961,6 +1961,26 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     },
     [rowAnchor],
   );
+  // Defer releasing the anchor on open settle by one animation frame (matching close settle) so the
+  // final 0.5 pt spring frame and 1-frame deferred scrollTo commit before maintainVisibleContentPosition
+  // re-enables on iOS.
+  const handleEaseHeightAnimatingChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setAnchored(true);
+        return;
+      }
+      if (!anchoredRef.current) return;
+      if (releaseAnchorRafRef.current !== null) {
+        cancelAnimationFrame(releaseAnchorRafRef.current);
+      }
+      releaseAnchorRafRef.current = requestAnimationFrame(() => {
+        releaseAnchorRafRef.current = null;
+        setAnchored(false);
+      });
+    },
+    [setAnchored],
+  );
   // Nested badges (e.g. a tool call inside an open OverviewToolCallGroupView or TurnSummaryLine)
   // pre-lock the list's anchor synchronously on tap so maintainVisibleContentPosition pauses before frame 1,
   // and tell the outer EaseHeight to follow layout directly instead of launching a second cascading spring.
@@ -2342,7 +2362,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           leaving={!isExpanded}
           onLeft={hideDetails}
           onHeightDelta={revealInPlace ? rowAnchor?.keepTopUnlessAtBottom : rowAnchor?.keepTop}
-          onAnimatingChange={rowAnchor ? setAnchored : undefined}
+          onAnimatingChange={rowAnchor ? handleEaseHeightAnimatingChange : undefined}
           followLayoutImmediately={childAnimating}
         >
           <View

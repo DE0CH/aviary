@@ -179,8 +179,13 @@ function AnimatedPermissionCard({
 }) {
   const rowAnchor = useRowAnchor();
   const anchoredRef = useRef(false);
-  const setAnchored = useCallback(
+  const releaseAnchorRafRef = useRef<number | null>(null);
+  const setAnchoredImmediate = useCallback(
     (next: boolean) => {
+      if (releaseAnchorRafRef.current !== null) {
+        cancelAnimationFrame(releaseAnchorRafRef.current);
+        releaseAnchorRafRef.current = null;
+      }
       if (anchoredRef.current === next) return;
       anchoredRef.current = next;
       if (next) {
@@ -191,15 +196,33 @@ function AnimatedPermissionCard({
     },
     [rowAnchor],
   );
-  useEffect(() => () => setAnchored(false), [setAnchored]);
+  const handleAnimatingChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setAnchoredImmediate(true);
+        return;
+      }
+      if (!anchoredRef.current) return;
+      if (releaseAnchorRafRef.current !== null) {
+        cancelAnimationFrame(releaseAnchorRafRef.current);
+      }
+      releaseAnchorRafRef.current = requestAnimationFrame(() => {
+        releaseAnchorRafRef.current = null;
+        setAnchoredImmediate(false);
+      });
+    },
+    [setAnchoredImmediate],
+  );
+  useEffect(() => () => setAnchoredImmediate(false), [setAnchoredImmediate]);
   return (
     <EaseHeight
-      pin="top"
+      pin="bottom"
       curve="open"
       fromZero
       leaving={leaving}
       onLeft={onLeft}
-      onAnimatingChange={rowAnchor ? setAnchored : undefined}
+      onHeightDelta={rowAnchor?.keepTopUnlessAtBottom}
+      onAnimatingChange={rowAnchor ? handleAnimatingChange : undefined}
     >
       <PermissionRequestCard permission={permission} client={client} />
     </EaseHeight>
@@ -1150,6 +1173,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               metadata={data.metadata}
               agentMessage={data.agentMessage}
               isLastInSequence={isLastInSequence}
+              revealInPlace={item.id === lastStreamItemId}
               onOpenFilePath={handleToolCallOpenFile}
               maxDetailHeight={maxDetailHeight}
             />
@@ -1166,12 +1190,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             result={data.result}
             status={data.status}
             isLastInSequence={isLastInSequence}
+            revealInPlace={item.id === lastStreamItemId}
             onOpenFilePath={handleToolCallOpenFile}
             maxDetailHeight={maxDetailHeight}
           />
         );
       },
-      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [
+        agentId,
+        context.cwd,
+        lastStreamItemId,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        handleToolCallOpenFile,
+      ],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity

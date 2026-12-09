@@ -1,4 +1,4 @@
-import { File as ExpoFile } from "expo-file-system";
+import { File as ExpoFile, FileMode } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import {
   normalizePickedImageAssetsWith,
@@ -44,6 +44,20 @@ export async function normalizePickedLibraryAssets(
   return normalizePickedLibraryAssetsWith(assets, {
     exportAsPng: exportPickedImageAsPng,
     readVideoBytes: (asset) => new ExpoFile(asset.uri).bytes(),
+    readVideoSlice: async (asset, start, end) => {
+      const file = new ExpoFile(asset.uri);
+      const handle = file.open(FileMode.ReadOnly);
+      try {
+        handle.offset = start;
+        return handle.readBytes(Math.max(0, end - start));
+      } finally {
+        handle.close();
+      }
+    },
+    resolveVideoSize: (asset) => {
+      const size = new ExpoFile(asset.uri).size;
+      return typeof size === "number" && Number.isFinite(size) && size > 0 ? size : undefined;
+    },
   });
 }
 

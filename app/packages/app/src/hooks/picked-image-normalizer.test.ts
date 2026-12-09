@@ -152,4 +152,43 @@ describe("native image attachment picker", () => {
     expect(await result.files[0]?.readBytes()).toEqual(videoBytes);
     expect(readUris).toEqual(["file:///photos/RPReplay_Final.MOV"]);
   });
+
+  it("attaches readSlice and resolved file size on native videos so large clips stream without readBytes", async () => {
+    const { exportAsPng } = fakeExportAsPng();
+    const videoBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const sliceCalls: Array<{ uri: string; start: number; end: number }> = [];
+    let readBytesCalled = false;
+
+    const result = await normalizePickedLibraryAssetsWith(
+      [
+        {
+          uri: "file:///photos/huge.MOV",
+          type: "video",
+          mimeType: "video/quicktime",
+          fileName: "huge.MOV",
+          fileSize: null,
+        },
+      ],
+      {
+        exportAsPng,
+        readVideoBytes: async () => {
+          readBytesCalled = true;
+          return videoBytes;
+        },
+        readVideoSlice: async (asset, start, end) => {
+          sliceCalls.push({ uri: asset.uri, start, end });
+          return videoBytes.subarray(start, end);
+        },
+        resolveVideoSize: () => videoBytes.byteLength,
+      },
+    );
+
+    expect(result.files).toHaveLength(1);
+    const picked = result.files[0]!;
+    expect(picked.size).toBe(8);
+    expect(picked.readSlice).toBeDefined();
+    expect(await picked.readSlice!(2, 6)).toEqual(new Uint8Array([3, 4, 5, 6]));
+    expect(sliceCalls).toEqual([{ uri: "file:///photos/huge.MOV", start: 2, end: 6 }]);
+    expect(readBytesCalled).toBe(false);
+  });
 });

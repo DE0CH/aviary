@@ -109,8 +109,36 @@ function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string)
   return link.url.slice(workspaceRoot.length + 1);
 }
 
+const PREPARE_MARKDOWN_CACHE_LIMIT = 256;
+type PreparedMarkdownSource = ReturnType<typeof computePreparedMarkdownSource>;
+const preparedMarkdownCache = new Map<string, PreparedMarkdownSource>();
+
 /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
 export function prepareMarkdownSource(
+  source: string,
+  workspaceRoot?: string,
+  options: { supportsSvg?: boolean } = {},
+): PreparedMarkdownSource {
+  const supportsSvgKey = options.supportsSvg === false ? "0" : "1";
+  const cacheKey = `${supportsSvgKey}\0${workspaceRoot ?? ""}\0${source}`;
+  const cached = preparedMarkdownCache.get(cacheKey);
+  if (cached !== undefined) {
+    preparedMarkdownCache.delete(cacheKey);
+    preparedMarkdownCache.set(cacheKey, cached);
+    return cached;
+  }
+  const computed = computePreparedMarkdownSource(source, workspaceRoot, options);
+  preparedMarkdownCache.set(cacheKey, computed);
+  if (preparedMarkdownCache.size > PREPARE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = preparedMarkdownCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      preparedMarkdownCache.delete(oldestKey);
+    }
+  }
+  return computed;
+}
+
+function computePreparedMarkdownSource(
   source: string,
   workspaceRoot?: string,
   options: { supportsSvg?: boolean } = {},

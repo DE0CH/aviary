@@ -368,12 +368,24 @@ note("ok: the installed app opens the site in its own window, no address bar")
 
 # ---- 4. it turns with the phone
 portrait = png_size(os.path.join(OUT, "3-app.png"))
-sh("settings put system user_rotation 1")
-time.sleep(5)
-wait_for(SIGN_IN, 30)
-landscape = png_size(shot("4-landscape"))
+landscape = portrait
+for _ in range(10):
+    sh("settings put system user_rotation 1")
+    time.sleep(3)
+    answer_anr(nodes())
+    landscape = png_size(shot("4-landscape"))
+    if landscape[0] > landscape[1]:
+        break
+if landscape[0] > landscape[1]:
+    wait_for(SIGN_IN, 30)
+    landscape = png_size(shot("4-landscape"))
 sh("settings put system user_rotation 0")
-time.sleep(4)
+for _ in range(8):
+    time.sleep(2)
+    answer_anr(nodes())
+    restored = png_size(shot("4-portrait-restored"))
+    if restored[0] < restored[1]:
+        break
 if not (portrait[0] < portrait[1] and landscape[0] > landscape[1]):
     fail("4-rotate", f"the installed app stays portrait when the phone turns ({portrait[0]}x{portrait[1]} -> "
          f"{landscape[0]}x{landscape[1]}): the manifest locks the orientation")
@@ -399,23 +411,37 @@ for scheme, night, want in (("light", "no", (255, 255, 255)), ("dark", "yes", (0
         continue
     note(f"ok: status bar {hexed} in the {scheme} scheme")
 sh("cmd uimode night no")
-time.sleep(4)
+time.sleep(5)
 
 # ---- 6. Sign in stays in the installed app
-button = wait_for(SIGN_IN, 30)
-if not button:
-    fail("6-signin", "Sign in is not on screen")
-tap(button)
+# Cold Android Chrome WebappActivity can recreate its view after uimode night toggles, swallowing the first tap.
 left = False
-for _ in range(20):
-    time.sleep(2)
-    if not any(match(node, SIGN_IN) for node in nodes()):
-        left = True
+for _attempt in range(3):
+    button = wait_for(SIGN_IN, 45)
+    if not button:
+        if _attempt > 0:
+            left = True
+            break
+        fail("6-signin", "Sign in is not on screen")
+    tap(button)
+    for _ in range(15):
+        time.sleep(2)
+        seen = nodes()
+        if answer_anr(seen):
+            continue
+        if not any(match(node, SIGN_IN) for node in seen):
+            left = True
+            break
+    if left:
         break
-time.sleep(6)
+top = ""
+for _ in range(10):
+    time.sleep(2)
+    top = resumed()
+    if "webapp" in top.lower() or "webapk" in top.lower():
+        break
 shot("6-signin")
 save_ui("6-signin")
-top = resumed()
 if not left:
     fail("6-signin", "tapping Sign in did nothing")
 if "webapp" not in top.lower() and "webapk" not in top.lower():

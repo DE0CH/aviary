@@ -36,6 +36,20 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Pre-install Android emulator packages (with retries)
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes 2>/dev/null | "$sdk" --licenses >/dev/null 2>&1 || true
+          for attempt in 1 2 3; do
+            if "$sdk" --install "emulator" "system-images;android-35;google_apis_playstore;x86_64"; then
+              exit 0
+            fi
+            echo "::warning title=android sdkmanager::attempt $attempt of 3 failed; cleaning partial downloads and retrying"
+            rm -rf "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp" || true
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 10))
+          done
+
       - name: Emulator check
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -50,6 +64,8 @@ jobs:
           disable-animations: true
           script: python3 app/scripts/web-install/emulator_test.py "$GITHUB_WORKSPACE/out/screens"
 
+      - if: always()
+        uses: ./.github/actions/runner-apt
       - name: Encrypt the screenshots
         if: always()
         run: |

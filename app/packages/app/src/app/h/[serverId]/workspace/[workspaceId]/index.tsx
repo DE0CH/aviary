@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
@@ -171,16 +171,26 @@ function WorkspaceDeck() {
     );
   }, []);
 
-  const reconciliationNow = Date.now();
+  const activeSelectionKey = activeSelection ? getWorkspaceSelectionKey(activeSelection) : null;
+  const selectionTimestampRef = useRef<{ key: string | null; now: number } | null>(null);
+  if (
+    selectionTimestampRef.current === null ||
+    selectionTimestampRef.current.key !== activeSelectionKey
+  ) {
+    selectionTimestampRef.current = { key: activeSelectionKey, now: Date.now() };
+  }
+  const reconciliationNow = selectionTimestampRef.current.now;
+  const maxMountedWorkspaces = resolveWorkspaceDeckRetentionLimit({ isNative });
+
   const nextRetainedSelections = useMemo(
     () =>
       reconcileRetainedWorkspaceSelections({
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
-        maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+        maxMountedWorkspaces,
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, maxMountedWorkspaces, reconciliationNow, retainedSelections],
   );
   const renderedSelections = useMemo(
     () =>
@@ -194,7 +204,7 @@ function WorkspaceDeck() {
     [activeSelection, renderedSelections],
   );
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!areRetainedWorkspaceSelectionListsEqual(retainedSelections, nextRetainedSelections)) {
       setRetainedSelections(nextRetainedSelections);
     }
@@ -204,7 +214,7 @@ function WorkspaceDeck() {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
       entries: nextRetainedSelections,
       activeSelection,
-      now: reconciliationNow,
+      now: Date.now(),
     });
     if (expirationDelay === null) {
       return;
@@ -215,12 +225,12 @@ function WorkspaceDeck() {
           currentEntries: current,
           activeSelection,
           now: Date.now(),
-          maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+          maxMountedWorkspaces,
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, maxMountedWorkspaces, nextRetainedSelections]);
 
   return (
     <RenderProfile id="WorkspaceDeck">
