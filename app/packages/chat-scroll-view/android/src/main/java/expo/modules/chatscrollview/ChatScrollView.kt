@@ -34,7 +34,7 @@ class ChatScrollView(
 
   private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
   private val scrollView: ChatInnerScrollView = ChatInnerScrollView(context)
-  private val contentHost: FrameLayout = FrameLayout(context)
+  private val contentHost: ChatContentHost = ChatContentHost(context)
 
   // Single native state machine (mirrors src/scroll-state.ts).
   private var sessionKey: String = ""
@@ -314,6 +314,16 @@ class ChatScrollView(
   }
 
   // MARK: - Layout & synchronous reconciliation
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    val w = MeasureSpec.getSize(widthMeasureSpec)
+    val h = MeasureSpec.getSize(heightMeasureSpec)
+    setMeasuredDimension(w, h)
+    scrollView.measure(
+      MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+      MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+    )
+  }
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     val w = max(0, r - l)
@@ -638,10 +648,49 @@ class ChatScrollView(
     return null
   }
 
-  // MARK: - Inner ScrollView
+  // MARK: - Fabric-safe ContentHost & Inner ScrollView
+
+  /**
+   * Hosts React Native Fabric's ReactViewGroup content child inside ScrollView without ever
+   * invoking View.measure(UNSPECIFIED/AT_MOST) or View.layout() on Fabric-owned children
+   * (ReactViewGroup.onMeasure asserts MeasureSpec.EXACTLY because SurfaceMountingManager
+   * measures and lays out each ReactViewGroup directly).
+   */
+  private inner class ChatContentHost(context: Context) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+      val viewportW = MeasureSpec.getSize(widthMeasureSpec)
+      val contentChild = if (childCount > 0) getChildAt(0) else null
+      val contentW = max(viewportW, contentChild?.width ?: 0)
+      val contentH = max(0, contentChild?.height ?: 0)
+      val minH = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+        MeasureSpec.getSize(heightMeasureSpec)
+      } else {
+        scrollView.measuredHeight
+      }
+      val hostH = max(minH, topInsetPx + contentH + bottomInsetPx)
+      setMeasuredDimension(contentW, hostH)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+      // Do not overwrite Fabric-owned child layouts; syncContentAndReconcile() applies topInsetPx.
+    }
+  }
 
   private inner class ChatInnerScrollView(context: Context) : ScrollView(context) {
     private var didStartDragInGesture = false
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+      val w = MeasureSpec.getSize(widthMeasureSpec)
+      val h = MeasureSpec.getSize(heightMeasureSpec)
+      setMeasuredDimension(w, h)
+      val contentChild = if (contentHost.childCount > 0) contentHost.getChildAt(0) else null
+      val contentH = max(0, contentChild?.height ?: 0)
+      val hostH = max(h, topInsetPx + contentH + bottomInsetPx)
+      contentHost.measure(
+        MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+        MeasureSpec.makeMeasureSpec(hostH, MeasureSpec.EXACTLY)
+      )
+    }
 
     // Prevent Android focus/selection requests from hijacking timeline scroll position.
     override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect?): Int = 0
