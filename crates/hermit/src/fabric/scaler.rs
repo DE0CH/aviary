@@ -866,7 +866,7 @@ struct Movable {
 /// Per-host concurrent migration limit for fast retiring drain, respecting `sandboxd.limits.maxMigrations`.
 #[must_use]
 fn fast_drain_cap(h: &HostRow) -> usize {
-    h.max_migrations().min(FAST_DRAIN_PER_HOST).max(1)
+    h.max_migrations().clamp(1, FAST_DRAIN_PER_HOST)
 }
 
 /// Picks the fullest target slot with `free >= need`, not `exclude`, and with incoming migration headroom.
