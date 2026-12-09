@@ -241,7 +241,7 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
   // -------------------
   // Google Gemini
   // -------------------
-  [/^gemini-3/, LIMITS['1m']], // Gemini 3.x (Pro, Flash, 3.1, etc.): 1M
+  [/^gemini-(?:[3-9]|\d{2,})/, LIMITS['1m']], // Gemini 3.x+ (3.x, 4.x, etc.): 1M
   [/^gemini-/, LIMITS['1m']], // Gemini fallback (1.5, 2.x): 1M
 
   // -------------------
@@ -332,8 +332,8 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
  */
 const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
-  [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
-  [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
+  [/^gemini-(?:[3-9]|\d{2,})/, LIMITS['64k']], // Gemini 3.x+: 64K
+  [/^gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.x): 8K
 
   // OpenAI
   [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
