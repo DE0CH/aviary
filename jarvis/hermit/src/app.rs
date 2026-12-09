@@ -50,6 +50,8 @@ pub struct Inner {
     pub gemini_url: String,
     /// Hard monthly USD spend cap enforced in real time against Postgres `gemini_spend`.
     pub gemini_budget_usd: f64,
+    /// Optional upstream configuration for the unified `/ops/` page.
+    pub ops: crate::ops::OpsConfig,
 }
 
 impl App {

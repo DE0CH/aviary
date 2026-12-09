@@ -897,7 +897,7 @@ mod tests {
         };
         let host = |c: &Config| {
             let ip = std::net::IpAddr::from([10, 99, 0, 10]);
-            crate::fabric::scaler::user_data(c, "h", ip, "priv", "pub", &secrets)["host"].clone()
+            crate::fabric::infra_pool::user_data(c, "h", ip, "priv", "pub", &secrets)["host"].clone()
         };
         let off = load(&|_| {}).unwrap();
         assert!(!off.file.fabric.direct_egress && host(&off).get("directEgress").is_none());

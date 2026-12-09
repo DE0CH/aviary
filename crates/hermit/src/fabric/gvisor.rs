@@ -18,7 +18,9 @@ use crate::fabric::ec2::Ec2;
 use crate::fabric::hosts::{self, HostRow, HostStatus, Sizing};
 use crate::fabric::network::{self, EgressSource};
 use crate::fabric::sandboxd::{self, Clients, Connect};
-use crate::fabric::{CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, migrate, placement, scaler};
+use crate::fabric::{
+    CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, infra_pool, migrate, placement, scaler,
+};
 use crate::tasks::Claim;
 
 /// The secrets a new AWS host gets in its user data (hermit 13.5): the shared host server certificate and the CA
@@ -328,7 +330,7 @@ impl Fabric for Gvisor {
             let Ok(core) = self.core() else {
                 return Launch::Off;
             };
-            match scaler::launch(self, &core, "a sandbox waits for a host", false).await {
+            match infra_pool::launch(self, &core, "a sandbox waits for a host", false).await {
                 Ok(l) => l,
                 Err(e) => {
                     tracing::warn!(error = %e, "launch failed");
