@@ -279,9 +279,13 @@ describe("uploadAssetResumable", () => {
     const source = await reader.openFile(null, 3);
     expect(source.size).toBe(5);
     const first = await source.slice(0, 3);
-    expect(first).toEqual({ value: new Uint8Array([10, 20, 30]), done: false });
+    expect(Array.from(first.value as Uint8Array)).toEqual([10, 20, 30]);
+    expect((first.value as Uint8Array & { size?: number }).size).toBe(3);
+    expect(first.done).toBe(false);
     const second = await source.slice(3, 6);
-    expect(second).toEqual({ value: new Uint8Array([40, 50]), done: true });
+    expect(Array.from(second.value as Uint8Array)).toEqual([40, 50]);
+    expect((second.value as Uint8Array & { size?: number }).size).toBe(2);
+    expect(second.done).toBe(true);
     expect(sliceCalls).toEqual([
       [0, 3],
       [3, 5],
