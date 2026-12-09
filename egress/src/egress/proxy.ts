@@ -43,7 +43,7 @@ import {
 } from "./media.ts";
 import { isRequestId, personKey, uuidv7 } from "./ids.ts";
 import { PROXY_REALM, presentedToken, type Claims, type SandboxTokens } from "./tokens.ts";
-import { parseServiceAccount, VertexAuth, vertexEndpointUrl } from "./vertex.ts";
+import { parseServiceAccount, VertexAuth, vertexEndpointUrl, VertexThoughtRewriter } from "./vertex.ts";
 
 /** What one in-flight piece of work is, for the drain bounds and egress_drain_cut_total{kind}. */
 export type DrainKind = "model" | "tunnel" | "fixed" | "tools";
@@ -62,9 +62,9 @@ export const MODEL_PREOPEN_BYTES = 256 * 1024;
 export const MODEL_SPOOL_MAX = 256 * 1024 * 1024;
 /** A magpie or hermit upstream silent this long ends the request (above the 25-30 s long-polls). */
 const FIXED_IDLE_MS = 120_000;
-/** 3.11.4: an upstream silent this long ends a model call (socket inactivity; the model route has no total timeout, a
- * stream that keeps sending runs as long as the client waits). */
-const MODEL_IDLE_MS = 120_000;
+/** 3.11.4: default upstream idle timeout on a model call when `route.timeoutSeconds` is omitted (socket inactivity; the
+ * model route has no total timeout, a stream that keeps sending runs as long as the client waits). */
+const MODEL_IDLE_MS = 300_000;
 /** The tools route's request timeout when its config names none (3.11.4: at least 180 s). */
 const TOOLS_TIMEOUT_MS = 180_000;
 /** The client `Aviary-*` headers that reach magpie, hermit and tools unchanged (gateway-api headers::FORWARDED). */
@@ -741,7 +741,10 @@ export class Egress {
         const o = mk({ protocol: targetUp.protocol, hostname: targetUp.hostname, port: targetUp.port || undefined, method: req.method, path: targetPath, headers: targetHeaders, ...viaExit }, (ures) => {
           answered = true;
           sniff.contentType = String(ures.headers["content-type"] || "");
-          this.#head(res, ures.statusCode ?? 502, stripHop(ures.headers));
+          const thoughtRewrite = outIsVertex && isModel && sniff.contentType.toLowerCase().includes("text/event-stream") ? new VertexThoughtRewriter() : null;
+          const outHeaders = stripHop(ures.headers);
+          if (thoughtRewrite) delete outHeaders["content-length"];
+          this.#head(res, ures.statusCode ?? 502, outHeaders);
           res.flushHeaders();
           const failing = !isModel && (ures.statusCode ?? 502) >= 400;
           ures.on("data", (c: Buffer) => {
@@ -759,13 +762,21 @@ export class Egress {
               }
             }
             if (failing) answer.push(c);
+            const outChunk = thoughtRewrite ? thoughtRewrite.push(c) : c;
+            if (outChunk.length === 0) return;
             // at the reader's pace: what the caller has not taken stays with the upstream, never in egress's memory
-            if (!res.write(c)) {
+            if (!res.write(outChunk)) {
               ures.pause();
               res.once("drain", () => ures.resume());
             }
           });
-          ures.on("end", () => res.end());
+          ures.on("end", () => {
+            if (thoughtRewrite) {
+              const tail = thoughtRewrite.end();
+              if (tail.length > 0) res.write(tail);
+            }
+            res.end();
+          });
           ures.on("error", () => res.destroy());
           res.on("close", () => {
             if (!ures.complete) ures.destroy();
@@ -773,7 +784,7 @@ export class Egress {
           });
         });
         if (isModel) {
-          const ms = this.#o.modelIdleMs ?? MODEL_IDLE_MS;
+          const ms = this.#o.modelIdleMs ?? ((route.timeoutSeconds ?? 0) * 1000 || MODEL_IDLE_MS);
           o.setTimeout(ms, () => o.destroy(new Error("upstream idle")));
         } else {
           const ms = (route.timeoutSeconds ?? 0) * 1000 || TOOLS_TIMEOUT_MS;
