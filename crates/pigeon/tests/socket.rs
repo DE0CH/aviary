@@ -1320,7 +1320,10 @@ async fn sending_to_a_conversation_on_a_retired_model_is_refused_until_switched(
 
     // Sending is refused with the configured retirement message without forwarding to magpie
     let (k, r) = ws
-        .rpc("send_agent_message_request", json!({"agentId": c, "text": "hello"}))
+        .rpc(
+            "send_agent_message_request",
+            json!({"agentId": c, "text": "hello", "messageId": "m1"}),
+        )
         .await;
     assert_eq!(k, "send_agent_message_response");
     assert_eq!(r["accepted"], false);
@@ -1338,7 +1341,7 @@ async fn sending_to_a_conversation_on_a_retired_model_is_refused_until_switched(
     let (_, r2) = ws
         .rpc(
             "send_agent_message_request",
-            json!({"agentId": c, "text": "hello again"}),
+            json!({"agentId": c, "text": "hello again", "messageId": "m2"}),
         )
         .await;
     assert_eq!(r2["accepted"], true);

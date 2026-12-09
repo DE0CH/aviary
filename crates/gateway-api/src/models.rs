@@ -413,7 +413,7 @@ mod tests {
     fn retired_models_round_trip_and_omit_when_empty() {
         let none: Models =
             serde_json::from_str(r#"{"default":"a","small":"a","title":"a","contextTokens":1,"models":[]}"#).unwrap();
-        assert!(none.retired.is_empty());
+        assert_eq!(none.retired, vec![]);
         assert_eq!(serde_json::to_value(&none).unwrap().get("retired"), None);
 
         let some: Models = serde_json::from_str(
