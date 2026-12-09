@@ -500,10 +500,7 @@ async fn heartbeat(
         }
         let age_ms = now.saturating_sub(h.created_at.unix_timestamp() * 1000);
         if age_ms < infra_pool::EARLY_REBALANCE_MS {
-            let sub = info
-                .subnet_id
-                .as_deref()
-                .unwrap_or(f.aws.subnet.as_str());
+            let sub = info.subnet_id.as_deref().unwrap_or(f.aws.subnet.as_str());
             let ity = info
                 .instance_type
                 .as_deref()
@@ -597,7 +594,7 @@ async fn vanished(
                     object: cp.ram_object.clone(),
                     key: cp.key_sealed.clone(),
                     frozen_at: Some(taken_rfc.clone()),
-                    rollback_gen: Some(cp.gen),
+                    rollback_gen: Some(cp.generation),
                     rollback_taken_at: Some(taken_rfc.clone()),
                     transcript_cursor: Some(cp.transcript_cursor),
                 };
@@ -620,7 +617,7 @@ async fn vanished(
                             event = "sandbox_rollback",
                             sandbox = %id,
                             host = %host,
-                            rollback_gen = cp.gen,
+                            rollback_gen = cp.generation,
                             taken_at = %taken_rfc,
                             transcript_cursor = cp.transcript_cursor,
                             why,
@@ -633,7 +630,7 @@ async fn vanished(
                             Some(id),
                             serde_json::json!({
                                 "why": why,
-                                "gen": cp.gen,
+                                "gen": cp.generation,
                                 "takenAt": taken_rfc,
                                 "transcriptCursor": cp.transcript_cursor,
                             }),

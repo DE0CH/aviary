@@ -279,7 +279,7 @@ pub struct Frozen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointRow {
     pub sandbox_id: Uuid,
-    pub gen: i64,
+    pub generation: i64,
     pub taken_at: OffsetDateTime,
     pub bucket: String,
     pub ram_object: String,
@@ -289,7 +289,7 @@ pub struct CheckpointRow {
     pub key_sealed: String,
 }
 
-/// Commits generation `gen` into `sandbox_checkpoints` and prunes generations older than `gen - 1`
+/// Commits generation `generation` into `sandbox_checkpoints` and prunes generations older than `generation - 1`
 /// (2-generation retention: `gen N-1` stays intact until `gen N` commits). Returns pruned rows so
 /// callers can delete their S3 objects only after the commit succeeded.
 ///
@@ -304,7 +304,7 @@ pub async fn record_checkpoint(pool: &Pool, cp: &CheckpointRow) -> Result<Vec<Ch
          on conflict (sandbox_id, gen) do nothing",
         &[
             &cp.sandbox_id,
-            &cp.gen,
+            &cp.generation,
             &cp.taken_at,
             &cp.bucket,
             &cp.ram_object,
@@ -315,7 +315,7 @@ pub async fn record_checkpoint(pool: &Pool, cp: &CheckpointRow) -> Result<Vec<Ch
         ],
     )
     .await?;
-    let keep_min = cp.gen.saturating_sub(1);
+    let keep_min = cp.generation.saturating_sub(1);
     let old = c
         .query(
             "delete from sandbox_checkpoints
@@ -328,7 +328,7 @@ pub async fn record_checkpoint(pool: &Pool, cp: &CheckpointRow) -> Result<Vec<Ch
     for r in old {
         pruned.push(CheckpointRow {
             sandbox_id: r.try_get(0)?,
-            gen: r.try_get(1)?,
+            generation: r.try_get(1)?,
             taken_at: r.try_get(2)?,
             bucket: r.try_get(3)?,
             ram_object: r.try_get(4)?,
@@ -360,7 +360,7 @@ pub async fn latest_checkpoint(pool: &Pool, sandbox_id: Uuid) -> Result<Option<C
     row.map(|r| {
         Ok(CheckpointRow {
             sandbox_id: r.try_get(0)?,
-            gen: r.try_get(1)?,
+            generation: r.try_get(1)?,
             taken_at: r.try_get(2)?,
             bucket: r.try_get(3)?,
             ram_object: r.try_get(4)?,
