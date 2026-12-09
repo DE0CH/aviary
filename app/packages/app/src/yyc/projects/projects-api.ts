@@ -1,5 +1,5 @@
 /**
- * REST client for YYC AI personal projects (`/api/jarvis/projects*`).
+ * REST client for YYC AI personal and isolated projects (`/api/jarvis/projects*`).
  * Kept lightweight and framework-free so both components and unit tests can import it.
  */
 import { accessHeaders } from "@/yyc/access-token";
