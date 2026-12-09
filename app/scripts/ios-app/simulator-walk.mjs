@@ -195,13 +195,14 @@ async function main() {
     check("the Activity panel's header is below the status bar, where the chat's is",
       chatTop !== null && panelTop !== null && panelTop >= chatTop - 4,
       `chat title top ${chatTop}, Activity title top ${panelTop}`);
-    // a tool call opens in place on a phone, its header held where the finger was (Deyao, 2026-11-20): the list is
-    // inverted, so without the scroll it gives back each frame the header would rise by the details' height
+    // a tool call opens in place on a phone, its header held where the finger was (Deyao, 2026-11-20):
+    // top-down ChatScrollView grows details downward with 0 pt header drift on every CADisplayLink frame
     const steps = await flowWithRetry(maestro, udid, "walk-tool", env);
     check("the conversation with steps opens and its turn shows its tool calls", steps);
     if (!steps) return;
     const closedTop = await topOf(maestro, udid, "tool-call-badge", "tool-closed");
-    // Record the tool-call expansion so CI artifacts keep a real video of the transition.
+    standIn.jitterReports.length = 0;
+    // Record the tool-call expansion and collapse so CI artifacts keep a real video of the transition.
     const videoPath = path.join(out, "tool-open.mp4");
     const recorder = spawn("xcrun", ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", videoPath], {
       stdio: "ignore",
@@ -216,8 +217,25 @@ async function main() {
     if (!toolOpened) return;
     const openTop = await topOf(maestro, udid, "tool-call-badge", "tool-open");
     check("an opened tool call's header stays where it was tapped",
-      closedTop !== null && openTop !== null && Math.abs(openTop - closedTop) <= 4,
+      closedTop !== null && openTop !== null && Math.abs(openTop - closedTop) <= 1,
       `header top ${closedTop} closed, ${openTop} open`);
+    // Wait briefly for the 650 ms native CADisplayLink probe report to arrive at the stand-in.
+    for (let wait = 0; wait < 10 && standIn.jitterReports.length === 0; wait += 1) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    fs.writeFileSync(path.join(out, "jitter-reports.json"), JSON.stringify(standIn.jitterReports, null, 2) + "\n");
+    const openReport = standIn.jitterReports.at(-1) ?? null;
+    check("mid-animation CADisplayLink header jitter is 0 pt (<= 0.5 pt) on every frame",
+      Boolean(
+        openReport &&
+        openReport.found &&
+        openReport.frameCount >= 5 &&
+        openReport.maxFrameToFrameDriftPt <= 0.5 &&
+        openReport.maxTotalDriftPt <= 0.5,
+      ),
+      openReport
+        ? `frames=${openReport.frameCount}, maxFrameDrift=${openReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${openReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${openReport.maxOffsetDriftPt.toFixed(3)}pt`
+        : "no CADisplayLink jitter report received");
   } finally {
     try {
       run("xcrun", ["simctl", "io", udid, "screenshot", path.join(out, "final.png")]);

@@ -30,24 +30,18 @@ describe("keyboard layout reservation", () => {
 });
 
 describe("resolveStreamKeyboardInset", () => {
-  it("uses the native scroll inset on iOS without changing content size", () => {
+  it("exposes the settled top inset for top-down ChatScrollView on iOS and Android", () => {
     expect(resolveStreamKeyboardInset({ platform: "ios", settledShift: 311 })).toEqual({
-      contentContainerPaddingBottom: 0,
-      contentInset: { bottom: 311 },
+      topInset: 311,
     });
-  });
-
-  it("keeps Android's exact content-container padding behavior", () => {
     expect(resolveStreamKeyboardInset({ platform: "android", settledShift: 311 })).toEqual({
-      contentContainerPaddingBottom: 311,
-      contentInset: undefined,
+      topInset: 311,
     });
   });
 
   it("does not expose a negative inset", () => {
     expect(resolveStreamKeyboardInset({ platform: "ios", settledShift: -1 })).toEqual({
-      contentContainerPaddingBottom: 0,
-      contentInset: { bottom: 0 },
+      topInset: 0,
     });
   });
 });

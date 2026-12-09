@@ -5,7 +5,6 @@ import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
 import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
 import { EaseHeight } from "@/components/ui/ease-height";
-import { useRowAnchor } from "./row-anchor";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
 import { withLeaving, type Shown } from "@/components/ui/ease-height-motion";
 import {
@@ -177,43 +176,6 @@ function AnimatedPermissionCard({
   leaving: boolean;
   onLeft: () => void;
 }) {
-  const rowAnchor = useRowAnchor();
-  const anchoredRef = useRef(false);
-  const releaseAnchorRafRef = useRef<number | null>(null);
-  const setAnchoredImmediate = useCallback(
-    (next: boolean) => {
-      if (releaseAnchorRafRef.current !== null) {
-        cancelAnimationFrame(releaseAnchorRafRef.current);
-        releaseAnchorRafRef.current = null;
-      }
-      if (anchoredRef.current === next) return;
-      anchoredRef.current = next;
-      if (next) {
-        rowAnchor?.beginAnchor();
-      } else {
-        rowAnchor?.endAnchor();
-      }
-    },
-    [rowAnchor],
-  );
-  const handleAnimatingChange = useCallback(
-    (next: boolean) => {
-      if (next) {
-        setAnchoredImmediate(true);
-        return;
-      }
-      if (!anchoredRef.current) return;
-      if (releaseAnchorRafRef.current !== null) {
-        cancelAnimationFrame(releaseAnchorRafRef.current);
-      }
-      releaseAnchorRafRef.current = requestAnimationFrame(() => {
-        releaseAnchorRafRef.current = null;
-        setAnchoredImmediate(false);
-      });
-    },
-    [setAnchoredImmediate],
-  );
-  useEffect(() => () => setAnchoredImmediate(false), [setAnchoredImmediate]);
   return (
     <EaseHeight
       pin="bottom"
@@ -221,8 +183,6 @@ function AnimatedPermissionCard({
       fromZero
       leaving={leaving}
       onLeft={onLeft}
-      onHeightDelta={rowAnchor?.keepTopUnlessAtBottom}
-      onAnimatingChange={rowAnchor ? handleAnimatingChange : undefined}
     >
       <PermissionRequestCard permission={permission} client={client} />
     </EaseHeight>
@@ -230,7 +190,6 @@ function AnimatedPermissionCard({
 }
 
 function AnimatedPersonCard({ card, view }: { card: PersonCard; view: CardView | null }) {
-  const rowAnchor = useRowAnchor();
   const [mounted, setMounted] = useState(Boolean(view));
   const [retainedView, setRetainedView] = useState<CardView | null>(view);
   if (view && (!mounted || retainedView !== view)) {
@@ -242,20 +201,6 @@ function AnimatedPersonCard({ card, view }: { card: PersonCard; view: CardView |
   const hide = useCallback(() => {
     if (!viewRef.current) setMounted(false);
   }, []);
-  const anchoredRef = useRef(false);
-  const setAnchored = useCallback(
-    (next: boolean) => {
-      if (anchoredRef.current === next) return;
-      anchoredRef.current = next;
-      if (next) {
-        rowAnchor?.beginAnchor();
-      } else {
-        rowAnchor?.endAnchor();
-      }
-    },
-    [rowAnchor],
-  );
-  useEffect(() => () => setAnchored(false), [setAnchored]);
   const shown = Boolean(view) || (!isWeb && mounted);
   if (!shown || !retainedView) return null;
   return (
@@ -264,7 +209,6 @@ function AnimatedPersonCard({ card, view }: { card: PersonCard; view: CardView |
       curve="open"
       leaving={!view}
       onLeft={hide}
-      onAnimatingChange={rowAnchor ? setAnchored : undefined}
     >
       <PersonCardView card={card} view={retainedView} />
     </EaseHeight>
@@ -2098,10 +2042,6 @@ const stylesheet = StyleSheet.create((theme) => ({
   syncingIndicatorText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
-  },
-  invertedWrapper: {
-    transform: [{ scaleY: -1 }],
-    width: "100%",
   },
   emptyStateText: {
     color: theme.colors.foregroundMuted,

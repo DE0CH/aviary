@@ -21,6 +21,7 @@
     "url": "https://github.com/getpaseo/paseo.git"
   },
   "workspaces": [
+    "packages/chat-scroll-view",
     "packages/expo-two-way-audio",
     "packages/highlight",
     "packages/plugin",
@@ -36,7 +37,7 @@
     "build:relay": "npm run build --workspace=@getpaseo/relay",
     "build:protocol": "npm run build --workspace=@getpaseo/protocol",
     "build:client": "npm run build --workspace=@getpaseo/client",
-    "build:app-deps": "npm run build:highlight && npm run build:client && npm run build:plugin && npm run build --workspace=@getpaseo/expo-two-way-audio",
+    "build:app-deps": "npm run build:highlight && npm run build:client && npm run build:plugin && npm run build --workspace=@getpaseo/expo-two-way-audio && npm run build --workspace=@getpaseo/chat-scroll-view",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "build:web": "npm run build:app-deps && cd packages/app && expo export --platform web --max-workers 3",
     "dev:web": "npm run build:app-deps && cd packages/app && expo start --web"
