@@ -4,6 +4,7 @@
 import { parseExit, type ExitConfig } from "./exit.ts";
 import { readFileSync } from "node:fs";
 import { expandEnv, type Modality, type ModelPlan, type ModelPricing, type ModelUpstream, type ReasoningEffort } from "../common/config.ts";
+import type { BytePlusSeedanceModelPricing, RouteAuth, RouteMeter, VertexImagePricing } from "./media.ts";
 import { parseServiceAccount, type VertexConfig } from "./vertex.ts";
 
 export const EGRESS_CONFIG_PATH = "/etc/egress/egress.json";
@@ -83,6 +84,10 @@ export interface EgressRoute {
   /** sandbox routes only: `false` for an upstream outside YYC (a private GitHub repository, read-only): it gets no
    * `Aviary-*` header at all, so no staff identity leaves; the route's log row still names who asked */
   identity?: false;
+  /** sandbox routes only: dynamic upstream auth ("vertex" mints a Vertex AI OAuth2 Bearer token from `vertex`) */
+  auth?: RouteAuth;
+  /** sandbox routes only: generative media metering + model allowlist + shared budget enforcement */
+  meter?: RouteMeter;
 }
 
 /** A sandbox route (not `model` or `tools`). */
@@ -219,7 +224,51 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       if (r.identityHeaders !== undefined && (typeof r.identityHeaders !== "object" || Object.entries(r.identityHeaders).some(([k, v]) => !HEADER_NAME.test(k) || k.toLowerCase().startsWith("aviary-") || typeof v !== "string" || !FACTS.has(v)))) throw new Error(`egress config: routes[${r.name}].identityHeaders maps header names (not Aviary-*) to sandbox, conversation or person`);
       if (r.identity !== undefined && r.identity !== false) throw new Error(`egress config: routes[${r.name}].identity is false or absent`);
       if (r.identity === false && r.identityHeaders !== undefined) throw new Error(`egress config: routes[${r.name}]: identity: false takes no identityHeaders`);
-    } else if (r.identityHeaders !== undefined || r.identity !== undefined) throw new Error(`egress config: routes[${r.name}].identityHeaders and identity: sandbox routes only`);
+      if (r.auth !== undefined && r.auth !== "vertex") throw new Error(`egress config: routes[${r.name}].auth must be "vertex"`);
+      if (r.auth === "vertex" && !vertex) throw new Error(`egress config: routes[${r.name}]: auth "vertex" requires top-level vertex configuration`);
+    } else if (r.identityHeaders !== undefined || r.identity !== undefined || r.auth !== undefined || r.meter !== undefined) throw new Error(`egress config: routes[${r.name}].identityHeaders, identity, auth and meter: sandbox routes only`);
+    let meter: RouteMeter | undefined;
+    if (r.meter !== undefined) {
+      const m = r.meter as Record<string, unknown>;
+      if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error(`egress config: routes[${r.name}].meter must be an object`);
+      if (m.kind !== "vertex-image" && m.kind !== "byteplus-seedance") throw new Error(`egress config: routes[${r.name}].meter.kind must be "vertex-image" or "byteplus-seedance"`);
+      if (!Array.isArray(m.models) || !m.models.length || m.models.some((x) => typeof x !== "string" || !x))
+        throw new Error(`egress config: routes[${r.name}].meter.models must be a non-empty list of model ids`);
+      const pr = m.pricing as Record<string, unknown> | undefined;
+      if (!pr || typeof pr !== "object" || Array.isArray(pr)) throw new Error(`egress config: routes[${r.name}].meter.pricing must be an object`);
+      const okRate = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+      if (m.kind === "vertex-image") {
+        const pricing: Record<string, VertexImagePricing> = {};
+        for (const id of m.models as string[]) {
+          const p = pr[id] as Record<string, unknown> | undefined;
+          if (!p || typeof p !== "object" || !okRate(p.input) || !okRate(p.textOutput) || !okRate(p.imageOutput))
+            throw new Error(`egress config: routes[${r.name}].meter.pricing[${id}] must have non-negative input, textOutput, imageOutput`);
+          pricing[id] = { input: p.input as number, textOutput: p.textOutput as number, imageOutput: p.imageOutput as number };
+        }
+        meter = { kind: "vertex-image", models: [...(m.models as string[])], pricing };
+      } else {
+        const pricing: Record<string, BytePlusSeedanceModelPricing> = {};
+        for (const id of m.models as string[]) {
+          const p = pr[id] as Record<string, unknown> | undefined;
+          if (
+            !p ||
+            typeof p !== "object" ||
+            !okRate(p.noVideo) ||
+            !okRate(p.withVideo) ||
+            (p.noVideo1080p !== undefined && !okRate(p.noVideo1080p)) ||
+            (p.withVideo1080p !== undefined && !okRate(p.withVideo1080p))
+          )
+            throw new Error(`egress config: routes[${r.name}].meter.pricing[${id}] must have non-negative noVideo, withVideo (and optional 1080p rates)`);
+          pricing[id] = {
+            noVideo: p.noVideo as number,
+            withVideo: p.withVideo as number,
+            ...(p.noVideo1080p !== undefined ? { noVideo1080p: p.noVideo1080p as number } : {}),
+            ...(p.withVideo1080p !== undefined ? { withVideo1080p: p.withVideo1080p as number } : {}),
+          };
+        }
+        meter = { kind: "byteplus-seedance", models: [...(m.models as string[])], pricing };
+      }
+    }
     if (routes.some((x) => x.name === r.name)) throw new Error(`egress config: route ${r.name} twice`);
     need(`routes[${r.name}].upstream`, r.upstream);
     if ((r.name === "model") !== (r.model === true)) throw new Error("egress config: the route named model, and only it, has model: true");
@@ -234,6 +283,8 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       ...(r.timeoutSeconds ? { timeoutSeconds: r.timeoutSeconds } : {}),
       ...(r.identityHeaders ? { identityHeaders: { ...r.identityHeaders } } : {}),
       ...(r.identity === false ? { identity: false as const } : {}),
+      ...(r.auth === "vertex" ? { auth: "vertex" as const } : {}),
+      ...(meter ? { meter } : {}),
     });
   }
   for (const n of ["model", "tools"] as const) if (!routes.some((r) => r.name === n)) throw new Error(`egress config: no route ${n}`);

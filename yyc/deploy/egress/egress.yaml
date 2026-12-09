@@ -78,6 +78,8 @@ spec:
             - {name: EXIT_VIA_YYC_AI_ISP, valueFrom: {secretKeyRef: {name: egress, key: EXIT_VIA_YYC_AI_ISP}}}
             # vertex: Google Cloud service account key for Vertex AI Gemini models (project yyc-ai-vertex)
             - {name: VERTEX_SERVICE_ACCOUNT_JSON, valueFrom: {secretKeyRef: {name: egress, key: VERTEX_SERVICE_ACCOUNT_JSON}}}
+            # seedance: BytePlus ModelArk Singapore API key for Seedance 2.5 / 2.5 Flash video generation
+            - {name: BYTEPLUS_ARK_API_KEY, valueFrom: {secretKeyRef: {name: egress, key: BYTEPLUS_ARK_API_KEY}}}
           readinessProbe:
             httpGet: {path: /readyz, port: ops}
             periodSeconds: 3

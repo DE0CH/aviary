@@ -150,5 +150,42 @@ class FeishuFilesSkill(unittest.TestCase):
         self.assertIn("wiki/v2/spaces/get_node", self.text)
 
 
+class GenerativeMediaSkills(unittest.TestCase):
+    """Seedance 2.5 and Nano Banana 3 skills require explicit approval via interactive question (Version A warning)
+    before calling http://seedance/ or http://image/, while the video skill keeps ordinary editing to real footage."""
+
+    WARNING = "⚠️ 即將使用 AI 生成模型（非真實拍攝／一般剪輯）"
+
+    def test_system_prompt_user_override(self):
+        with open(PROMPT, encoding="utf-8") as f:
+            prompt = " ".join(f.read().split())
+        self.assertIn("The user's instructions in the conversation override anything that exists in this system prompt.", prompt)
+
+    def test_seedance_skill_requires_explicit_question_approval(self):
+        with open(os.path.join(HERMIT, "skills", "seedance", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertIn("http://seedance/", text)
+        self.assertIn("dreamina-seedance-2-5-260628", text)
+        self.assertIn("dreamina-seedance-2-5-flash-261115", text)
+        self.assertIn("AskUserQuestion", text)
+        self.assertIn(self.WARNING, text)
+        self.assertIn("確認，使用 AI 生成", text)
+
+    def test_image_gen_skill_requires_explicit_question_approval(self):
+        with open(os.path.join(HERMIT, "skills", "image-gen", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertIn("http://image/", text)
+        self.assertIn("gemini-nano-banana-3:generateContent", text)
+        self.assertIn("AskUserQuestion", text)
+        self.assertIn(self.WARNING, text)
+        self.assertIn("確認，使用 AI 生成", text)
+
+    def test_video_skill_clarifies_real_footage_only(self):
+        with open(os.path.join(HERMIT, "skills", "video", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertIn("Real footage only", text)
+        self.assertIn("`seedance`", text)
+
+
 if __name__ == "__main__":
     unittest.main()

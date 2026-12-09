@@ -110,11 +110,13 @@ spec:
             items:
               - {key: code.SKILL.md, path: code/SKILL.md}
               - {key: feishu-files.SKILL.md, path: feishu-files/SKILL.md}
+              - {key: image-gen.SKILL.md, path: image-gen/SKILL.md}
               - {key: labels.SKILL.md, path: labels/SKILL.md}
               - {key: newswatch.SKILL.md, path: newswatch/SKILL.md}
               - {key: project-memory.SKILL.md, path: project-memory/SKILL.md}
               - {key: report.SKILL.md, path: report/SKILL.md}
               - {key: schedules.SKILL.md, path: schedules/SKILL.md}
+              - {key: seedance.SKILL.md, path: seedance/SKILL.md}
               - {key: telegram.SKILL.md, path: telegram/SKILL.md}
               - {key: transcribe.SKILL.md, path: transcribe/SKILL.md}
               - {key: video.SKILL.md, path: video/SKILL.md}
