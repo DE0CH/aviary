@@ -1329,11 +1329,17 @@ async fn sending_to_a_conversation_on_a_retired_model_is_refused_until_switched(
 
     // Switching to an active model clears the block and allows sending
     let (_, sw) = ws
-        .rpc("set_agent_model_request", json!({"agentId": c, "modelId": "vendor/model-b"}))
+        .rpc(
+            "set_agent_model_request",
+            json!({"agentId": c, "modelId": "vendor/model-b"}),
+        )
         .await;
     assert_eq!(sw["accepted"], true);
     let (_, r2) = ws
-        .rpc("send_agent_message_request", json!({"agentId": c, "text": "hello again"}))
+        .rpc(
+            "send_agent_message_request",
+            json!({"agentId": c, "text": "hello again"}),
+        )
         .await;
     assert_eq!(r2["accepted"], true);
     assert_eq!(m.calls_to("send_turn"), 1);

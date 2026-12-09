@@ -298,6 +298,7 @@ impl Settings {
                     serde_json::from_value(v).ok()
                 })
                 .collect(),
+            retired: Vec::new(),
             embedding: self.embedding.clone(),
         }
     }

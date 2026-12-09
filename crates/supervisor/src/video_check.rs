@@ -344,6 +344,7 @@ mod tests {
                     modalities: vec![],
                 },
             ],
+            retired: vec![],
             embedding: None,
         };
         assert_eq!(harness_verdict(Some(&models), "gemini-4-neon"), Some(Verdict::Sees));
