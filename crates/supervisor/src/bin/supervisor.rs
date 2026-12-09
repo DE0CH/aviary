@@ -42,6 +42,9 @@ fn main() {
     if argv0 == "sandbox-secret" {
         std::process::exit(supervisor::local::secret_cli(&args[1..]));
     }
+    if argv0 == "vault-secret" || argv0 == "session-secret" {
+        std::process::exit(supervisor::vault_secret::cli(&args[1..]));
+    }
     let code = match args.get(1).map(String::as_str) {
         Some("run") => run(),
         Some("hook") if args.get(2).map(String::as_str) == Some("send-user-file") => supervisor::sent_files::hook_cli(),

@@ -1074,6 +1074,13 @@ pub async fn destroy_and_record(
 pub async fn destroy(core: &Core, row: &SandboxRow) {
     let fabric = &core.providers.fabric;
     crate::console::capture(core, row).await;
+    if core.cfg.file.sandbox.storage.is_nvme_s3()
+        && row.release_reason.as_deref() != Some("vanished")
+        && let Some(host) = row.host.as_deref()
+        && let Err(e) = fabric.sync_workspace(host, &row.name, row.conversation_id).await
+    {
+        tracing::warn!(sandbox = %row.id, host, error = %e, "workspace sync before destroy failed");
+    }
     if (row.host.is_some() || row.ip.is_some())
         && let Err(e) = fabric
             .destroy(row.host.as_deref(), row.migrating_to.as_deref(), &row.name)

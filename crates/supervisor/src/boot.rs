@@ -24,13 +24,19 @@ pub const AGENT_HOME: &str = "/home/sandbox";
 pub const ROOT_HOME: &str = "/root";
 
 /// The boot environment's parts the supervisor uses.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct BootEnv {
     /// `http://sbx:<token>@<proxy address>`.
     pub proxy: String,
     pub path: String,
     pub lang: Option<String>,
     pub lc_all: Option<String>,
+    /// Optional Aviary spawn certificate (`AVIARY_SPAWN_CERT`) forwarded to child processes for `vault-secret`.
+    pub spawn_cert: Option<String>,
+    /// Optional sandbox ephemeral P-256 private key (`AVIARY_SPAWN_KEY`) paired with `spawn_cert`.
+    pub spawn_key: Option<String>,
+    /// Optional vault base URL override (`AVIARY_SECRETS_URL`).
+    pub secrets_url: Option<String>,
 }
 
 impl std::fmt::Debug for BootEnv {
@@ -57,6 +63,9 @@ impl BootEnv {
             // image facts: an image may set neither
             lang: env::try_required("LANG").ok(),
             lc_all: env::try_required("LC_ALL").ok(),
+            spawn_cert: env::try_required(crate::vault_secret::ENV_SPAWN_CERT).ok(),
+            spawn_key: env::try_required(crate::vault_secret::ENV_SPAWN_KEY).ok(),
+            secrets_url: env::try_required(crate::vault_secret::ENV_SECRETS_URL).ok(),
         }
     }
 
@@ -84,6 +93,15 @@ impl BootEnv {
         }
         if let Some(v) = &self.lc_all {
             m.insert("LC_ALL".into(), v.clone());
+        }
+        if let Some(v) = &self.spawn_cert {
+            m.insert(crate::vault_secret::ENV_SPAWN_CERT.into(), v.clone());
+        }
+        if let Some(v) = &self.spawn_key {
+            m.insert(crate::vault_secret::ENV_SPAWN_KEY.into(), v.clone());
+        }
+        if let Some(v) = &self.secrets_url {
+            m.insert(crate::vault_secret::ENV_SECRETS_URL.into(), v.clone());
         }
         m.insert("HOME".into(), home.to_owned());
         for (k, v) in descriptor {
@@ -168,6 +186,7 @@ mod tests {
             path: "/usr/local/bin:/usr/bin:/bin".into(),
             lang: Some("C.UTF-8".into()),
             lc_all: None,
+            ..BootEnv::default()
         }
     }
 

@@ -218,6 +218,16 @@ pub trait Fabric: Send + Sync + 'static {
             })
         })
     }
+    /// Persists a sandbox's local `NVMe` workspace to object storage before stop/evict/release.
+    /// A no-op on fabrics using a shared filesystem or test fakes.
+    fn sync_workspace<'a>(
+        &'a self,
+        _host: &'a str,
+        _name: &'a str,
+        _workspace: Uuid,
+    ) -> Fut<'a, Result<(), FabricError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// What the operator page shows of the fabric (hermit 18.3, 18.6): the scaler's plan, the egress targets, the
     /// slots per host. Nothing known by default. An error is the snapshot's `errors.fabricOps`.
     fn ops(&self) -> Fut<'_, Result<FabricOps, String>> {

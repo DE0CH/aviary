@@ -785,12 +785,135 @@ fn upload_part(c: &AuthCreds, t: &Target, id: &str, num: &str, data: &[u8]) -> R
         .ok_or_else(|| format!("part {num}: no ETag"))
 }
 
-/// `sandboxd s3-put|s3-get <object>`: the exit code (0, or 1 with the reason on stderr).
+/// Exit code returned by `sandboxd s3-get --optional <object>` when S3 answers 404 (absent object).
+pub const EXIT_NOT_FOUND: i32 = 44;
+
+/// `sandboxd s3-head <object>`: exit 0 if present, `EXIT_NOT_FOUND` (44) if 404, 1 on error.
+pub fn head_main(args: &[String]) -> i32 {
+    let [object] = args else {
+        eprintln!("usage: sandboxd s3-head s3://<bucket>/<key>");
+        return 2;
+    };
+    let [Some(id), Some(secret), token, region, endpoint] = crate::env::s3_env() else {
+        eprintln!("sandboxd s3-head: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are needed");
+        return 2;
+    };
+    let region = region.unwrap_or_else(|| "us-east-1".to_owned());
+    let base =
+        Creds { access_key_id: &id, secret_access_key: &secret, session_token: token.as_deref(), region: &region };
+    let t = match target(object, &region, endpoint.as_deref()) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("sandboxd s3-head: {object}: {e}");
+            return 2;
+        }
+    };
+    let auth = match resolve_auth(&base, &t, false) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("sandboxd s3-head: {e}");
+            return 1;
+        }
+    };
+    let mut sink = std::io::sink();
+    match request_inner(&auth, &t, "HEAD", &[], &[], None, &mut sink, true, false) {
+        Ok((200, _)) => 0,
+        Ok((404, _)) => EXIT_NOT_FOUND,
+        Ok((code, body)) => {
+            eprintln!("sandboxd s3-head: {}", why(code, &body));
+            1
+        }
+        Err(e) => {
+            eprintln!("sandboxd s3-head: {e}");
+            1
+        }
+    }
+}
+
+/// `sandboxd ws-manifest <dir>`: walks a local workspace directory and writes a JSON manifest
+/// `{"entries":[{"name":"...","kind":"file|dir|symlink","size":N,"modified":"..."}]}` to stdout.
+pub fn ws_manifest_main(args: &[String]) -> i32 {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let [root] = args else {
+        eprintln!("usage: sandboxd ws-manifest <dir>");
+        return 2;
+    };
+    let root_path = std::path::Path::new(root);
+    let mut entries: Vec<(String, &'static str, u64, i64)> = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, String)> = vec![(root_path.to_path_buf(), String::new())];
+    const MAX_ENTRIES: usize = 50_000;
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for item in rd.flatten() {
+            if entries.len() >= MAX_ENTRIES {
+                break;
+            }
+            let Ok(name) = item.file_name().into_string() else { continue };
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            let Ok(meta) = std::fs::symlink_metadata(item.path()) else { continue };
+            let ft = meta.file_type();
+            let (kind, size) = if ft.is_symlink() {
+                ("symlink", 0)
+            } else if ft.is_dir() {
+                stack.push((item.path(), rel.clone()));
+                ("dir", 0)
+            } else {
+                ("file", meta.len())
+            };
+            entries.push((rel, kind, size, meta.mtime()));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let write_all = (|| -> std::io::Result<()> {
+        out.write_all(br#"{"entries":["#)?;
+        for (i, (rel, kind, size, mtime)) in entries.iter().enumerate() {
+            if i > 0 {
+                out.write_all(b",")?;
+            }
+            let ts = crate::util::iso(u64::try_from((*mtime).max(0)).unwrap_or(0).saturating_mul(1000));
+            out.write_all(br#"{"name":"#)?;
+            write_json_str(&mut out, rel)?;
+            write!(out, r#","kind":"{kind}","size":{size},"modified":"{}"}}"#, ts.as_str())?;
+        }
+        out.write_all(b"]}")?;
+        out.flush()
+    })();
+    if let Err(e) = write_all {
+        eprintln!("sandboxd ws-manifest: {e}");
+        return 1;
+    }
+    0
+}
+
+fn write_json_str(out: &mut impl std::io::Write, s: &str) -> std::io::Result<()> {
+    out.write_all(b"\"")?;
+    for b in s.bytes() {
+        match b {
+            b'"' => out.write_all(br#"\""#)?,
+            b'\\' => out.write_all(br"\\")?,
+            b'\n' => out.write_all(br"\n")?,
+            b'\r' => out.write_all(br"\r")?,
+            b'\t' => out.write_all(br"\t")?,
+            c if c < 0x20 => write!(out, "\\u{c:04x}")?,
+            c => out.write_all(&[c])?,
+        }
+    }
+    out.write_all(b"\"")
+}
+
+/// `sandboxd s3-put|s3-get [--optional] <object>`: the exit code (0, 44 if `--optional` and absent, or 1 on error).
 pub fn main(get_mode: bool, args: &[String]) -> i32 {
     let name = if get_mode { "s3-get" } else { "s3-put" };
-    let [object] = args else {
-        eprintln!("usage: sandboxd {name} s3://<bucket>/<key>");
-        return 2;
+    let (optional, object) = match args {
+        [flag, obj] if get_mode && flag == "--optional" => (true, obj),
+        [obj] => (false, obj),
+        _ => {
+            eprintln!("usage: sandboxd {name} [--optional] s3://<bucket>/<key>");
+            return 2;
+        }
     };
     let [Some(id), Some(secret), token, region, endpoint] = crate::env::s3_env() else {
         eprintln!("sandboxd {name}: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are needed");
@@ -813,6 +936,12 @@ pub fn main(get_mode: bool, args: &[String]) -> i32 {
             return 1;
         }
     };
+    if get_mode && optional {
+        let mut sink = std::io::sink();
+        if let Ok((404, _)) = request_inner(&auth, &t, "HEAD", &[], &[], None, &mut sink, true, false) {
+            return EXIT_NOT_FOUND;
+        }
+    }
     let r = if get_mode {
         let mut out = std::io::stdout().lock();
         get(&auth, &t, &mut out).map(|()| 0)

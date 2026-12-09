@@ -1254,7 +1254,7 @@ impl Sandboxes {
             let port_lease = self.alloc_port()?;
             let port = port_lease.port;
             let bundle = self.prepare(spec, false, sc)?;
-            let conf = crate::storage::rsyncd_conf(name, self.cfg.host_cidr.as_str(), sc.big)?;
+            let conf = crate::storage::rsyncd_conf(name, self.cfg.host_cidr.as_str(), spec.workspace_local, sc.big)?;
             let dir = path!("/run/sbx/ckpt/in-{name}");
             quiet(&["rm", "-rf", dir.as_str()]);
             crate::util::mkdir(dir.as_str(), 0o700)?;
@@ -1537,7 +1537,26 @@ impl Sandboxes {
             stats.live.bytes += st.bytes;
             stats.live.deleted += st.deleted;
             stats.live.ms += st.ms;
-            if st.bytes < SCRATCH_SMALL_BYTES && st.files < SCRATCH_SMALL_FILES {
+            let mut ws_small = true;
+            if e.spec.workspace_local {
+                let wst = crate::storage::sync_workspace(name, to, false, sc.small).map_err(|x| {
+                    Log::error("sandbox send: workspace copy failed")
+                        .s("sandbox", name)
+                        .s("error", x.msg.as_str())
+                        .emit();
+                    err!(
+                        409,
+                        "copying the local workspace failed; the sandbox still runs here: {}",
+                        tail_chars(x.msg.as_str(), 300)
+                    )
+                })?;
+                stats.live.files += wst.files;
+                stats.live.bytes += wst.bytes;
+                stats.live.deleted += wst.deleted;
+                stats.live.ms += wst.ms;
+                ws_small = wst.bytes < SCRATCH_SMALL_BYTES && wst.files < SCRATCH_SMALL_FILES;
+            }
+            if st.bytes < SCRATCH_SMALL_BYTES && st.files < SCRATCH_SMALL_FILES && ws_small {
                 break;
             }
         }
@@ -1593,7 +1612,7 @@ impl Sandboxes {
         if let Ok(c) = del {
             proc::wait(c.pid, true);
         }
-        let fin = match fin {
+        let mut fin = match fin {
             Ok(f) => f,
             Err(x) => {
                 notify_relay(to, crate::relay::FAIL);
@@ -1609,6 +1628,29 @@ impl Sandboxes {
                 ));
             }
         };
+        if e.spec.workspace_local {
+            match crate::storage::sync_workspace(name, to, true, sc.small) {
+                Ok(wfin) => {
+                    fin.files += wfin.files;
+                    fin.bytes += wfin.bytes;
+                    fin.deleted += wfin.deleted;
+                    fin.ms += wfin.ms;
+                }
+                Err(x) => {
+                    notify_relay(to, crate::relay::FAIL);
+                    Log::error("sandbox send: final workspace copy failed")
+                        .s("sandbox", name)
+                        .s("error", x.msg.as_str())
+                        .emit();
+                    self.cleanup(&lk, name, Some(e.spec.ip.as_str()));
+                    return Err(err!(
+                        502,
+                        "the final workspace copy failed after the switch; the sandbox is lost: {}",
+                        tail_chars(x.msg.as_str(), 300)
+                    ));
+                }
+            }
+        }
         stats.last = fin;
         if !notify_relay(to, crate::relay::DONE) {
             self.cleanup(&lk, name, Some(e.spec.ip.as_str()));
@@ -1628,6 +1670,148 @@ impl Sandboxes {
             .j("stats", if jl == 0 { b"null" } else { &jb[..jl] })
             .emit();
         Ok(stats)
+    }
+
+    /// `POST /v1/sandboxes/{name}/workspace/restore`: prepares `/var/lib/sbx/scratch/ws/{name}` on local NVMe and
+    /// restores the zstd tar archive from S3 when present (a missing S3 object leaves an empty directory).
+    pub fn workspace_restore(name: &str, t: &crate::freeze::WorkspaceTransfer, sc: &mut Scratch) -> Res<(bool, u64)> {
+        let t0 = mono_ms();
+        crate::util::mkdir(path!("/var/lib/sbx/scratch").as_str(), 0o700)?;
+        crate::util::mkdir(path!("/var/lib/sbx/scratch/ws").as_str(), 0o755)?;
+        let ws = crate::storage::nvme_workspace_dir(name);
+        let existed = std::fs::metadata(ws.as_str()).is_ok();
+        crate::util::mkdir(ws.as_str(), 0o755)?;
+        if !existed {
+            let mut b = [0u8; 512];
+            if let Some(c) = crate::fixed::cstr(ws.as_str(), &mut b) {
+                // SAFETY: `c` is a NUL-terminated path buffer constructed by `fixed::cstr`.
+                unsafe {
+                    libc::chown(c.as_ptr(), 1000, 1000);
+                }
+            }
+        }
+        let aws_env = t.aws_env();
+        let aws: [&str; 4] = [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str()];
+        let head = proc::run_env(&["/proc/self/exe", "s3-head", t.object.as_str()], &aws, sc.small, 60_000)?;
+        if head.code == crate::s3::EXIT_NOT_FOUND {
+            return Ok((false, mono_ms() - t0));
+        }
+        if head.code != 0 {
+            return Err(err!(502, "checking workspace archive failed: {}", tail_chars(head.err.as_str().trim(), 300)));
+        }
+        proc::start_pipeline(&[
+            (&["/proc/self/exe", "s3-get", t.object.as_str()], &aws),
+            (&["tar", "-I", "zstd -d -T0", "-C", ws.as_str(), "-xf", "-"], &[]),
+        ])?
+        .finish(30 * 60_000)
+        .map_err(|x| err!(502, "workspace restore failed: {}", tail_chars(x.msg.as_str(), 300)))?;
+        Ok((true, mono_ms() - t0))
+    }
+
+    /// `POST /v1/sandboxes/{name}/workspace/sync`: archives `/var/lib/sbx/scratch/ws/{name}` to S3 (`tar | zstd | s3-put`)
+    /// and optionally writes the directory listing manifest to `manifestObject`.
+    pub fn workspace_sync(name: &str, t: &crate::freeze::WorkspaceTransfer) -> Res<(u64, u64)> {
+        let t0 = mono_ms();
+        let ws = crate::storage::nvme_workspace_dir(name);
+        if std::fs::metadata(ws.as_str()).is_err() {
+            return Err(err!(404, "local workspace for {name} is not here"));
+        }
+        let aws_env = t.aws_env();
+        let aws: [&str; 4] = [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str()];
+        proc::start_pipeline(&[
+            (&["tar", "-C", ws.as_str(), "-cf", "-", "."], &[]),
+            (&["zstd", "-T0", "-3", "-q"], &[]),
+            (&["/proc/self/exe", "s3-put", t.object.as_str()], &aws),
+        ])?
+        .finish(30 * 60_000)
+        .map_err(|x| err!(502, "workspace archive upload failed: {}", tail_chars(x.msg.as_str(), 300)))?;
+        if !t.manifest_object.is_empty() {
+            proc::start_pipeline(&[
+                (&["/proc/self/exe", "ws-manifest", ws.as_str()], &[]),
+                (&["/proc/self/exe", "s3-put", t.manifest_object.as_str()], &aws),
+            ])?
+            .finish(5 * 60_000)
+            .map_err(|x| err!(502, "workspace manifest upload failed: {}", tail_chars(x.msg.as_str(), 300)))?;
+        }
+        Ok((0, mono_ms() - t0))
+    }
+
+    /// `GET /v1/sandboxes/{name}/workspace/entries?path=<rel>`: list entries inside a local NVMe workspace.
+    pub fn workspace_entries(name: &str, rel: &str, w: &mut W) -> Res<()> {
+        use std::os::unix::fs::MetadataExt as _;
+        let target = resolve_ws_path(name, rel, false)?;
+        let rd = std::fs::read_dir(target.as_str()).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::new(404, "not found")
+            } else {
+                Error::new(400, "not a directory")
+            }
+        })?;
+        w.obj().key("entries").arr();
+        for entry in rd.flatten() {
+            let Ok(fname) = entry.file_name().into_string() else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let ft = meta.file_type();
+            let (kind, size) = if ft.is_symlink() {
+                ("symlink", 0u64)
+            } else if ft.is_dir() {
+                ("dir", 0u64)
+            } else {
+                ("file", meta.len())
+            };
+            let ts = iso(u64::try_from(meta.mtime().max(0)).unwrap_or(0).saturating_mul(1000));
+            w.obj().kstr("name", &fname).kstr("kind", kind).ku64("size", size).kstr("modified", ts.as_str()).end();
+        }
+        w.end_arr().end();
+        Ok(())
+    }
+
+    /// `GET /v1/sandboxes/{name}/workspace/file?path=<rel>&offset=<u64>&len=<usize>`: read file slice into `out`.
+    pub fn workspace_file(name: &str, rel: &str, offset: u64, max_len: usize, out: &mut [u8]) -> Res<usize> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let target = resolve_ws_path(name, rel, false)?;
+        let meta = std::fs::symlink_metadata(target.as_str()).map_err(|_| Error::new(404, "not found"))?;
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            return Err(Error::new(400, "not a regular file"));
+        }
+        let mut f = std::fs::File::open(target.as_str()).map_err(|_| Error::new(404, "not found"))?;
+        if offset > 0 {
+            f.seek(SeekFrom::Start(offset)).map_err(|_| Error::new(400, "bad offset"))?;
+        }
+        let want = max_len.min(out.len());
+        let mut total = 0;
+        while total < want {
+            match f.read(&mut out[total..want]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(Error::new(500, "read failed")),
+            }
+        }
+        Ok(total)
+    }
+
+    /// `PUT /v1/sandboxes/{name}/workspace/file?path=<rel>`: atomically write a file inside a local NVMe workspace.
+    pub fn put_workspace_file(name: &str, rel: &str, data: &[u8]) -> Res<()> {
+        let target = resolve_ws_path(name, rel, true)?;
+        if let Some(parent) = std::path::Path::new(target.as_str()).parent() {
+            std::fs::create_dir_all(parent).map_err(|_| Error::new(500, "mkdir failed"))?;
+        }
+        crate::util::write_file_atomic(target.as_str(), data, 0o644)
+    }
+
+    /// `DELETE /v1/sandboxes/{name}/workspace/file?path=<rel>`: delete a file or directory inside a local NVMe workspace.
+    pub fn delete_workspace_file(name: &str, rel: &str) -> Res<()> {
+        if rel.is_empty() {
+            return Err(Error::new(400, "cannot delete workspace root"));
+        }
+        let target = resolve_ws_path(name, rel, false)?;
+        let meta = std::fs::symlink_metadata(target.as_str()).map_err(|_| Error::new(404, "not found"))?;
+        if meta.is_dir() {
+            std::fs::remove_dir_all(target.as_str()).map_err(|_| Error::new(500, "remove failed"))
+        } else {
+            std::fs::remove_file(target.as_str()).map_err(|_| Error::new(500, "remove failed"))
+        }
     }
 
     /// `sending` in the table and on disk: a sandboxd that starts while the marker is there lists the source
@@ -2086,6 +2270,53 @@ fn write_host_mem_in(scratch_dir: &str, data: &[u8]) -> bool {
     }
 }
 
+/// Validates a relative path inside a sandbox's local NVMe workspace: rejects leading `/`, `..`, `.`, empty segments,
+/// and NUL bytes.
+fn validate_rel_path(rel: &str) -> Res<&str> {
+    let trimmed = rel.trim_start_matches('/').trim_end_matches('/');
+    if trimmed.contains('\0') {
+        return Err(Error::new(400, "bad workspace path"));
+    }
+    if trimmed.is_empty() {
+        return Ok("");
+    }
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(Error::new(400, "bad workspace path"));
+        }
+    }
+    Ok(trimmed)
+}
+
+/// Resolves a relative path safely inside `/var/lib/sbx/scratch/ws/<name>`, rejecting any symlink escape outside the
+/// workspace root.
+fn resolve_ws_path(name: &str, rel: &str, allow_missing_leaf: bool) -> Res<Str<512>> {
+    let clean = validate_rel_path(rel)?;
+    let root = crate::storage::nvme_workspace_dir(name);
+    let canon_root = std::fs::canonicalize(root.as_str()).map_err(|_| Error::new(404, "local workspace not found"))?;
+    if clean.is_empty() {
+        return Str::from(canon_root.to_str().unwrap_or("")).ok_or_else(|| Error::new(500, "path too long"));
+    }
+    let full = canon_root.join(clean);
+    if allow_missing_leaf {
+        // Walk up to the deepest existing ancestor and verify it stays strictly inside `canon_root`.
+        let mut cur = full.as_path();
+        while !cur.exists() {
+            cur = cur.parent().ok_or_else(|| Error::new(400, "bad workspace path"))?;
+        }
+        let canon_anc = std::fs::canonicalize(cur).map_err(|_| Error::new(400, "bad workspace path"))?;
+        if !canon_anc.starts_with(&canon_root) {
+            return Err(Error::new(403, "path escapes workspace"));
+        }
+        return Str::from(full.to_str().unwrap_or("")).ok_or_else(|| Error::new(500, "path too long"));
+    }
+    let canon_target = std::fs::canonicalize(&full).map_err(|_| Error::new(404, "not found"))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(Error::new(403, "path escapes workspace"));
+    }
+    Str::from(canon_target.to_str().unwrap_or("")).ok_or_else(|| Error::new(500, "path too long"))
+}
+
 /// What a list says of `alive`: a receive is alive (hermit judges a migration from both hosts); a running sandbox
 /// while its cgroup holds a process and no send has stopped it.
 fn listed_alive(e: &Entry) -> bool {
@@ -2094,6 +2325,15 @@ fn listed_alive(e: &Entry) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workspace_rel_path_rejects_traversal() {
+        assert_eq!(super::validate_rel_path("").ok(), Some(""));
+        assert_eq!(super::validate_rel_path("src/main.rs").ok(), Some("src/main.rs"));
+        assert_eq!(super::validate_rel_path("/src/main.rs/").ok(), Some("src/main.rs"));
+        for bad in ["..", "../etc/passwd", "a/../b", "a/./b", "a//b", "foo\0bar"] {
+            assert!(super::validate_rel_path(bad).is_err(), "{bad}");
+        }
+    }
     #[test]
     fn a_sandbox_fits_only_beside_what_the_host_holds() {
         const G: u64 = 1 << 30;

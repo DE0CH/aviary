@@ -13,6 +13,7 @@ data retention"); the guardrail holds even if that were missing. A key made here
 store-put.py as YYC_AI_OPENROUTER_KEY; nothing secret is printed.
 
   YYC_OPENROUTER_MANAGEMENT_KEY=… infra/openrouter.py OUT
+  … infra/openrouter.py OUT --reconcile       GitOps/CI mode: patch existing key cap + guardrail (never mints a new key)
   … infra/openrouter.py OUT --rotate          make a second key `yyc-chat-next` under the same guardrail (deploy it)
   … infra/openrouter.py OUT --finish-rotate   delete the old `yyc-chat` and rename `yyc-chat-next` to `yyc-chat`
   YYC_AI_OPENROUTER_KEY=… infra/openrouter.py OUT --verify
@@ -113,6 +114,8 @@ def main():
     keys = call("GET", "/keys")["data"]
     key = next((k for k in keys if k.get("name") == NAME_KEY), None)
     if key is None:
+        if mode == "--reconcile":
+            raise SystemExit(f"key {NAME_KEY} does not exist (refusing to mint a new key in --reconcile mode)")
         r = call("POST", "/keys", {"name": NAME_KEY, "limit": LIMIT_USD, "limit_reset": "monthly"})
         path = os.path.join(out, "openrouter-key")
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -121,7 +124,7 @@ def main():
         print(f"made key {NAME_KEY} (hash {key['hash'][:12]}…), written to {path}: store it as YYC_AI_OPENROUTER_KEY")
     else:
         call("PATCH", f"/keys/{key['hash']}", {"limit": LIMIT_USD, "limit_reset": "monthly"})
-        print(f"key {NAME_KEY} exists (hash {key['hash'][:12]}…)")
+        print(f"key {NAME_KEY} reconciled (hash {key['hash'][:12]}…, limit USD {LIMIT_USD}/month)")
 
     policy = {
         "name": NAME,

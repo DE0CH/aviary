@@ -225,13 +225,14 @@ impl Start {
                 &[&db::LOCK_CLASS, &db::LOCK_CAPACITY],
             )
             .await?;
-            // waiting rows are served oldest first; a row that waits for its own person's number holds nobody up
+            // waiting rows are served oldest first; a row that waits for its own person's number holds nobody up.
+            // Frozen (Time Machine) sandboxes consume zero compute and do not hold an active slot.
             let older: i64 = t
                 .query_one(
                     "select count(*) from sandboxes s, sandboxes me where me.id = $1 and s.status = 'starting'
                        and not s.slot_claimed and s.id <> me.id and s.created_at < me.created_at
                        and (select count(*) from sandboxes o
-                            where o.person = s.person and o.status <> 'gone' and o.slot_claimed)
+                            where o.person = s.person and o.status not in ('gone', 'frozen') and o.slot_claimed)
                            < coalesce(($2::jsonb ->> s.person)::bigint, ($2::jsonb ->> '*')::bigint,
                                       9223372036854775807)",
                     &[&id, by_person],
@@ -241,7 +242,7 @@ impl Start {
             let own_full: bool = t
                 .query_one(
                     "select (select count(*) from sandboxes o
-                             where o.person = me.person and o.status <> 'gone' and o.slot_claimed)
+                             where o.person = me.person and o.status not in ('gone', 'frozen') and o.slot_claimed)
                             >= coalesce(($2::jsonb ->> me.person)::bigint, ($2::jsonb ->> '*')::bigint,
                                         9223372036854775807)
                      from sandboxes me where me.id = $1",
@@ -254,7 +255,7 @@ impl Start {
             }
             let live: i64 = t
                 .query_one(
-                    "select count(*) from sandboxes where status <> 'gone' and slot_claimed",
+                    "select count(*) from sandboxes where status not in ('gone', 'frozen') and slot_claimed",
                     &[],
                 )
                 .await?
@@ -284,8 +285,14 @@ impl Start {
             Ok(Capacity::PersonFull) => true,
             Err(e) => return e.into(),
         };
-        let waited = OffsetDateTime::now_utc() - row.created_at;
-        if waited >= Duration::from_secs(u64::from(self.core.cfg.sandbox().capacity_wait_seconds)) {
+        // Fresh starts measure wait from row creation; thaws (created long ago) measure from entering `capacity`.
+        let cap_limit = Duration::from_secs(u64::from(self.core.cfg.sandbox().capacity_wait_seconds));
+        let timed_out = if row.frozen.is_some() {
+            self.phase_since.elapsed() >= cap_limit
+        } else {
+            (OffsetDateTime::now_utc() - row.created_at) >= cap_limit
+        };
+        if timed_out {
             let mut f = Fail::new(
                 ReleaseReason::PoolFull,
                 if own {
@@ -523,7 +530,7 @@ impl Start {
         .await
     }
 
-    /// The boot environment of hermit 5.1 with the derived token.
+    /// The boot environment of hermit 5.1 with the derived token (and optional Aviary spawn certificate).
     fn boot_env(&self, row: &SandboxRow) -> Option<Vec<(String, String)>> {
         let token = sandbox_token(&self.core, row)?;
         let proxy = self.core.cfg.fill(&self.core.cfg.sandbox().proxy, &token);
@@ -535,6 +542,19 @@ impl Start {
             env.push((k.to_owned(), "localhost,127.0.0.1,::1".to_owned()));
         }
         env.push(("HOME".into(), "/home/sandbox".into()));
+        if let Some(signer) = &self.core.spawn_signer {
+            let image = row.image.as_deref().unwrap_or(&self.core.cfg.image_digest);
+            match signer.certify(row.id, row.conversation_id, &row.person, image, row.hard_expires_at) {
+                Ok(cert) => {
+                    env.push((crate::spawn_cert::ENV_SPAWN_CERT.into(), cert.cert_json));
+                    env.push((crate::spawn_cert::ENV_SPAWN_KEY.into(), cert.private_key_b64));
+                }
+                Err(e) => {
+                    tracing::error!(sandbox = %row.id, error = %e, "failed to certify sandbox spawn");
+                    return None;
+                }
+            }
+        }
         Some(env)
     }
 
