@@ -1,6 +1,6 @@
 ---
 name: feishu-files
-description: Search, read, create, edit, move and delete files in YYC's shared Feishu folder 「YYC 檔案機械人共享資料夾」 (飛書): Docs, Sheets, Bases (多維表格) and uploaded files such as PDF, Word, Excel and PowerPoint. Use it whenever someone asks about something that may be in the company's Feishu files, asks to find or read a Feishu document, or asks to save, write, update, upload, organise or delete something in Feishu.
+description: Search, read, create, edit, move and delete files in YYC's shared Feishu folder 「YYC 檔案機械人共享資料夾」 (飛書): Docs, Whiteboards (畫板), Sheets, Bases (多維表格), Wiki (知識庫) links and uploaded files such as PDF, Word, Excel and PowerPoint. Use it whenever someone asks about something that may be in the company's Feishu files or Wiki, asks to find or read a Feishu document or whiteboard, or asks to save, write, draw, update, upload, organise or delete something in Feishu.
 ---
 
 # YYC's shared Feishu folder
@@ -68,10 +68,10 @@ Files over 20 MB stream automatically in 4 MB chunks (up to Feishu's tenant limi
 
 `$B/feishu/open-apis/…` passes a request to Feishu's Open Platform API and returns Feishu's answer as it is
 (`{"code": 0, "msg": …, "data": …}`; a `code` other than 0 is an error, and `msg` says why). Use the method, path,
-query and JSON body Feishu documents (https://open.feishu.cn/document, the server API of 雲文檔: 雲空間, 文檔, 電子表格,
-多維表格); look a call up there when it is not below. It serves Drive, Docs, Sheets and Base
-(`open-apis/drive|docx|doc|sheets|bitable/…`). Sharing a file, changing who can open it and transferring ownership are
-refused (403): staff do those in Feishu themselves.
+query and JSON body Feishu documents (https://open.feishu.cn/document, the server API of 雲文檔: 雲空間, 文檔, 畫板,
+電子表格, 多維表格, 知識庫); look a call up there when it is not below. It serves Drive, Docs, Sheets, Base, Board
+and Wiki (`open-apis/drive|docx|doc|sheets|bitable|board|wiki/…`). Sharing a file, changing members or space settings,
+changing who can open it and transferring ownership are refused (403): staff do those in Feishu themselves.
 
 ```sh
 A=$B/feishu/open-apis
@@ -106,11 +106,31 @@ F -X POST "$A/bitable/v1/apps/<app_token>/tables/<table_id>/records/batch_create
   -d '{"records": [{"fields": {"名稱": "甲", "金額": 5}}]}'
 F -X PUT "$A/bitable/v1/apps/<app_token>/tables/<table_id>/records/<record_id>" -H "$J" -d '{"fields": {"金額": 6}}'
 F -X DELETE "$A/bitable/v1/apps/<app_token>/tables/<table_id>/records/<record_id>"
+
+# Whiteboards (畫板, embedded in a Doc as block_type 43)
+F -X POST "$A/docx/v1/documents" -H "$J" -d '{"title": "流程圖", "folder_token": "<folder>"}'                     # -> document_id
+F -X POST "$A/docx/v1/documents/<document_id>/blocks/<document_id>/children" -H "$J" \
+  -d '{"index": 0, "children": [{"block_type": 43, "board": {}}]}'                                                # -> block.board.token = <whiteboard_id>
+F "$A/docx/v1/documents/<document_id>/blocks"                                                                     # find existing board blocks (block_type 43)
+F "$A/board/v1/whiteboards/<whiteboard_id>/nodes"                                                                 # read all nodes
+F -X POST "$A/board/v1/whiteboards/<whiteboard_id>/nodes/plantuml" -H "$J" \
+  -d '{"plant_uml_code": "graph TD\nA[開始] --> B[結束]", "syntax_type": 2, "style_type": 1}'                     # Mermaid (syntax_type 2) or PlantUML (1) -> editable nodes (style_type 1)
+F -X POST "$A/board/v1/whiteboards/<whiteboard_id>/nodes" -H "$J" -d '{"nodes": [...]}'                           # create custom shapes, connectors, text
+F "$A/board/v1/whiteboards/<whiteboard_id>/download_as_image" -o /workspace/board.png                             # render as PNG to inspect
+
+# Wiki (知識庫, read-only)
+F "$A/wiki/v2/spaces/get_node?token=<wiki_node_token>"                                                            # resolve /wiki/<token> -> obj_token, obj_type, space_id, title
+F "$A/wiki/v2/spaces?page_size=50"                                                                                # list accessible wiki spaces
+F "$A/wiki/v2/spaces/<space_id>/nodes?page_size=50"                                                               # list child nodes (add &parent_node_token=...)
 ```
 
 - A new file needs the folder it goes into: the shared folder's token is `folder` in `$B/status`; a subfolder's
   token is its `token` in `$B/files`. A file created without `folder_token` lands where staff cannot see it: always
   give one.
+- A `/wiki/<token>` link resolves via `wiki/v2/spaces/get_node?token=<token>` to `obj_token` and `obj_type` (`docx`,
+  `sheet`, `bitable`, `file`, …); then read it with that type's API. If a Doc contains a whiteboard (`block_type` 43),
+  read its `board.token` with the Board API.
+- After drawing a whiteboard, download it with `download_as_image` and look at the PNG to verify the layout.
 - Field types of a Base: 1 text, 2 number, 3 single choice, 4 multiple choice, 5 date (milliseconds), 7 checkbox,
   15 link. A new Base comes with one empty default table.
 - A Sheet's range is `<sheet_id>!A1:C10`; a new Sheet has one worksheet (ask `sheets/query` for its `sheet_id`).

@@ -135,5 +135,20 @@ class ProjectMemorySkill(unittest.TestCase):
         self.assertIn("shared across every conversation in this project", tg)
 
 
+class FeishuFilesSkill(unittest.TestCase):
+    """Feishu Board (畫板) and Wiki (知識庫) endpoints are documented in feishu-files/SKILL.md."""
+
+    def setUp(self):
+        with open(os.path.join(HERMIT, "skills", "feishu-files", "SKILL.md"), encoding="utf-8") as f:
+            self.text = " ".join(f.read().split())
+
+    def test_documents_board_and_wiki_apis(self):
+        self.assertIn("open-apis/drive|docx|doc|sheets|bitable|board|wiki/", self.text)
+        self.assertIn('"block_type": 43', self.text)
+        self.assertIn("board/v1/whiteboards/<whiteboard_id>/nodes/plantuml", self.text)
+        self.assertIn("board/v1/whiteboards/<whiteboard_id>/download_as_image", self.text)
+        self.assertIn("wiki/v2/spaces/get_node", self.text)
+
+
 if __name__ == "__main__":
     unittest.main()
