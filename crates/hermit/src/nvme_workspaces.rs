@@ -1,6 +1,6 @@
-//! Unified local-NVMe + same-region S3 workspace backend (Priority 1D).
+//! Unified local-`NVMe` + same-region S3 workspace backend (Priority 1D).
 //!
-//! Active sandboxes mount `/workspace` directly from host-local NVMe (`/var/lib/sbx/scratch/ws/<name>`).
+//! Active sandboxes mount `/workspace` directly from host-local `NVMe` (`/var/lib/sbx/scratch/ws/<name>`).
 //! While a conversation has a live sandbox, `entries` and `file` proxy to that host's `sandboxd`;
 //! when paused/gone, `NvmeS3Workspaces` reads and writes directly against the same-region S3 bucket
 //! (`workspaces/<wid>/manifest.json`, `workspaces/<wid>/snapshot.tar.zst`, and `projects/<pid>/files/<path>`),
@@ -64,9 +64,12 @@ pub struct ListedObject {
     pub mtime_ms: i64,
 }
 
+/// Bytes and modification timestamp (epoch ms) returned by [`S3Store::get`].
+pub type S3GetResult = Result<Option<(Vec<u8>, i64)>, String>;
+
 /// Minimal object-storage seam so [`NvmeS3Workspaces`] is 100% unit-testable offline.
 pub trait S3Store: Send + Sync + 'static {
-    fn get<'a>(&'a self, bucket: &'a str, key: &'a str) -> Fut<'a, Result<Option<(Vec<u8>, i64)>, String>>;
+    fn get<'a>(&'a self, bucket: &'a str, key: &'a str) -> Fut<'a, S3GetResult>;
     fn head<'a>(&'a self, bucket: &'a str, key: &'a str) -> Fut<'a, Result<Option<(u64, i64)>, String>>;
     fn put<'a>(&'a self, bucket: &'a str, key: &'a str, body: Vec<u8>) -> Fut<'a, Result<(), String>>;
     fn copy<'a>(&'a self, bucket: &'a str, from_key: &'a str, to_key: &'a str) -> Fut<'a, Result<(), String>>;
@@ -76,6 +79,7 @@ pub trait S3Store: Send + Sync + 'static {
 }
 
 /// Production [`S3Store`] backed by `aws_sdk_s3::Client`.
+#[derive(Debug)]
 pub struct AwsS3Store {
     s3: aws_sdk_s3::Client,
 }
@@ -236,13 +240,13 @@ struct UploadMeta {
     offset: u64,
 }
 
-/// Optional handle to proxy live workspace reads straight to a running sandbox's `sandboxd` NVMe host.
+/// Optional handle to proxy live workspace reads straight to a running sandbox's `sandboxd` `NVMe` host.
 struct LiveHandle {
     core: Weak<Core>,
     gvisor: Weak<Gvisor>,
 }
 
-/// Local NVMe + same-region S3 implementation of [`Workspaces`].
+/// Local `NVMe` + same-region S3 implementation of [`Workspaces`].
 pub struct NvmeS3Workspaces {
     bucket: String,
     quota_bytes: u64,
@@ -250,6 +254,16 @@ pub struct NvmeS3Workspaces {
     s3: Arc<dyn S3Store>,
     health: Mutex<StoreHealth>,
     live: OnceLock<LiveHandle>,
+}
+
+impl std::fmt::Debug for NvmeS3Workspaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NvmeS3Workspaces")
+            .field("bucket", &self.bucket)
+            .field("quota_bytes", &self.quota_bytes)
+            .field("quota_inodes", &self.quota_inodes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NvmeS3Workspaces {

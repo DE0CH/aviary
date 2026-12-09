@@ -148,7 +148,7 @@ pub struct SandboxJson {
     /// Absent or empty = none.
     #[serde(default)]
     pub mounts: Vec<MountJson>,
-    /// Workspace storage backend (`juicefs` by default for backwards compatibility; `nvmeS3` for local NVMe + same-region S3).
+    /// Workspace storage backend (`juicefs` by default for backwards compatibility; `nvmeS3` for local `NVMe` + same-region S3).
     #[serde(default)]
     pub storage: StorageJson,
 }
@@ -161,7 +161,7 @@ pub enum StorageJson {
     #[default]
     #[serde(rename = "juicefs")]
     JuiceFs,
-    /// Host-local NVMe `/workspace` persisted to same-region S3 (`workspaces/<wid>/snapshot.tar.zst` + `manifest.json`).
+    /// Host-local `NVMe` `/workspace` persisted to same-region S3 (`workspaces/<wid>/snapshot.tar.zst` + `manifest.json`).
     #[serde(rename = "nvmeS3")]
     NvmeS3 {
         bucket: String,
@@ -459,6 +459,7 @@ impl Config {
     ///
     /// # Errors
     /// A value that fails a rule.
+    #[allow(clippy::too_many_lines)]
     pub fn from_parts(file: HermitJson, instructions: &str, rules: &str, title: &str) -> Result<Self, ConfigError> {
         let s = &file.sandbox;
         let image_digest =

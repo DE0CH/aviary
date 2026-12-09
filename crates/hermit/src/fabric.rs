@@ -218,7 +218,7 @@ pub trait Fabric: Send + Sync + 'static {
             })
         })
     }
-    /// Persists a sandbox's local NVMe workspace to object storage before stop/evict/release.
+    /// Persists a sandbox's local `NVMe` workspace to object storage before stop/evict/release.
     /// A no-op on fabrics using a shared filesystem or test fakes.
     fn sync_workspace<'a>(
         &'a self,

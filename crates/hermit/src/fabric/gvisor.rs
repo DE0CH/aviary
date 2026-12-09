@@ -209,7 +209,7 @@ impl Gvisor {
         }
     }
 
-    /// Restores a conversation's S3 workspace archive onto local NVMe before `create` or `thaw` when `nvmeS3` is active.
+    /// Restores a conversation's S3 workspace archive onto local `NVMe` before `create` or `thaw` when `nvmeS3` is active.
     async fn restore_nvme_workspace(
         &self,
         core: &Core,
