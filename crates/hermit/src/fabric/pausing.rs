@@ -168,10 +168,10 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
         frozen_at: Some(now_rfc3339()),
     };
     let sql = if evict_now {
-        "update sandboxes set status = 'frozen', phase = null, frozen = $3
+        "update sandboxes set status = 'frozen', phase = null, slot_claimed = false, frozen = $3
          where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
     } else {
-        "update sandboxes set status = 'frozen', phase = null, frozen = $3,
+        "update sandboxes set status = 'frozen', phase = null, slot_claimed = false, frozen = $3,
            task = null, task_owner = null, task_until = null
          where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
     };

@@ -5,6 +5,7 @@
 import { createSign } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest, type Agent as HttpsAgent } from "node:https";
+import { StringDecoder } from "node:string_decoder";
 import { internalHost } from "./exit.ts";
 
 export interface VertexConfig {
@@ -132,5 +133,73 @@ export class VertexAuth {
     const ttlSec = typeof parsed.expires_in === "number" && parsed.expires_in > 0 ? parsed.expires_in : 3600;
     this.#cached = { token: parsed.access_token, expiresAt: this.#now() + ttlSec * 1000 };
     return parsed.access_token;
+  }
+}
+
+function rewriteVertexThoughtEvent(payload: string): string | null {
+  let obj: { choices?: Array<{ delta?: Record<string, unknown> }> };
+  try {
+    obj = JSON.parse(payload) as { choices?: Array<{ delta?: Record<string, unknown> }> };
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || !Array.isArray(obj.choices)) return null;
+  let changed = false;
+  for (const choice of obj.choices) {
+    const delta = choice?.delta;
+    if (!delta || typeof delta !== "object") continue;
+    const extra = delta.extra_content;
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) continue;
+    const google = (extra as Record<string, unknown>).google;
+    if (!google || typeof google !== "object" || Array.isArray(google)) continue;
+    const g = google as Record<string, unknown>;
+    if (g.thought === true && typeof delta.content === "string") {
+      delta.reasoning_content = typeof delta.reasoning_content === "string" ? delta.reasoning_content + delta.content : delta.content;
+      delete delta.content;
+      delete g.thought;
+      if (Object.keys(g).length === 0) delete (extra as Record<string, unknown>).google;
+      if (Object.keys(extra as Record<string, unknown>).length === 0) delete delta.extra_content;
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(obj) : null;
+}
+
+/** Streaming line-by-line SSE rewriter that translates Vertex AI's OpenAI-compatible thought deltas
+ * (`delta.content` + `delta.extra_content.google.thought === true`) into standard `delta.reasoning_content`. */
+export class VertexThoughtRewriter {
+  readonly #decoder = new StringDecoder("utf8");
+  #buf = "";
+
+  push(chunk: Buffer): Buffer {
+    this.#buf += this.#decoder.write(chunk);
+    const nl = this.#buf.lastIndexOf("\n");
+    if (nl < 0) return Buffer.alloc(0);
+    const complete = this.#buf.slice(0, nl + 1);
+    this.#buf = this.#buf.slice(nl + 1);
+    return Buffer.from(this.#rewriteLines(complete), "utf8");
+  }
+
+  end(): Buffer {
+    this.#buf += this.#decoder.end();
+    if (!this.#buf) return Buffer.alloc(0);
+    const rest = this.#buf;
+    this.#buf = "";
+    return Buffer.from(this.#rewriteLines(rest), "utf8");
+  }
+
+  #rewriteLines(text: string): string {
+    const parts = text.split("\n");
+    for (let i = 0; i < parts.length; i++) {
+      const raw = parts[i]!;
+      const cr = raw.endsWith("\r");
+      const line = cr ? raw.slice(0, -1) : raw;
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trimStart();
+      if (!payload || payload === "[DONE]" || !payload.includes('"thought"')) continue;
+      const rewritten = rewriteVertexThoughtEvent(payload);
+      if (rewritten !== null) parts[i] = `data: ${rewritten}${cr ? "\r" : ""}`;
+    }
+    return parts.join("\n");
   }
 }

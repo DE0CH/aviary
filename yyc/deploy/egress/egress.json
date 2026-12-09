@@ -164,7 +164,8 @@
         "/v1/chat/completions",
         "/v1/embeddings",
         "/v1/audio/transcriptions"
-      ]
+      ],
+      "timeoutSeconds": 600
     },
     {
       "name": "tools",

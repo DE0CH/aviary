@@ -35,6 +35,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 libc.workspace = true
 magpie-api = { path = "../magpie-api" }
 reqwest.workspace = true
+ring.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
