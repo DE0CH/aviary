@@ -43,6 +43,13 @@ pub fn is_spot_fallback_error(code: &str) -> bool {
     ) || code.contains("Spot")
 }
 
+/// Optional per-launch overrides for multi-AZ subnet and diversified instance-type Spot selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchOverrides<'a> {
+    pub subnet_id: Option<&'a str>,
+    pub instance_type: Option<&'a str>,
+}
+
 /// The three calls hermit makes.
 pub trait Ec2: Send + Sync + 'static {
     /// `RunInstances` with launch template `template` (`$Default`), `MinCount = MaxCount = 1`, the user data (plain
@@ -55,6 +62,17 @@ pub trait Ec2: Send + Sync + 'static {
         tags: &'a [(String, String)],
         spot: bool,
     ) -> Fut<'a, Result<Instance, Ec2Error>>;
+    /// `RunInstances` with optional subnet / instance-type overrides (defaults to [`Ec2::run_instance`]).
+    fn run_instance_with<'a>(
+        &'a self,
+        template: &'a str,
+        user_data: &'a str,
+        tags: &'a [(String, String)],
+        spot: bool,
+        _overrides: LaunchOverrides<'a>,
+    ) -> Fut<'a, Result<Instance, Ec2Error>> {
+        self.run_instance(template, user_data, tags, spot)
+    }
     /// `TerminateInstances`.
     fn terminate<'a>(&'a self, ids: &'a [String]) -> Fut<'a, Result<(), Ec2Error>>;
     /// `DescribeInstances` filtered by `tags` and the states pending, running, stopping, stopped, shutting-down.
@@ -275,9 +293,20 @@ impl Ec2 for Aws {
         tags: &'a [(String, String)],
         spot: bool,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
+        self.run_instance_with(template, user_data, tags, spot, LaunchOverrides::default())
+    }
+
+    fn run_instance_with<'a>(
+        &'a self,
+        template: &'a str,
+        user_data: &'a str,
+        tags: &'a [(String, String)],
+        spot: bool,
+        overrides: LaunchOverrides<'a>,
+    ) -> Fut<'a, Result<Instance, Ec2Error>> {
         use aws_sdk_ec2::types::{
-            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, LaunchTemplateSpecification, MarketType,
-            ResourceType, SpotInstanceType, SpotMarketOptions, Tag, TagSpecification,
+            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, InstanceType, LaunchTemplateSpecification,
+            MarketType, ResourceType, SpotInstanceType, SpotMarketOptions, Tag, TagSpecification,
         };
         Box::pin(async move {
             let tagged = |rt: ResourceType| {
@@ -301,6 +330,16 @@ impl Ec2 for Aws {
                 .user_data(STANDARD.encode(user_data))
                 .tag_specifications(tagged(ResourceType::Instance))
                 .tag_specifications(tagged(ResourceType::Volume));
+            if let Some(sub) = overrides.subnet_id
+                && !sub.is_empty()
+            {
+                req = req.subnet_id(sub);
+            }
+            if let Some(ity) = overrides.instance_type
+                && !ity.is_empty()
+            {
+                req = req.instance_type(InstanceType::from(ity));
+            }
             if spot {
                 req = req.instance_market_options(
                     InstanceMarketOptionsRequest::builder()

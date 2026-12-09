@@ -3231,6 +3231,12 @@ export const en = {
       title: "Preparing the workspace…",
       slow: "This can take a minute or two.",
       approval: "Waiting for your approval…",
+      migrating: "Moving to a new host…",
+      migratingSlow: "Your progress is safe — resuming shortly.",
+    },
+    rollback: {
+      divider: "Host interrupted · Rolled back to {{time}}",
+      dividerNoTime: "Host interrupted · Rolled back to checkpoint",
     },
     timeMachine: {
       title: "Waiting in Time Machine",
