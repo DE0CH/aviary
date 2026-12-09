@@ -1372,7 +1372,11 @@ async fn refresh_models(app: App) {
                 })
                 .collect();
             // `EMBEDDING`: the conversation search's model (`null`: none), for pigeon's own query embeddings
-            Some(json!({"OPTIONS": options, "DEFAULT": m.default, "EMBEDDING": m.embedding}))
+            let mut out = json!({"OPTIONS": options, "DEFAULT": m.default, "EMBEDDING": m.embedding});
+            if !m.retired.is_empty() {
+                out["RETIRED"] = json!(m.retired);
+            }
+            Some(out)
         }
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "model list refresh failed");

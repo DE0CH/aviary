@@ -129,6 +129,15 @@ impl Locale {
         self.pick("這次回覆失敗。", "The turn failed.")
     }
 
+    /// Fallback sentence when a conversation's saved model is no longer offered and no custom retirement reason was set.
+    #[must_use]
+    pub fn model_retired(self, model: &str) -> String {
+        match self {
+            Self::Zh => format!("{model} 已停用。請選擇其他模型繼續對話。"),
+            Self::En => format!("{model} is no longer available. Please choose another model to continue."),
+        }
+    }
+
     /// The sentence for a data code (7.9), or `None` for a code with none ("other": the message as given).
     #[must_use]
     pub fn code_sentence(self, code: &DataCode) -> Option<&'static str> {

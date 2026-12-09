@@ -3149,6 +3149,7 @@ export const zhHK: TranslationResources = {
       info: "如需更多模型，請聯絡管理員。",
       thinking: "思考",
       thinkingUnavailable: "此模型不適用",
+      unavailable: "{{model}} 已停用。請選擇其他模型繼續對話。",
       move: {
         title: "切換至 {{model}}？",
         routeTitle: "切換至 {{model}}（{{harness}}）？",

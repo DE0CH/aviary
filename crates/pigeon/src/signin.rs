@@ -101,7 +101,16 @@ pub fn app_signin(app: &App, req: &Parts, id: &Identity) -> Response {
 
 /// `GET …/me` (5.4): the greeting's first name, and who is being viewed in view-as.
 pub async fn me(app: &App, id: &Identity) -> Response {
-    let body: Value = match id {
+    let model_pick = app.0.identity.people_pick_model();
+    let retired_models = if model_pick {
+        crate::http::models_value(app)
+            .await
+            .and_then(|m| m.get("RETIRED").cloned())
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    } else {
+        None
+    };
+    let mut body: Value = match id {
         Identity::Person(p) => json!({
             "firstName": app.0.identity.first_name(p).await,
             "sharing": true,
@@ -110,7 +119,7 @@ pub async fn me(app: &App, id: &Identity) -> Response {
             "newConversations": app.0.identity.people_create(),
             // false: the deployment ends conversations itself; the app offers no delete and no Recently deleted
             "conversationDelete": app.0.identity.people_delete(),
-            "modelPick": app.0.identity.people_pick_model(),
+            "modelPick": model_pick,
             "personCards": app.0.identity.person_cards(),
             "projects": app.0.identity.projects(),
             // a text message sent during a reply joins the running turn (magpie M7 `midTurn`): the app sends it at
@@ -128,8 +137,8 @@ pub async fn me(app: &App, id: &Identity) -> Response {
                 "product": app.0.identity.product_name(),
                 "newConversations": app.0.identity.people_create(),
                 "conversationDelete": app.0.identity.people_delete(),
-                "modelPick": app.0.identity.people_pick_model(),
-            "personCards": app.0.identity.person_cards(),
+                "modelPick": model_pick,
+                "personCards": app.0.identity.person_cards(),
                 "projects": app.0.identity.projects(),
                 // an admin's view-as send joins no running turn (magpie refuses it): it waits in the app's queue
                 "midTurn": false,
@@ -138,6 +147,9 @@ pub async fn me(app: &App, id: &Identity) -> Response {
         }
         _ => return not_found(),
     };
+    if let (Some(retired), Some(obj)) = (retired_models, body.as_object_mut()) {
+        obj.insert("retiredModels".into(), retired);
+    }
     json(StatusCode::OK, &body)
 }
 

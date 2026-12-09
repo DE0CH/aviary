@@ -149,14 +149,20 @@ class Seeded(unittest.TestCase):
         fails = _run_in(root, fake(models(root), tags=pins(root)))
         self.assertTrue(any("pricing" in f for f in fails), fails)
 
-        for gid in ("google/gemini-4-hydrogen", "google/gemini-4-neon", "google/gemini-4-carbon"):
+        for gid in ("google/gemini-4-hydrogen", "google/gemini-4-neon"):
             root = tree()
             edit(root, lambda e, gid=gid: next(m for m in e["models"] if m["id"] == gid).update(thinking=["none", "low", "high"]))
             fails = _run_in(root, fake(models(root), tags=pins(root)))
             self.assertTrue(any(gid in f and "thinking level 'none'" in f for f in fails), fails)
 
         root = tree()
-        edit(root, lambda e: next(m for m in e["models"] if m["id"] == "google/gemini-4-carbon").update(thinking=["low", "high", "max"]))
+        edit(root, lambda e: e["models"].append({
+            "id": "google/gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "upstream": "vertex",
+            "thinking": ["low", "high", "max"],
+            "pricing": {"input": 4, "cachedInput": 0.2, "output": 20},
+        }))
         fails = _run_in(root, fake(models(root), tags=pins(root)))
         self.assertTrue(any("google/gemini-4-carbon" in f and "thinking level 'max'" in f for f in fails), fails)
 

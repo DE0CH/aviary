@@ -21,8 +21,10 @@ import { densityIconProps } from "@/styles/density";
 import { touchSize } from "@/components/ui/control-geometry";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useHarnessSwitchStore } from "@/yyc/harness-switch-store";
-import { useModelPickAvailable } from "@/yyc/me";
+import { useModelPickAvailable, useRetiredModels } from "@/yyc/me";
+import { useModelMenuStatusStore } from "@/yyc/model-menu-status-store";
 import {
+  formatUnavailableModelLabel,
   groupModelsByHarness,
   harnessBadge,
   levelForModel,
@@ -44,7 +46,9 @@ import { LevelLabelProbe, ThinkingLevels } from "@/yyc/model-menu-levels";
 const ThemedInfo = withUnistyles(Info);
 const ThemedChevron = withUnistyles(ChevronDown);
 const mutedColor = (theme: { colors: { foregroundMuted: string } }) => ({ color: theme.colors.foregroundMuted });
+const dangerColor = (theme: { colors: { statusDanger: string } }) => ({ color: theme.colors.statusDanger });
 const mutedSmGlyph = densityIconProps("sm", mutedColor as (theme: Theme) => { color: string });
+const dangerSmGlyph = densityIconProps("sm", dangerColor as (theme: Theme) => { color: string });
 
 interface Choice {
   models: MenuModel[];
@@ -236,7 +240,7 @@ function DraftModelMenu({ agentId, draft }: { agentId: string; draft: DraftAgent
 }
 
 function ConversationModelMenu({ serverId, agentId }: { serverId: string; agentId: string }) {
-  return <ModelMenu choice={useConversationChoice(serverId, agentId)} />;
+  return <ModelMenu agentId={agentId} choice={useConversationChoice(serverId, agentId)} />;
 }
 
 export function YycModelMenu(props: { serverId: string; agentId: string; draft: DraftAgentControlsProps | undefined }) {
@@ -244,9 +248,10 @@ export function YycModelMenu(props: { serverId: string; agentId: string; draft: 
   return <ConversationModelMenu serverId={props.serverId} agentId={props.agentId} />;
 }
 
-function ModelMenu({ choice }: { choice: Choice }) {
+function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   const { t } = useTranslation();
   const canPick = useModelPickAvailable();
+  const retiredModels = useRetiredModels();
   const { width: windowWidth } = useWindowDimensions();
   const state = menuState(choice.models, choice.modelId, choice.level);
   const groups = useMemo(() => groupModelsByHarness(state.models), [state.models]);
@@ -258,6 +263,30 @@ function ModelMenu({ choice }: { choice: Choice }) {
   const [open, setOpen] = useState(false);
   // Option A: in-popover confirmation state (zero competing modal sheets on iOS/web).
   const [confirmTarget, setConfirmTarget] = useState<MenuModel | null>(null);
+
+  const unavailableId = state.unavailableModelId;
+  const unavailableLabel = unavailableId ? formatUnavailableModelLabel(unavailableId, retiredModels) : null;
+  const unavailableMessage = unavailableId
+    ? (retiredModels[unavailableId]?.message?.trim() ||
+        t("conversation.model.unavailable", { model: unavailableLabel ?? unavailableId }))
+    : null;
+
+  useEffect(() => {
+    if (!agentId) return;
+    useModelMenuStatusStore.getState().setStatus(
+      agentId,
+      canPick && unavailableId && unavailableMessage
+        ? { modelId: unavailableId, message: unavailableMessage, menuOpen: open }
+        : null,
+    );
+  }, [agentId, canPick, open, unavailableId, unavailableMessage]);
+
+  useEffect(() => {
+    if (!agentId) return undefined;
+    return () => {
+      useModelMenuStatusStore.getState().setStatus(agentId, null);
+    };
+  }, [agentId]);
 
   const handleOpenChange = useCallback((next: boolean) => {
     setOpen(next);
@@ -292,21 +321,24 @@ function ModelMenu({ choice }: { choice: Choice }) {
     setConfirmTarget(null);
   }, []);
 
-  if (!state.model) return null;
+  if (!state.model && !unavailableId) return null;
   const model = state.model;
+  const displayLabel = model ? model.label : (unavailableLabel ?? unavailableId ?? "");
   if (!canPick) {
     return (
       <View style={styles.trigger} testID="yyc-model-label">
         <Text style={styles.label} numberOfLines={1}>
-          {model.label}
+          {displayLabel}
         </Text>
       </View>
     );
   }
   const running = choice.running ?? null;
-  const picked = state.level ? `${model.label} · ${levelLabel(state.level)}` : model.label;
+  const picked = model && state.level ? `${displayLabel} · ${levelLabel(state.level)}` : displayLabel;
   const summary = running ? t("conversation.model.runningThenPicked", { running: running.label, picked }) : picked;
-  const baselineHarness = choice.admittedHarness ?? model.harness;
+  const baselineHarness = choice.admittedHarness ?? model?.harness ?? "";
+  // Highlight the trigger in danger red while closed so staff see where to click; calm back to muted once expanded.
+  const showUnavailableTrigger = unavailableId !== null && !open;
 
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>
@@ -321,10 +353,10 @@ function ModelMenu({ choice }: { choice: Choice }) {
             {`${running.label} →`}
           </Text>
         ) : null}
-        <Text style={styles.label} numberOfLines={1}>
-          {model.label}
+        <Text style={showUnavailableTrigger ? styles.labelUnavailable : styles.label} numberOfLines={1}>
+          {displayLabel}
         </Text>
-        {multiHarness ? (
+        {multiHarness && model ? (
           <View
             style={[
               styles.harnessBadge,
@@ -335,12 +367,12 @@ function ModelMenu({ choice }: { choice: Choice }) {
             <Text style={styles.harnessBadgeText}>{harnessBadge(model.harness)}</Text>
           </View>
         ) : null}
-        {state.level ? (
+        {model && state.level ? (
           <Text style={styles.level} numberOfLines={1}>
             {`· ${levelLabel(state.level)}`}
           </Text>
         ) : null}
-        <ThemedChevron uniProps={mutedSmGlyph} />
+        <ThemedChevron uniProps={showUnavailableTrigger ? dangerSmGlyph : mutedSmGlyph} />
       </DropdownMenuTrigger>
       {rowLabels.length > 0 ? <LevelLabelProbe labels={rowLabels} onWidest={setLabelWidth} /> : null}
       <DropdownMenuContent
@@ -435,8 +467,8 @@ function ModelMenu({ choice }: { choice: Choice }) {
                     <DropdownMenuItem
                       key={entry.id}
                       testID={`yyc-model-${entry.id}`}
-                      selected={entry.id === model.id}
-                      active={entry.id === model.id}
+                      selected={model !== null && entry.id === model.id}
+                      active={model !== null && entry.id === model.id}
                       closeOnSelect={false}
                       onSelect={() => handlePickModel(entry)}
                     >
@@ -452,13 +484,13 @@ function ModelMenu({ choice }: { choice: Choice }) {
                 <DropdownMenuSeparator />
                 <View style={styles.heading}>
                   <Text style={styles.headingText}>{t("conversation.model.thinking")}</Text>
-                  {model.levels.length === 0 ? (
+                  {model !== null && model.levels.length === 0 ? (
                     <Text style={styles.headingNote}>{t("conversation.model.thinkingUnavailable")}</Text>
                   ) : null}
                 </View>
                 <ThinkingLevels
                   row={state.row}
-                  offered={model.levels}
+                  offered={model?.levels ?? []}
                   picked={state.level}
                   label={levelLabel}
                   onPick={choice.selectLevel}
@@ -488,6 +520,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  labelUnavailable: {
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
     flexShrink: 1,
     minWidth: 0,
   },

@@ -768,6 +768,35 @@ async fn me_gives_the_first_name() {
     assert_eq!(v["personCards"], true);
 }
 
+#[tokio::test]
+async fn me_and_models_expose_retired_models_when_configured() {
+    let models_json = json!({
+        "default": "vendor/model-a",
+        "small": "vendor/model-a",
+        "title": "vendor/model-a",
+        "contextTokens": 200_000,
+        "models": [{"id": "vendor/model-a", "label": "Model A", "reasoning": "high", "thinking": ["low", "high"]}],
+        "retired": [{"id": "vendor/model-old", "label": "Model Old", "message": "Model Old is too expensive."}],
+    })
+    .to_string();
+    let h = Harness::start_opts(Opts {
+        models_json: Some(models_json),
+        ..Opts::default()
+    })
+    .await;
+    h.set_facts(|d| d.conversations.people_pick_model = true).await;
+    let v = body_json(h.get_as(me(), STAFF).await).await;
+    assert_eq!(
+        v["retiredModels"],
+        json!([{"id": "vendor/model-old", "label": "Model Old", "message": "Model Old is too expensive."}])
+    );
+    let m = body_json(h.get_as("/api/providers/claude/models", STAFF).await).await;
+    assert_eq!(
+        m["data"]["models"]["RETIRED"],
+        json!([{"id": "vendor/model-old", "label": "Model Old", "message": "Model Old is too expensive."}])
+    );
+}
+
 // ---- Models and warm (spec 5.5-5.6) ----
 
 #[tokio::test]

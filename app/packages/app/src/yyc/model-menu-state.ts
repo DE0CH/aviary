@@ -64,8 +64,10 @@ export function harnessBadge(harness: string): string {
 
 export interface MenuState {
   models: MenuModel[];
-  /** The chosen model: the one named, else the default, else the first. */
+  /** The chosen model: the one named when offered, else the default when none is named; null if the named model is unavailable. */
   model: MenuModel | null;
+  /** Non-null when a conversation names a model id that is no longer in `models` (once `models` has loaded). */
+  unavailableModelId: string | null;
   /**
    * The positions of the thinking row: every level any model of the list has. The row is the same for every model,
    * so choosing a model never moves a level; a level the chosen model lacks is disabled in place.
@@ -73,6 +75,22 @@ export interface MenuState {
   row: string[];
   /** The level in effect: the one named if the model has it, else the model's own. */
   level: string | null;
+}
+
+/** Human-readable name for a retired/unavailable model id, preferring server-provided metadata when present. */
+export function formatUnavailableModelLabel(
+  modelId: string,
+  retired?: Readonly<Record<string, { label: string }>>,
+): string {
+  const known = retired?.[modelId]?.label?.trim();
+  if (known) return known;
+  const bare = modelId.includes("/") ? modelId.slice(modelId.lastIndexOf("/") + 1) : modelId;
+  const formatted = bare
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => (part.length > 0 ? part[0].toUpperCase() + part.slice(1) : part))
+    .join(" ");
+  return formatted || modelId;
 }
 
 function rank(level: string): number {
@@ -102,14 +120,18 @@ export function menuState(
   selectedModelId: string | null | undefined,
   selectedLevel: string | null | undefined,
 ): MenuState {
-  const model =
-    models.find((entry) => entry.id === selectedModelId) ?? models.find((entry) => entry.isDefault) ?? models[0] ?? null;
+  const pickedId = selectedModelId?.trim() || null;
+  const matched = pickedId ? (models.find((entry) => entry.id === pickedId) ?? null) : null;
+  const unavailableModelId = pickedId && !matched && models.length > 0 ? pickedId : null;
+  const model = unavailableModelId
+    ? null
+    : (matched ?? models.find((entry) => entry.isDefault) ?? models[0] ?? null);
   const row = [...new Set(models.flatMap((entry) => entry.levels))].sort((a, b) => rank(a) - rank(b));
   let level: string | null = null;
   if (model && model.levels.length > 0) {
     level = selectedLevel && model.levels.includes(selectedLevel) ? selectedLevel : model.defaultLevel;
   }
-  return { models, model, row, level };
+  return { models, model, unavailableModelId, row, level };
 }
 
 /** The menu's width when its levels need no more (and before their labels are measured). */

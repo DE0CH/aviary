@@ -2,6 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "@/yyc/api";
 import { setProductName } from "@/yyc/product";
 
+export interface RetiredModel {
+  id: string;
+  label: string;
+  message?: string;
+}
+
 export interface Me {
   firstName: string | null;
   /** Sharing exists (sandbox mode); a Jarvis 4 session's local mode has none. */
@@ -36,7 +42,13 @@ export interface Me {
    * Personal project folders with shared context (pigeon's `projects`; hermit's `features.projects`).
    */
   projects: boolean;
+  /**
+   * Previously offered models that existing conversations may still reference, keyed by model id.
+   */
+  retiredModels: Readonly<Record<string, RetiredModel>>;
 }
+
+const EMPTY_RETIRED: Readonly<Record<string, RetiredModel>> = {};
 
 const DEFAULT_ME: Me = {
   firstName: null,
@@ -47,6 +59,7 @@ const DEFAULT_ME: Me = {
   modelPick: false,
   personCards: false,
   projects: false,
+  retiredModels: EMPTY_RETIRED,
 };
 let loadedMe: Me | null = null;
 
@@ -62,6 +75,20 @@ interface MeBody {
   modelPick?: unknown;
   personCards?: unknown;
   projects?: unknown;
+  retiredModels?: unknown;
+}
+
+function parseRetiredModels(raw: unknown): Readonly<Record<string, RetiredModel>> {
+  if (!Array.isArray(raw) || raw.length === 0) return EMPTY_RETIRED;
+  const out: Record<string, RetiredModel> = {};
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || !rec.id || typeof rec.label !== "string" || !rec.label) continue;
+    const message = typeof rec.message === "string" && rec.message.trim() ? rec.message.trim() : undefined;
+    out[rec.id] = message ? { id: rec.id, label: rec.label, message } : { id: rec.id, label: rec.label };
+  }
+  return Object.keys(out).length > 0 ? out : EMPTY_RETIRED;
 }
 
 /** What the server's answer says: what it offers stays on unless it says no, what is new stays off unless it says yes. */
@@ -75,6 +102,7 @@ export function meOf(body: MeBody | null | undefined): Me {
     modelPick: body?.modelPick === true,
     personCards: body?.personCards === true,
     projects: body?.projects === true,
+    retiredModels: parseRetiredModels(body?.retiredModels),
   };
 }
 
@@ -125,6 +153,23 @@ export function useModelPickAvailable(): boolean {
     };
   }, []);
   return available;
+}
+
+/** Retired model labels and messages reported by `/api/jarvis/me`, keyed by model id. */
+export function useRetiredModels(): Readonly<Record<string, RetiredModel>> {
+  const [retired, setRetired] = useState<Readonly<Record<string, RetiredModel>>>(
+    loadedMe?.retiredModels ?? EMPTY_RETIRED,
+  );
+  useEffect(() => {
+    let live = true;
+    void loadMe().then((me) => {
+      if (live) setRetired(me.retiredModels);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return retired;
 }
 
 /** Whether the conversation shows the question and wait cards: false until the server says so (`personCards`). */

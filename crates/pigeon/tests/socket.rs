@@ -1283,6 +1283,63 @@ async fn a_person_picks_a_listed_model_where_the_deployment_lets_them() {
 }
 
 #[tokio::test]
+async fn sending_to_a_conversation_on_a_retired_model_is_refused_until_switched() {
+    let models_json = json!({
+        "default": "vendor/model-a",
+        "small": "vendor/model-a",
+        "title": "vendor/model-a",
+        "contextTokens": 200_000,
+        "models": [
+            {"id": "vendor/model-a", "label": "Model A", "reasoning": "high", "thinking": ["low", "high"]},
+            {"id": "vendor/model-b", "label": "Model B", "reasoning": null}
+        ],
+        "retired": [
+            {"id": "vendor/model-old", "label": "Model Old", "message": "Model Old is too expensive. Pick another."}
+        ],
+    })
+    .to_string();
+    let m = Model::default();
+    let served = model::serve(&m).await;
+    let h = Harness::start_opts(Opts {
+        tuning: fast(),
+        magpie: Some(served.url()),
+        models_json: Some(models_json),
+        ..Opts::default()
+    })
+    .await;
+    h.set_facts(|d| d.conversations.people_pick_model = true).await;
+    let r = h.get_as("/api/providers/claude/models", STAFF).await;
+    assert_eq!(r.status(), 200);
+    let c = m.add(STAFF, Some("old chat"));
+    m.st().convs.get_mut(&c).unwrap().conv.picked_model = Some("vendor/model-old".into());
+    let mut ws = Ws::hello(&h.url, &h.token(STAFF), "").await.0;
+
+    // Conversation snapshot keeps the retired model id (does not fall back to default)
+    let (_, a) = ws.rpc("fetch_agent_request", json!({"agentId": c})).await;
+    assert_eq!(a["agent"]["model"], "vendor/model-old");
+
+    // Sending is refused with the configured retirement message without forwarding to magpie
+    let (k, r) = ws
+        .rpc("send_agent_message_request", json!({"agentId": c, "text": "hello"}))
+        .await;
+    assert_eq!(k, "send_agent_message_response");
+    assert_eq!(r["accepted"], false);
+    assert_eq!(r["error"], "Model Old is too expensive. Pick another.");
+    assert_eq!(m.calls_to("send_turn"), 0);
+
+    // Switching to an active model clears the block and allows sending
+    let (_, sw) = ws
+        .rpc("set_agent_model_request", json!({"agentId": c, "modelId": "vendor/model-b"}))
+        .await;
+    assert_eq!(sw["accepted"], true);
+    let (_, r2) = ws
+        .rpc("send_agent_message_request", json!({"agentId": c, "text": "hello again"}))
+        .await;
+    assert_eq!(r2["accepted"], true);
+    assert_eq!(m.calls_to("send_turn"), 1);
+}
+
+#[tokio::test]
 async fn a_deployment_that_starts_conversations_refuses_a_persons_create() {
     let e = env().await;
     e.h.set_facts(|d| d.conversations.people_create = false).await;

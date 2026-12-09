@@ -107,10 +107,19 @@ export interface BudgetConfig {
   ownerName?: string;
 }
 
+export interface RetiredModel {
+  id: string;
+  label: string;
+  /** Optional message shown to staff explaining why this model is no longer offered. */
+  message?: string;
+}
+
 export interface EgressConfig {
   /** `locale` picks the language of the budget message (zh… or English) */
   product: { name: string; locale: string };
   models: EgressModel[];
+  /** Previously offered models that existing conversations may still name; refused on send with their label/message. */
+  retiredModels?: RetiredModel[];
   defaultModel: string;
   /** the id Claude Code uses for its small fast calls (R18 `small`) */
   smallModel: string;
@@ -203,6 +212,29 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
   const dflt = (c.models as EgressModel[]).find((m) => m.id === c.defaultModel);
   if (dflt?.visibleTo) throw new Error("egress config: defaultModel must be a model everyone sees");
   if (!c.models.some((m: EgressModel) => m.id === c.defaultModel)) throw new Error("egress config: defaultModel must be one of models");
+  const retiredModels: RetiredModel[] = [];
+  if (c.retiredModels !== undefined) {
+    if (!Array.isArray(c.retiredModels)) throw new Error("egress config: retiredModels must be a list");
+    const activeIds = new Set<string>([
+      ...(c.models as EgressModel[]).map((m) => m.id),
+      c.defaultModel,
+      ...(typeof c.smallModel === "string" && c.smallModel ? [c.smallModel] : []),
+      ...(typeof c.titleModel === "string" && c.titleModel ? [c.titleModel] : []),
+    ]);
+    const seenRetired = new Set<string>();
+    for (const r of c.retiredModels as RetiredModel[]) {
+      need("retiredModels[].id", r?.id);
+      need(`retiredModels[${r.id}].label`, r.label);
+      if (r.message !== undefined && (typeof r.message !== "string" || !r.message.trim()))
+        throw new Error(`egress config: retiredModels[${r.id}].message must be a non-empty string`);
+      if (activeIds.has(r.id))
+        throw new Error(`egress config: retiredModels[${r.id}] cannot also be an active model`);
+      if (seenRetired.has(r.id))
+        throw new Error(`egress config: retiredModels[${r.id}] listed twice`);
+      seenRetired.add(r.id);
+      retiredModels.push({ id: r.id, label: r.label, ...(r.message ? { message: r.message } : {}) });
+    }
+  }
   if (c.titleReasoning !== undefined && !REASONING.has(c.titleReasoning)) throw new Error(`egress config: titleReasoning must be one of ${[...REASONING].join(", ")}`);
   if (!Number.isInteger(c.contextTokens) || c.contextTokens <= 0) throw new Error("egress config: contextTokens must be a positive integer");
   if (c.transcription != null) {
@@ -315,6 +347,7 @@ export function parseEgressConfig(raw: unknown): EgressConfig {
       ...(m.pricing ? { pricing: { input: m.pricing.input, cachedInput: m.pricing.cachedInput, output: m.pricing.output } } : {}),
       ...(m.modalities ? { modalities: [...m.modalities] } : {}),
     })),
+    ...(retiredModels.length ? { retiredModels } : {}),
     defaultModel: c.defaultModel,
     smallModel: typeof c.smallModel === "string" && c.smallModel ? c.smallModel : c.defaultModel,
     titleModel: typeof c.titleModel === "string" && c.titleModel ? c.titleModel : c.defaultModel,
@@ -362,7 +395,7 @@ export function modelPlan(c: EgressConfig): ModelPlan {
 }
 
 /** `GET /v1/aviary/models` (R18): for pigeon in-cluster and for sandboxes as `http://model/v1/aviary/models`. */
-export function modelsAnswer(c: EgressConfig): { default: string; small: string; title: string; contextTokens: number; models: Array<{ id: string; label: string; reasoning: ReasoningEffort | null; thinking: ReasoningEffort[]; harness?: Harness; visibleTo?: string[]; modalities?: Modality[] }>; embedding?: EgressEmbedding; transcription?: { id: string } } {
+export function modelsAnswer(c: EgressConfig): { default: string; small: string; title: string; contextTokens: number; models: Array<{ id: string; label: string; reasoning: ReasoningEffort | null; thinking: ReasoningEffort[]; harness?: Harness; visibleTo?: string[]; modalities?: Modality[] }>; retired?: RetiredModel[]; embedding?: EgressEmbedding; transcription?: { id: string } } {
   return {
     default: c.defaultModel,
     small: c.smallModel,
@@ -383,6 +416,9 @@ export function modelsAnswer(c: EgressConfig): { default: string; small: string;
       ...(m.visibleTo ? { visibleTo: [...m.visibleTo] } : {}),
       ...(m.modalities ? { modalities: [...m.modalities] } : {}),
     })),
+    ...(c.retiredModels?.length
+      ? { retired: c.retiredModels.map((r) => ({ id: r.id, label: r.label, ...(r.message ? { message: r.message } : {}) })) }
+      : {}),
   };
 }
 

@@ -3203,6 +3203,7 @@ export const en = {
       info: "For more models, ask your admin.",
       thinking: "Thinking",
       thinkingUnavailable: "Not for this model",
+      unavailable: "{{model}} is no longer available. Please choose another model to continue.",
       move: {
         title: "Switch to {{model}}?",
         routeTitle: "Switch to {{model}} ({{harness}})?",
