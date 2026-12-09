@@ -226,7 +226,7 @@ impl Start {
             )
             .await?;
             // waiting rows are served oldest first; a row that waits for its own person's number holds nobody up.
-            // Frozen (Time Machine) sandboxes do not hold an active slot.
+            // Frozen (Time Machine) sandboxes consume zero compute and do not hold an active slot.
             let older: i64 = t
                 .query_one(
                     "select count(*) from sandboxes s, sandboxes me where me.id = $1 and s.status = 'starting'
