@@ -268,7 +268,7 @@ about 48,700 listed sites passed).
   (e.g. restricting the secrets Vault route to `dev`). Callers in `dev` may tunnel over HTTP `CONNECT` on configured
   `devPorts` (default `[22, 80, 443, 6443, 50000]` for SSH/git/kubectl/talosctl), and when `devPolicy: "blocklist"` is
   set, `dev` skips the host allowlist while still enforcing `configDeny`, `ThreatResolver`, `AddressGuard` private/IMDS
-  CIDR blocks, and full audit logging.
+  CIDR blocks, and full audit logging (replacing legacy `directEgress`).
 - **The exit (`exit` in egress.json, optional; `chat/src/egress/exit.ts`):** `{"socks": "host:port", "sandboxProfile":
   "sandbox"}`. With it, egress resolves no internet name and checks no address itself: after the port and deny list
   checks it hands the connection to that SOCKS5 server by name (CONNECT tunnels and plain-HTTP forwards, SOCKS5
