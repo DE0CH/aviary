@@ -230,6 +230,61 @@
       ],
       "identity": false,
       "timeoutSeconds": 300
+    },
+    {
+      "name": "image",
+      "upstream": "https://aiplatform.googleapis.com/v1/projects/yyc-ai-vertex/locations/global/publishers/google",
+      "auth": "vertex",
+      "inject": {},
+      "allowPaths": [
+        "/models/"
+      ],
+      "identity": false,
+      "timeoutSeconds": 180,
+      "meter": {
+        "kind": "vertex-image",
+        "models": [
+          "gemini-nano-banana-3"
+        ],
+        "pricing": {
+          "gemini-nano-banana-3": {
+            "input": 1.5,
+            "textOutput": 7.5,
+            "imageOutput": 30
+          }
+        }
+      }
+    },
+    {
+      "name": "seedance",
+      "upstream": "https://ark.ap-southeast.bytepluses.com",
+      "inject": {
+        "Authorization": "Bearer ${BYTEPLUS_ARK_API_KEY}"
+      },
+      "allowPaths": [
+        "/api/v3/"
+      ],
+      "identity": false,
+      "timeoutSeconds": 300,
+      "meter": {
+        "kind": "byteplus-seedance",
+        "models": [
+          "dreamina-seedance-2-5-260628",
+          "dreamina-seedance-2-5-flash-261115"
+        ],
+        "pricing": {
+          "dreamina-seedance-2-5-260628": {
+            "noVideo": 10.7,
+            "withVideo": 6.4,
+            "noVideo1080p": 11.7,
+            "withVideo1080p": 7.0
+          },
+          "dreamina-seedance-2-5-flash-261115": {
+            "noVideo": 7.0,
+            "withVideo": 4.3
+          }
+        }
+      }
     }
   ],
   "selfHosts": [
@@ -246,7 +301,7 @@
   "maxUploadBytes": 8388608,
   "cacheGiB": 5,
   "budget": {
-    "limitUsd": 200,
+    "limitUsd": 300,
     "since": "2026-10-21T02:05:52Z",
     "ownerName": "Deyao"
   },

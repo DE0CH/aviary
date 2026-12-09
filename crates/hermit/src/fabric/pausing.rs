@@ -22,7 +22,7 @@ use crate::db::{self, Frozen, SandboxRow};
 use crate::fabric::CreateError;
 use crate::fabric::ec2::Ec2;
 use crate::fabric::freezekey::FreezeKey;
-use crate::fabric::hosts::{self, HostStatus};
+use crate::fabric::hosts::{self, HostDrain, HostStatus};
 use crate::fabric::sandboxd::{self, Clients};
 use crate::sandboxes;
 use crate::tasks::{self, Claim};
@@ -154,7 +154,7 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
         .await
         .ok()
         .flatten()
-        .is_some_and(|h| h.status == HostStatus::Retiring && h.info.as_ref().is_some_and(|i| i.spot_interrupted));
+        .is_some_and(|h| h.drain_mode() == HostDrain::Urgent);
     let client = client_of(core, &parts.clients, &host).await?;
     match client.pause(&row.name).await {
         Ok(_) => {}
@@ -248,6 +248,12 @@ async fn evict(
     )
     .await?;
     show(core, row.id).await;
+    // Signal the janitor immediately when using normal schedules so urgently evacuated sandboxes
+    // (`frozen_until <= now()`) thaw right away instead of waiting up to 30 s, while manual tests
+    // (`timings.janitor = 3600 s`) keep deterministic observation of the evicted state.
+    if core.timings.janitor < std::time::Duration::from_secs(600) {
+        core.wake_janitor.notify_one();
+    }
     if let Err(e) = crate::fabric::gvisor::push_gateway_peers(&parts.clients, core).await {
         tracing::warn!(sandbox = %row.id, error = %e, "gateway peers after an eviction (the next pass pushes them)");
     }

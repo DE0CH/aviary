@@ -80,6 +80,41 @@ pub struct TimeMachine {
     pub waking_since: Option<String>,
 }
 
+/// Deserializes `Remote.busy` from a boolean, a non-empty string (e.g. `"thawing"` -> `true`),
+/// an empty/whitespace string (`false`), or `null` (`false`).
+fn deserialize_busy<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct BusyVisitor;
+
+    impl serde::de::Visitor<'_> for BusyVisitor {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a boolean, string, or null")
+        }
+
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(!v.trim().is_empty())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+    }
+
+    deserializer.deserialize_any(BusyVisitor)
+}
+
 /// One session of `GET /api/remotes?harness=aviary`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +123,7 @@ pub struct Remote {
     pub state: String,
     #[serde(default)]
     pub model: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_busy")]
     pub busy: bool,
     #[serde(default)]
     pub waiting: Option<String>,
@@ -316,5 +351,62 @@ impl Jarvis {
             );
         }
         Ok(())
+    }
+
+    /// Read-only router state/ops summary (`GET /api/state`, falling back to `GET /api/ops` on 404).
+    ///
+    /// # Errors
+    /// The router unreachable or answering non-2xx.
+    pub async fn ops_state(
+        &self,
+        override_base: Option<&str>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let base = override_base
+            .map(|b| b.trim_end_matches('/'))
+            .filter(|b| !b.is_empty())
+            .unwrap_or(&self.base);
+        for path in ["/api/state", "/api/ops"] {
+            let r = self
+                .http
+                .get(format!("{base}{path}"))
+                .header("CF-Access-Client-Id", &self.id)
+                .header("CF-Access-Client-Secret", &self.secret)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND && path == "/api/state" {
+                continue;
+            }
+            if !r.status().is_success() {
+                anyhow::bail!("router {path} answered {}", r.status());
+            }
+            return Ok(r.json().await?);
+        }
+        anyhow::bail!("router ops endpoint not found")
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_busy_deserializes_bool_string_null_and_omitted() {
+        let parse = |extra: &str| -> Remote {
+            let json = if extra.is_empty() {
+                r#"{"id":"s1","state":"frozen"}"#.to_owned()
+            } else {
+                format!(r#"{{"id":"s1","state":"frozen",{extra}}}"#)
+            };
+            serde_json::from_str(&json).unwrap()
+        };
+        assert!(parse(r#""busy":true"#).busy);
+        assert!(!parse(r#""busy":false"#).busy);
+        assert!(parse(r#""busy":"thawing""#).busy);
+        assert!(!parse(r#""busy":"""#).busy);
+        assert!(!parse(r#""busy":"   ""#).busy);
+        assert!(!parse(r#""busy":null"#).busy);
+        assert!(!parse("").busy);
     }
 }

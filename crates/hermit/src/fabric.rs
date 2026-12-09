@@ -11,6 +11,7 @@ pub mod freezekey;
 pub mod gvisor;
 pub mod hosts;
 pub mod images;
+pub mod infra_pool;
 pub mod migrate;
 pub mod network;
 pub mod packing;

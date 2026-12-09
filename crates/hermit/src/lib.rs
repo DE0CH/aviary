@@ -168,6 +168,8 @@ pub struct Core {
     pub sweep_lock: tokio::sync::Mutex<()>,
     /// This replica's live claims and the gate of their side effects ([`tasks::Claims`]).
     pub claims: Arc<tasks::Claims>,
+    /// Signals the janitor loop to run immediately (e.g. after an eviction whose `frozen_until <= now()`).
+    pub wake_janitor: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for Core {

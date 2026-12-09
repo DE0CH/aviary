@@ -51,11 +51,13 @@ configMapGenerator:
     files:
       - code.SKILL.md=hermit/skills/code/SKILL.md
       - feishu-files.SKILL.md=hermit/skills/feishu-files/SKILL.md
+      - image-gen.SKILL.md=hermit/skills/image-gen/SKILL.md
       - labels.SKILL.md=hermit/skills/labels/SKILL.md
       - newswatch.SKILL.md=hermit/skills/newswatch/SKILL.md
       - project-memory.SKILL.md=hermit/skills/project-memory/SKILL.md
       - report.SKILL.md=hermit/skills/report/SKILL.md
       - schedules.SKILL.md=hermit/skills/schedules/SKILL.md
+      - seedance.SKILL.md=hermit/skills/seedance/SKILL.md
       - telegram.SKILL.md=hermit/skills/telegram/SKILL.md
       - transcribe.SKILL.md=hermit/skills/transcribe/SKILL.md
       - video.SKILL.md=hermit/skills/video/SKILL.md
@@ -94,7 +96,7 @@ patches:
   - target: {kind: Deployment, name: hermit}
     patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"yyc/secrets-rev": "2026-11-17-hosts-meta-2"}}]'
   - target: {kind: Deployment, name: egress}
-    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"yyc/secrets-rev": "2026-11-26-exit-via"}}]'
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"yyc/secrets-rev": "2026-12-09-seedance-image"}}]'
   - target: {kind: Deployment, name: tools}
     patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"yyc/secrets-rev": "initial"}}]'
   - target: {kind: Deployment, name: herald}

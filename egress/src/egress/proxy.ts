@@ -32,6 +32,15 @@ import { AddressGuard, GuardError, normHost } from "./netguard.ts";
 import { DnsRefusal, ThreatResolver } from "./threatdns.ts";
 import { exitConnect, ExitHttpsAgent, ExitRefusal, internalHost, viaConnect, viaFor, type ExitConfig } from "./exit.ts";
 import { FORCED_PROVIDER, InvalidBody, ModelBodyRewriter } from "./modelbody.ts";
+import {
+  extractSeedanceTaskCost,
+  extractVertexUsageCost,
+  inspectSeedanceCreateBody,
+  seedancePathAllowed,
+  SeedanceTaskTracker,
+  TailBuffer,
+  vertexImageModelFromPath,
+} from "./media.ts";
 import { isRequestId, personKey, uuidv7 } from "./ids.ts";
 import { PROXY_REALM, presentedToken, type Claims, type SandboxTokens } from "./tokens.ts";
 import { parseServiceAccount, VertexAuth, vertexEndpointUrl, VertexThoughtRewriter } from "./vertex.ts";
@@ -199,6 +208,7 @@ export class Egress {
   readonly #exit: ExitConfig | undefined;
   readonly #exitAgent: ExitHttpsAgent | undefined;
   readonly #vertexAuth: VertexAuth | undefined;
+  readonly #seedanceTracker = new SeedanceTaskTracker();
   readonly #work = new Set<Work>();
   readonly counters = { requests: 0, denied: 0, tunnels: 0, bytesUp: 0, bytesDown: 0 };
   /** egress_fixed_requests_total{route,status}: "route status" → n */
@@ -551,6 +561,64 @@ export class Egress {
       this.#json(res, 403, "not_allowed", `path ${rest} is not allowed on ${route.name}`);
       return this.#deny(row, "deny:path", 403);
     }
+    const meter = route.meter;
+    const method = (req.method ?? "GET").toUpperCase();
+    const denyDrain = (status: number, code: string, msg: string, decision: string) => {
+      this.#json(res, status, code, msg);
+      this.#deny(row, decision, status);
+      req.resume();
+    };
+    let vertexImageModel: string | null = null;
+    let seedanceCreateBuf: Buffer | null = null;
+    let seedanceHasVideo = false;
+    let seedancePollTaskId: string | null = null;
+    if (meter?.kind === "vertex-image") {
+      if (method !== "POST") return denyDrain(405, "not_allowed", `${method} is not allowed on ${route.name}`, "deny:path");
+      vertexImageModel = vertexImageModelFromPath(rest);
+      if (!vertexImageModel || !meter.models.includes(vertexImageModel)) {
+        return denyDrain(400, "invalid_request_error", `egress: model on ${rest} is not offered on ${route.name}`, "deny:model");
+      }
+      const b = this.#o.budget ? await this.#o.budget.status() : null;
+      if (b?.exhausted) return denyDrain(402, BUDGET_ERROR_TYPE, budgetMessage(this.#o.config.product.locale, b.limitUsd, b.ownerName), "deny:budget");
+      row.kind = "model";
+      row.model = `google/${vertexImageModel}`;
+    } else if (meter?.kind === "byteplus-seedance") {
+      if (!seedancePathAllowed(method, rest)) {
+        return denyDrain(403, "not_allowed", `${method} ${rest} is not allowed on ${route.name}`, "deny:path");
+      }
+      if (method === "POST" && rest === "/api/v3/contents/generations/tasks") {
+        const b = this.#o.budget ? await this.#o.budget.status() : null;
+        if (b?.exhausted) return denyDrain(402, BUDGET_ERROR_TYPE, budgetMessage(this.#o.config.product.locale, b.limitUsd, b.ownerName), "deny:budget");
+        const SEEDANCE_CREATE_MAX = 32 * 1024 * 1024;
+        const declared = declaredLength(req);
+        if (declared !== null && declared > SEEDANCE_CREATE_MAX) {
+          return denyDrain(413, "request_too_large", `egress: seedance task body is limited to ${SEEDANCE_CREATE_MAX} bytes`, "deny:upload");
+        }
+        const parts: Buffer[] = [];
+        let total = 0;
+        try {
+          for await (const c of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+            total += c.length;
+            if (total > SEEDANCE_CREATE_MAX) {
+              return denyDrain(413, "request_too_large", `egress: seedance task body is limited to ${SEEDANCE_CREATE_MAX} bytes`, "deny:upload");
+            }
+            parts.push(c);
+          }
+        } catch {
+          return;
+        }
+        seedanceCreateBuf = Buffer.concat(parts);
+        const check = inspectSeedanceCreateBody(seedanceCreateBuf.toString("utf8"), meter.models);
+        if (!check.ok) {
+          this.#json(res, 400, "invalid_request_error", check.message);
+          return this.#deny(row, "deny:model", 400);
+        }
+        seedanceHasVideo = check.hasVideo;
+        row.model = `bytedance/${check.model}`;
+      } else if (method === "GET" && rest.startsWith("/api/v3/contents/generations/tasks/")) {
+        seedancePollTaskId = rest.slice("/api/v3/contents/generations/tasks/".length);
+      }
+    }
     let injected: Record<string, string>;
     try {
       injected = Object.fromEntries(Object.entries(route.inject).map(([k, v]) => [k.toLowerCase(), expandEnv(v, this.#o.env ?? process.env)]));
@@ -558,6 +626,19 @@ export class Egress {
       logError("egress route inject", e, { route: route.name });
       this.#json(res, 500, "misconfigured", `route ${route.name} is misconfigured`);
       return this.log.add({ ...row, status: 500, decision: "deny:config" });
+    }
+    if (route.auth === "vertex") {
+      if (!this.#vertexAuth) {
+        this.#json(res, 500, "misconfigured", `route ${route.name} requires vertex auth`);
+        return this.log.add({ ...row, status: 500, decision: "deny:config" });
+      }
+      try {
+        injected.authorization = `Bearer ${await this.#vertexAuth.token()}`;
+      } catch (e) {
+        logError("egress vertex auth", e, { route: route.name, request: caller.request, conversation: caller.claims.conversationId });
+        this.#json(res, 502, "upstream_unreachable", "Vertex AI authentication failed");
+        return this.log.add({ ...row, status: 502, decision: "deny:config" });
+      }
     }
     // The model route (OpenRouter) gets zero data retention forced into every request body: no config, caller or
     // conversation can route a model call to an endpoint that retains or collects prompts. The body is rewritten as
@@ -591,9 +672,17 @@ export class Egress {
       delete headers["content-length"];
       delete headers["transfer-encoding"];
       headers["content-type"] = "application/json";
+    } else if (seedanceCreateBuf) {
+      headers["content-length"] = String(seedanceCreateBuf.length);
+      delete headers["transfer-encoding"];
     }
     const target = `${up.pathname.replace(/\/$/, "")}${rest}${query}`;
     const sniff = new CostSniffer();
+    const vertexTail = vertexImageModel ? new TailBuffer(32 * 1024) : null;
+    const captureSeedanceResp = seedanceCreateBuf !== null || seedancePollTaskId !== null;
+    const seedanceRespParts: Buffer[] = [];
+    let seedanceRespBytes = 0;
+    const SEEDANCE_RESP_MAX = 64 * 1024;
     let bytesUp = 0;
     let bytesDown = 0;
     // a tools or route call: the start of what it was asked and of its answer, so that one that fails is logged with
@@ -607,12 +696,38 @@ export class Egress {
       const finish = (status: number | null) => {
         if (logged) return;
         logged = true;
-        const cost = sniff.cost();
-        const failed = !isModel && (status === null || status >= 400);
+        let cost = sniff.cost();
+        let noteLocally = isModel;
+        const ok2xx = status !== null && status >= 200 && status < 300;
+        if (ok2xx && vertexTail && vertexImageModel && meter?.kind === "vertex-image") {
+          const p = meter.pricing[vertexImageModel];
+          if (p) cost = extractVertexUsageCost(vertexTail.text(), p);
+          noteLocally = true;
+        } else if (ok2xx && captureSeedanceResp && seedanceRespBytes > 0 && meter?.kind === "byteplus-seedance") {
+          const text = Buffer.concat(seedanceRespParts).toString("utf8");
+          if (seedanceCreateBuf) {
+            try {
+              const id = (JSON.parse(text) as { id?: unknown })?.id;
+              if (typeof id === "string" && id) this.#seedanceTracker.remember(id, seedanceHasVideo);
+            } catch {
+              /* non-JSON create response */
+            }
+          } else if (seedancePollTaskId) {
+            const billed = extractSeedanceTaskCost(text, meter.pricing, this.#seedanceTracker.hasVideo(seedancePollTaskId));
+            if (billed) {
+              row.kind = "model";
+              row.model = billed.model;
+              row.row_id = billed.rowId;
+              cost = billed.costUsd;
+              noteLocally = this.#seedanceTracker.markBilled(billed.taskId);
+            }
+          }
+        }
+        const failed = !isModel && !vertexImageModel && (status === null || status >= 400);
         const why = failed ? { reason: own ?? reasonOf(answer.bytes()), asked: askedOf(asked.bytes(), query) } : {};
         this.log.add({ ...row, status, bytes_up: bytesUp, bytes_down: bytesDown, ms: Date.now() - t0, cost_usd: cost, ...why });
         // a model call's cost counts toward the budget at once (Claude Code's next call is usually < 1 s away)
-        if (isModel) this.#o.budget?.noteCost(cost);
+        if (noteLocally) this.#o.budget?.noteCost(cost);
         resolve();
       };
       let out: ClientRequest | null = null;
@@ -636,7 +751,17 @@ export class Egress {
             bytesDown += c.length;
             // only a model's answer carries a cost; any other route's is passed on unread (a failed one's start kept)
             if (isModel) sniff.push(c);
-            else if (failing) answer.push(c);
+            else if (vertexTail) vertexTail.push(c);
+            else if (captureSeedanceResp && !failing && seedanceRespBytes >= 0) {
+              if (seedanceRespBytes + c.length <= SEEDANCE_RESP_MAX) {
+                seedanceRespParts.push(c);
+                seedanceRespBytes += c.length;
+              } else {
+                seedanceRespParts.length = 0;
+                seedanceRespBytes = -1;
+              }
+            }
+            if (failing) answer.push(c);
             const outChunk = thoughtRewrite ? thoughtRewrite.push(c) : c;
             if (outChunk.length === 0) return;
             // at the reader's pace: what the caller has not taken stays with the upstream, never in egress's memory
@@ -687,6 +812,12 @@ export class Egress {
       });
       if (!rewrite) {
         out = open();
+        if (seedanceCreateBuf) {
+          bytesUp = seedanceCreateBuf.length;
+          asked.push(seedanceCreateBuf);
+          out.end(seedanceCreateBuf);
+          return;
+        }
         req.on("data", (c: Buffer) => {
           bytesUp += c.length;
           if (!isModel) asked.push(c);

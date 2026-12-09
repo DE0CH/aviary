@@ -85,10 +85,12 @@ async fn main() -> anyhow::Result<()> {
         gemini_api_key: env.gemini_api_key,
         gemini_url: env.gemini_url,
         gemini_budget_usd: env.gemini_budget_usd,
+        ops: jarvis_aviary::ops::OpsConfig::from_env(),
     }));
     let menu_app = app.clone();
     let openrouter_key = env.openrouter_key.clone();
-    let api = guarded_router(Arc::new(app.clone()), RouteGuard::new(callers));
+    let api = guarded_router(Arc::new(app.clone()), RouteGuard::new(callers))
+        .layer(axum::middleware::from_fn(jarvis_aviary::ops::page_headers));
     let gw = jarvis_aviary::central::router(app.clone());
     let embed_callers = model_callers.clone();
     let embed_http = app.http.clone();

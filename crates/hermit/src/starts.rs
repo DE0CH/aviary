@@ -542,11 +542,11 @@ impl Start {
         let (Some(host), Some(ip)) = (row.host.clone(), row.ip) else {
             return self.next(SandboxPhase::Placing, "", vec![]).await;
         };
-        // A fresh start or S3 thaw assigned to a Spot-interrupted host must relocate before create/thaw rather than
-        // booting on an instance EC2 is about to terminate.
+        // A fresh start or object-store thaw assigned to an urgently draining host must relocate before
+        // create/thaw rather than booting on a host about to terminate.
         let pinned_on_host = row.frozen.as_ref().is_some_and(|f| f.host.is_some());
-        if !pinned_on_host && self.host_spot_interrupted(&host).await {
-            return self.relocate_from_spot(row, &host).await;
+        if !pinned_on_host && self.host_draining_urgently(&host).await {
+            return self.relocate_from_draining_host(row, &host).await;
         }
         let Some(env) = self.boot_env(row) else {
             return Step::Fail(Fail::new(
@@ -585,8 +585,8 @@ impl Start {
             Some(f) => self.core.providers.fabric.thaw(&spec, f).await,
             None => self.core.providers.fabric.create(&spec).await,
         };
-        if made.is_err() && !pinned_on_host && self.host_spot_interrupted(&spec.host).await {
-            return self.relocate_from_spot(row, &spec.host).await;
+        if made.is_err() && !pinned_on_host && self.host_draining_urgently(&spec.host).await {
+            return self.relocate_from_draining_host(row, &spec.host).await;
         }
         match made {
             Ok(()) => self.next(SandboxPhase::Supervisor, "frozen = null", vec![]).await,
@@ -653,29 +653,26 @@ impl Start {
             }
             if !self.was_thaw
                 && let Some(host) = row.host.as_deref()
-                && self.host_spot_interrupted(host).await
+                && self.host_draining_urgently(host).await
             {
-                return self.relocate_from_spot(row, host).await;
+                return self.relocate_from_draining_host(row, host).await;
             }
             tokio::time::sleep(self.core.timings.health_poll).await;
         }
     }
 
-    /// Whether `host` is retiring due to an EC2 Spot interruption notice.
-    async fn host_spot_interrupted(&self, host: &str) -> bool {
+    /// Whether `host` is undergoing an urgent drain.
+    async fn host_draining_urgently(&self, host: &str) -> bool {
         crate::fabric::hosts::get(&self.core.pool, host)
             .await
             .ok()
             .flatten()
-            .is_some_and(|h| {
-                h.status == crate::fabric::hosts::HostStatus::Retiring
-                    && h.info.as_ref().is_some_and(|i| i.spot_interrupted)
-            })
+            .is_some_and(|h| h.drain_mode() == crate::fabric::hosts::HostDrain::Urgent)
     }
 
-    /// Abandons a start on a Spot-interrupted host and returns to `Placing` so it boots cleanly on a replacement
-    /// host instead of dying with `host_lost` when EC2 terminates the Spot instance.
-    async fn relocate_from_spot(&mut self, row: &SandboxRow, host: &str) -> Step {
+    /// Abandons a start on an urgently draining host and returns to `Placing` so it boots cleanly on a
+    /// replacement host instead of dying with `host_lost`.
+    async fn relocate_from_draining_host(&mut self, row: &SandboxRow, host: &str) -> Step {
         let effect = match self.claim.guard(&self.core).await {
             Ok(Some(g)) => g,
             Ok(None) => return Step::Stop,
@@ -685,7 +682,7 @@ impl Start {
             sandbox = %row.id,
             host,
             phase = ?row.phase,
-            "host retiring on Spot interruption while starting; re-placing sandbox"
+            "host draining urgently while starting; re-placing sandbox"
         );
         let _ = self.core.providers.fabric.destroy(Some(host), None, &row.name).await;
         drop(effect);

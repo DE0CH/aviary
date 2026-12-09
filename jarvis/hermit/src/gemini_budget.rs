@@ -89,6 +89,14 @@ pub async fn month_spend_usd(pool: &Pool, month: &str) -> Result<f64, aviary_pg:
     Ok(row.get::<_, f64>(0))
 }
 
+/// Sum of recorded USD spend for the current UTC calendar month (`YYYY-MM`).
+///
+/// # Errors
+/// A Postgres query error.
+pub async fn current_month_spend_usd(pool: &Pool) -> Result<f64, aviary_pg::Error> {
+    month_spend_usd(pool, &current_month_utc()).await
+}
+
 /// Checks whether the current UTC month is still under `limit_usd`.
 ///
 /// # Errors

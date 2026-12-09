@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderValue, header};
 use hermit_api::error::{self, ApiError, codes};
+pub use hermit_api::ops::{OpsExtra, OpsExtraRow, OpsExtraSection};
 use hermit_api::server::Ctx;
 use serde_json::Value;
 
@@ -384,21 +385,27 @@ pub fn admit(core: &Core, ctx: &Ctx) -> Result<(), ApiError> {
     }
 }
 
-/// The page with the deployment's values: `<product.name> Ops` and the default zone `ops.timeZone` (the snapshot
-/// strips `ops.podNodePrefix` from node names). English throughout; no message contents. The values are JSON in
-/// the script (escaped for it) and HTML-escaped in the title.
+/// Renders the operator page HTML with a deployment's product name and default IANA time zone.
 #[must_use]
-pub fn page(core: &Core) -> String {
-    let cfg = &core.cfg.file;
+pub fn render_page(product_name: &str, time_zone: &str) -> String {
     // JSON inside <script>: `<` escaped so no value can close the element
     let js = |s: &str| {
         serde_json::to_string(s)
             .unwrap_or_else(|_| "\"\"".into())
             .replace('<', "\\u003c")
     };
-    PAGE.replace("{{TITLE}}", &html_escape(&format!("{} Ops", cfg.product.name)))
-        .replace("{{TZ_JSON}}", &js(&cfg.ops.time_zone))
-        .replace("{{PRODUCT_JSON}}", &js(&cfg.product.name))
+    PAGE.replace("{{TITLE}}", &html_escape(&format!("{product_name} Ops")))
+        .replace("{{TZ_JSON}}", &js(time_zone))
+        .replace("{{PRODUCT_JSON}}", &js(product_name))
+}
+
+/// The page with the deployment's values: `<product.name> Ops` and the default zone `ops.timeZone` (the snapshot
+/// strips `ops.podNodePrefix` from node names). English throughout; no message contents. The values are JSON in
+/// the script (escaped for it) and HTML-escaped in the title.
+#[must_use]
+pub fn page(core: &Core) -> String {
+    let cfg = &core.cfg.file;
+    render_page(&cfg.product.name, &cfg.ops.time_zone)
 }
 
 fn html_escape(s: &str) -> String {
@@ -505,5 +512,32 @@ mod tests {
         };
         let e = c.service(&["hermit".to_owned()]).await.unwrap_err();
         assert!(e.starts_with("the ServiceAccount token is not readable"), "{e}");
+    }
+
+    #[test]
+    fn extra_sections_omit_when_empty_and_render_in_page() {
+        let empty = OpsExtra::default();
+        assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
+
+        let filled = OpsExtra {
+            extra_sections: vec![OpsExtraSection {
+                title: "Custom Quota".into(),
+                status: Some("ok".into()),
+                rows: vec![OpsExtraRow {
+                    label: "Usage".into(),
+                    value: "12 / 100".into(),
+                    tone: Some("ok".into()),
+                }],
+            }],
+        };
+        let v = serde_json::to_value(&filled).unwrap();
+        assert_eq!(v["extraSections"][0]["title"], "Custom Quota");
+        assert_eq!(v["extraSections"][0]["status"], "ok");
+        assert_eq!(v["extraSections"][0]["rows"][0]["tone"], "ok");
+
+        let html = render_page("Example Product", "UTC");
+        assert!(html.contains("<title>Example Product Ops</title>"));
+        assert!(html.contains("d.extraSections"));
+        assert!(!html.contains("{{"));
     }
 }

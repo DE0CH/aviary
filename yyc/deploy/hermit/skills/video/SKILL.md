@@ -26,3 +26,7 @@ there yourself (`curl -sS "http://feishu-files/v1/feishu/open-apis/drive/v1/file
 Work in `/tmp/video` (footage is large; never write work files into `/drive`). Save the finished video in `/drive`
 beside its footage unless the person names a folder, and tell them where it is. Also copy it into `/workspace` and
 send it when it is at most 64 MB. Chinese captions are Traditional (Hong Kong); Cantonese is captioned as spoken.
+
+**Real footage only:** this skill edits real footage (`clip`, `edit`) and never synthesizes video. Only use the
+`seedance` skill if the person specifically asks for AI-generated video (which requires explicit approval via question
+first).
