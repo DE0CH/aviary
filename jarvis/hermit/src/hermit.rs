@@ -598,6 +598,8 @@ pub fn descriptor(app: &App, row: &SandboxRow) -> SandboxSelf {
             project_settings: true,
             // Claude Code compacts by itself at its token limit; Anthropic takes any number of images
             compact_at_images: None,
+            personal_claude_md: None,
+            personal_skills: std::collections::BTreeMap::new(),
         },
         title: Title {
             system: TITLE_SYSTEM.to_owned(),
