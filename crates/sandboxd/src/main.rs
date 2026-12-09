@@ -391,6 +391,12 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("http-get") {
         std::process::exit(s3::http_get_main(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some("s3-head") {
+        std::process::exit(s3::head_main(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("ws-manifest") {
+        std::process::exit(s3::ws_manifest_main(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("stream-sink") {
         std::process::exit(stream::sink_main(&args[2..]));
     }

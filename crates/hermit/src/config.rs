@@ -148,6 +148,43 @@ pub struct SandboxJson {
     /// Absent or empty = none.
     #[serde(default)]
     pub mounts: Vec<MountJson>,
+    /// Workspace storage backend (`juicefs` by default for backwards compatibility; `nvmeS3` for local `NVMe` + same-region S3).
+    #[serde(default)]
+    pub storage: StorageJson,
+}
+
+/// Workspace storage backend selection (`sandbox.storage` in `hermit.json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(tag = "backend", rename_all = "camelCase", deny_unknown_fields)]
+pub enum StorageJson {
+    /// Legacy shared `JuiceFS` mount at `/jfs`.
+    #[default]
+    #[serde(rename = "juicefs")]
+    JuiceFs,
+    /// Host-local `NVMe` `/workspace` persisted to same-region S3 (`workspaces/<wid>/snapshot.tar.zst` + `manifest.json`).
+    #[serde(rename = "nvmeS3")]
+    NvmeS3 {
+        bucket: String,
+        #[serde(default)]
+        region: Option<String>,
+        #[serde(default)]
+        checkpoint_interval_seconds: Option<u64>,
+    },
+}
+
+impl StorageJson {
+    #[must_use]
+    pub fn is_nvme_s3(&self) -> bool {
+        matches!(self, Self::NvmeS3 { .. })
+    }
+
+    #[must_use]
+    pub fn nvme_s3(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::JuiceFs => None,
+            Self::NvmeS3 { bucket, region, .. } => Some((bucket.as_str(), region.as_deref())),
+        }
+    }
 }
 
 /// One of `sandbox.mounts`.
@@ -475,6 +512,7 @@ impl Config {
     ///
     /// # Errors
     /// A value that fails a rule.
+    #[allow(clippy::too_many_lines)]
     pub fn from_parts(file: HermitJson, instructions: &str, rules: &str, title: &str) -> Result<Self, ConfigError> {
         let s = &file.sandbox;
         let image_digest =
@@ -538,6 +576,25 @@ impl Config {
             ));
         }
         mount_rules(&s.mounts, s.drive.as_deref())?;
+        if let StorageJson::NvmeS3 { bucket, region, .. } = &s.storage {
+            if bucket.trim().is_empty()
+                || !bucket
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            {
+                return Err(invalid(
+                    "sandbox.storage.bucket must be a valid lowercase S3 bucket name",
+                ));
+            }
+            if let Some(r) = region
+                && (r.trim().is_empty()
+                    || !r
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+            {
+                return Err(invalid("sandbox.storage.region must be a valid AWS region name"));
+            }
+        }
         let workspace_quota_bytes = u64::from(s.workspace.quota_gib) << 30;
         // sandboxd's range for a spec's `scratchBytes`
         if !(1..=1024).contains(&s.tmp_gib) {

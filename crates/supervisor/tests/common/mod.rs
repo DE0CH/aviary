@@ -114,6 +114,7 @@ pub fn boot(proxy: String) -> BootEnv {
         path: "/usr/bin:/bin".into(),
         lang: None,
         lc_all: None,
+        ..BootEnv::default()
     }
 }
 

@@ -508,6 +508,7 @@ fn spec(cfg: &hermit::config::Config, name: &str, n: u8) -> Result<Spec> {
         pids: Some(s.pids),
         scratch_bytes: None,
         mounts,
+        workspace_local: false,
     })
 }
 

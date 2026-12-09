@@ -334,6 +334,9 @@ pub struct Spec {
     /// the deployment's other persistent folders (docs/HOST.md "Storage"): "folder\0path\0" for each, in the
     /// controller's order ([`Spec::mounts`]); empty = none
     pub mounts: Str<MOUNTS_BYTES>,
+    /// when true, `/workspace` is backed by a host-local directory under `/var/lib/sbx/scratch/ws/<name>`
+    /// (restored from / synced to S3 and rsynced on live migration) instead of JuiceFS
+    pub workspace_local: bool,
 }
 
 /// The most mounts a spec may name (sandboxd-api's `MOUNTS_MAX`), and the bytes all of them may take.
@@ -439,6 +442,7 @@ impl Spec {
             pids: 0,
             scratch: 0,
             mounts: Str::new(),
+            workspace_local: false,
         };
         let mut memory = f64::NAN;
         let mut pids = f64::NAN;
@@ -592,6 +596,12 @@ impl Spec {
                         && sp.mounts.push("\0");
                     if ok { Ok(()) } else { Err(bad()) }
                 })?;
+            } else if k.is("workspaceLocal") {
+                sp.workspace_local = match v {
+                    Val::Bool(b) => b,
+                    Val::Null => false,
+                    _ => return Err(e400("spec: workspaceLocal must be a boolean")),
+                };
             } else if k.is("cpuFeatures") {
                 if matches!(v, Val::Null) {
                     return Ok(());
@@ -671,6 +681,9 @@ impl Spec {
                 w.obj().kstr("folder", folder).kstr("path", path).end();
             }
             w.end_arr();
+        }
+        if self.workspace_local {
+            w.key("workspaceLocal").bool(true);
         }
         w.end();
     }

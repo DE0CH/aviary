@@ -250,6 +250,12 @@ impl Aws {
             sts: aws_sdk_sts::Client::from_conf(sts),
         }
     }
+
+    /// Clones the configured S3 client (same region, credentials, TLS provider and timeouts).
+    #[must_use]
+    pub fn s3_client(&self) -> aws_sdk_s3::Client {
+        self.s3.clone()
+    }
 }
 
 fn sdk_error<E, R>(e: &aws_sdk_ec2::error::SdkError<E, R>) -> Ec2Error

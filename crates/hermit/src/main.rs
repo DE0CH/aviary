@@ -268,23 +268,14 @@ async fn serve() -> ExitCode {
     let magpie_token = aviary_core::auth::outbound_token("HERMIT", "MAGPIE");
     let egress_token = aviary_core::auth::outbound_token("HERMIT", "EGRESS");
     let namespace = env::field("HERMIT_NAMESPACE");
-    let juicefs = JuiceCli::new(
-        env::required("HERMIT_JUICEFS_META_URL"),
-        env::required("HERMIT_JUICEFS_META_PASSWORD"),
-    );
-    // the fabric's credentials (8.4): mTLS to sandboxd, the AWS hosts' certificate, EC2, JuiceFS
+    // the fabric's credentials (8.4): mTLS to sandboxd, the AWS hosts' certificate, EC2, optional JuiceFS
     let fabric_tls = sandboxd_api::Tls {
         ca_pem: env::required("HERMIT_FABRIC_CA"),
         cert_pem: env::required("HERMIT_FABRIC_CLIENT_CERT"),
         key_pem: env::required("HERMIT_FABRIC_CLIENT_KEY"),
     };
-    let host_secrets = HostSecrets {
-        ca: fabric_tls.ca_pem.clone(),
-        cert: env::required("HERMIT_FABRIC_HOST_CERT"),
-        key: env::required("HERMIT_FABRIC_HOST_KEY"),
-        juicefs_meta_url: env::required("HERMIT_JUICEFS_META_URL"),
-        juicefs_meta_password: env::required("HERMIT_JUICEFS_META_PASSWORD"),
-    };
+    let host_cert = env::required("HERMIT_FABRIC_HOST_CERT");
+    let host_key = env::required("HERMIT_FABRIC_HOST_KEY");
     let aws_key = (
         env::required("HERMIT_AWS_ACCESS_KEY_ID"),
         env::required("HERMIT_AWS_SECRET_ACCESS_KEY"),
@@ -299,31 +290,77 @@ async fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let (jfs_url, jfs_pw) = if config.file.sandbox.storage.is_nvme_s3() {
+        (
+            env::try_required("HERMIT_JUICEFS_META_URL").unwrap_or_default(),
+            env::try_required("HERMIT_JUICEFS_META_PASSWORD").unwrap_or_default(),
+        )
+    } else {
+        (
+            env::required("HERMIT_JUICEFS_META_URL"),
+            env::required("HERMIT_JUICEFS_META_PASSWORD"),
+        )
+    };
+    let host_secrets = HostSecrets {
+        ca: fabric_tls.ca_pem.clone(),
+        cert: host_cert,
+        key: host_key,
+        juicefs_meta_url: jfs_url.clone(),
+        juicefs_meta_password: jfs_pw.clone(),
+    };
     config_gate.open();
     let Some(staff) = staff else {
         return ExitCode::FAILURE;
     };
     let ws = &config.file.sandbox.workspace;
-    if let Some(d) = &config.file.sandbox.drive {
-        // the shared folder is there before a sandbox asks for it (sandboxd creates nothing: 409 `drive missing`)
-        let dir = std::path::Path::new(MOUNT).join(d);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            tracing::error!(error = %e, dir = %dir.display(), "the shared folder could not be made");
-            return ExitCode::FAILURE;
+    let aws = Arc::new(ec2::Aws::new(&config.file.fabric.aws.region, &aws_key.0, &aws_key.1));
+    let (workspaces, nvme_ws): (
+        Arc<dyn hermit::fabric::Workspaces>,
+        Option<Arc<hermit::nvme_workspaces::NvmeS3Workspaces>>,
+    ) = match &config.file.sandbox.storage {
+        hermit::config::StorageJson::JuiceFs => {
+            let juicefs = JuiceCli::new(jfs_url, jfs_pw);
+            if let Some(d) = &config.file.sandbox.drive {
+                // the shared folder is there before a sandbox asks for it (sandboxd creates nothing: 409 `drive missing`)
+                let dir = std::path::Path::new(MOUNT).join(d);
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    tracing::error!(error = %e, dir = %dir.display(), "the shared folder could not be made");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let mounts = config
+                .file
+                .sandbox
+                .mounts
+                .iter()
+                .map(|m| hermit::workspaces::MountFolder {
+                    name: m.name.clone(),
+                    quota_gib: m.quota_gib,
+                    quota_inodes: m.quota_inodes,
+                });
+            (
+                Arc::new(
+                    JuiceFs::new(MOUNT, Arc::new(juicefs), ws.quota_gib, ws.quota_inodes).with_mounts(mounts.collect()),
+                ),
+                None,
+            )
         }
-    }
-    let mounts = config
-        .file
-        .sandbox
-        .mounts
-        .iter()
-        .map(|m| hermit::workspaces::MountFolder {
-            name: m.name.clone(),
-            quota_gib: m.quota_gib,
-            quota_inodes: m.quota_inodes,
-        });
-    let workspaces =
-        Arc::new(JuiceFs::new(MOUNT, Arc::new(juicefs), ws.quota_gib, ws.quota_inodes).with_mounts(mounts.collect()));
+        hermit::config::StorageJson::NvmeS3 { bucket, region, .. } => {
+            let s3_client = if let Some(r) = region {
+                ec2::Aws::new(r, &aws_key.0, &aws_key.1).s3_client()
+            } else {
+                aws.s3_client()
+            };
+            let store = Arc::new(hermit::nvme_workspaces::AwsS3Store::new(s3_client));
+            let nvme = Arc::new(hermit::nvme_workspaces::NvmeS3Workspaces::new(
+                bucket.clone(),
+                ws.quota_gib,
+                ws.quota_inodes,
+                store,
+            ));
+            (nvme.clone(), Some(nvme))
+        }
+    };
     // the Kubernetes client builds its TLS from the process's provider: ring, the workspace's only one
     let _ = rustls::crypto::ring::default_provider().install_default();
     let egress: Arc<dyn EgressSource> = if let Some(t) = config.file.fabric.egress_target {
@@ -341,11 +378,7 @@ async fn serve() -> ExitCode {
     };
     let fabric = Arc::new(Gvisor::new(Deps {
         connect: Arc::new(sandboxd::Mtls::new(fabric_tls)),
-        ec2: Some(Arc::new(ec2::Aws::new(
-            &config.file.fabric.aws.region,
-            &aws_key.0,
-            &aws_key.1,
-        ))),
+        ec2: Some(aws),
         egress,
         host_secrets: Some(host_secrets),
         control: Arc::new(Port7070),
@@ -362,12 +395,27 @@ async fn serve() -> ExitCode {
         },
     }));
 
+    let spawn_signer = match env::try_required("HERMIT_SPAWN_SIGNING_KEY") {
+        Ok(k) => match hermit::spawn_cert::SpawnSigner::parse(&k) {
+            Ok(s) => {
+                tracing::info!(public_key = %s.public_key_b64(), "spawn signing key loaded");
+                Some(Arc::new(s))
+            }
+            Err(e) => {
+                tracing::error!(name = "HERMIT_SPAWN_SIGNING_KEY", error = %e, "invalid env");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(_) => None,
+    };
+
     let app = loop {
         let options = StartOptions {
             config: config.clone(),
             catalogue: staff.clone(),
             reload_catalogue: true,
             keys: keys.clone(),
+            spawn_signer: spawn_signer.clone(),
             database_url: database_url.clone(),
             pod: pod.clone(),
             pool_size: 10,
@@ -399,6 +447,9 @@ async fn serve() -> ExitCode {
         }
     };
     migrations_gate.open();
+    if let Some(nvme) = nvme_ws {
+        nvme.attach_live(app.core(), &fabric);
+    }
     {
         let app = app.clone();
         tokio::spawn(async move {
