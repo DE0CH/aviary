@@ -1322,7 +1322,7 @@ async fn sending_to_a_conversation_on_a_retired_model_is_refused_until_switched(
     let (k, r) = ws
         .rpc(
             "send_agent_message_request",
-            json!({"agentId": c, "text": "hello", "messageId": "m1"}),
+            json!({"agentId": c, "text": "hello there", "messageId": "m1"}),
         )
         .await;
     assert_eq!(k, "send_agent_message_response");
