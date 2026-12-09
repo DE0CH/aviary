@@ -161,9 +161,12 @@ pub fn bundle_spec(
     let docker = crate::paths::join(scratch, "/docker");
     mount(&mut w, "/tmp", "bind", tmp.as_str(), &["rbind", "rw"]);
     mount(&mut w, "/var/lib/docker", "bind", docker.as_str(), &["rbind", "rw"]);
-    // the persistent folder on JuiceFS (docs/HOST.md): the conversation's /workspace. No ~/.claude bind (the
-    // supervisor's FUSE mount) and no /etc/hosts (the supervisor writes it; hermit spec 13.2 items 2, 4)
-    if !spec.workspace.is_empty() {
+    // the conversation's /workspace: host-local NVMe when `workspace_local` is set, otherwise JuiceFS.
+    // No ~/.claude bind (the supervisor's FUSE mount) and no /etc/hosts (the supervisor writes it).
+    if spec.workspace_local {
+        let ws = crate::storage::nvme_workspace_dir(spec.name.as_str());
+        mount(&mut w, "/workspace", "bind", ws.as_str(), &["rbind", "rw"]);
+    } else if !spec.workspace.is_empty() {
         let ws = crate::storage::workspace_dir(spec.workspace.as_str());
         mount(&mut w, "/workspace", "bind", ws.as_str(), &["rbind", "rw"]);
     }

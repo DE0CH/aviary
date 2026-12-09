@@ -172,12 +172,27 @@ impl Gvisor {
 
     /// The sandboxd spec of a create or a thaw.
     fn sandboxd_spec(core: &Core, spec: &CreateSpec) -> Spec {
+        let workspace_local = core.cfg.file.sandbox.storage.is_nvme_s3();
+        let mut env = spec.env.clone();
+        if workspace_local {
+            // Keep ephemeral build/package caches on scratch (`/tmp`, excluded from S3 persistence).
+            for (k, v) in [
+                ("CARGO_TARGET_DIR", "/tmp/cargo-target"),
+                ("UV_CACHE_DIR", "/tmp/uv-cache"),
+                ("npm_config_cache", "/tmp/npm-cache"),
+                ("XDG_CACHE_HOME", "/tmp/.cache"),
+            ] {
+                if !env.iter().any(|(ek, _)| ek == k) {
+                    env.push((k.to_owned(), v.to_owned()));
+                }
+            }
+        }
         Spec {
             name: spec.name.clone(),
             ip: spec.ip.to_string(),
             image: bare_digest(&spec.image).to_owned(),
             image_ref: Some(spec.image_ref.clone()),
-            env: Env(spec.env.clone()),
+            env: Env(env),
             cpu: f64::from(spec.cpu),
             memory: spec.memory_bytes,
             cpu_features: core.cfg.file.fabric.cpu_features.clone(),
@@ -190,7 +205,54 @@ impl Gvisor {
             scratch_bytes: Some(core.cfg.tmp_bytes).filter(|b| *b != sandboxd_api::DEFAULT_SCRATCH_BYTES),
             // named only when the deployment has some (a host on an older sandboxd refuses the field)
             mounts: spec_mounts(&core.cfg.file.sandbox.mounts, spec.workspace, spec.project),
+            workspace_local,
         }
+    }
+
+    /// Restores a conversation's S3 workspace archive onto local NVMe before `create` or `thaw` when `nvmeS3` is active.
+    async fn restore_nvme_workspace(
+        &self,
+        core: &Core,
+        client: &Client,
+        name: &str,
+        workspace: Uuid,
+    ) -> Result<(), CreateError> {
+        let Some((bucket, region_override)) = core.cfg.file.sandbox.storage.nvme_s3() else {
+            return Ok(());
+        };
+        let Some(ec2) = &self.ec2 else {
+            return Ok(());
+        };
+        let arch_key = crate::nvme_workspaces::workspace_archive_key(workspace);
+        // Check if an archive exists yet (avoids S3 403-on-missing without ListBucket in STS policy and skips brand-new).
+        let existing = ec2
+            .list_objects(bucket, &arch_key)
+            .await
+            .map_err(|e| CreateError::Unreachable(format!("checking workspace archive: {e}")))?;
+        if !existing.iter().any(|(k, _)| k == &arch_key) {
+            return Ok(());
+        }
+        let creds = ec2
+            .object_credentials(bucket, std::slice::from_ref(&arch_key), false)
+            .await
+            .map_err(|e| CreateError::Unreachable(format!("credentials for workspace restore: {e}")))?;
+        let region = region_override
+            .unwrap_or(core.cfg.file.fabric.aws.region.as_str())
+            .to_owned();
+        let transfer = sandboxd_api::WorkspaceTransfer {
+            object: format!("s3://{bucket}/{arch_key}"),
+            manifest_object: None,
+            region,
+            access_key_id: creds.access_key_id,
+            secret_access_key: creds.secret_access_key,
+            session_token: creds.session_token,
+        };
+        let res = client
+            .workspace_restore(name, &transfer)
+            .await
+            .map_err(|e| sandboxd::create_error(&e))?;
+        tracing::info!(sandbox = name, workspace = %workspace, restored = res.restored, ms = res.ms, "local NVMe workspace restored from S3");
+        Ok(())
     }
 
     /// The slot sizes from the configuration.
@@ -431,6 +493,8 @@ impl Fabric for Gvisor {
                 .filter(|h| h.status != HostStatus::Gone)
                 .ok_or_else(|| fail("host_gone", format!("host {} is gone", spec.host)))?;
             let client = self.client(&host).map_err(|e| sandboxd::create_error(&e))?;
+            self.restore_nvme_workspace(&core, &client, &spec.name, spec.workspace)
+                .await?;
             let objects = crate::fabric::pausing::objects(&frozen.object);
             let creds = ec2
                 .object_credentials(&cfg.bucket, &objects, false)
@@ -519,6 +583,8 @@ impl Fabric for Gvisor {
                     message: format!("host {} is gone", spec.host),
                 })?;
             let client = self.client(&host).map_err(|e| sandboxd::create_error(&e))?;
+            self.restore_nvme_workspace(&core, &client, &spec.name, spec.workspace)
+                .await?;
             let s = Self::sandboxd_spec(&core, spec);
             client.create(&s).await.map_err(|e| sandboxd::create_error(&e))?;
             // the gateway routes the new /32 to its host
@@ -526,6 +592,50 @@ impl Fabric for Gvisor {
                 tracing::warn!(sandbox = %spec.sandbox_id, error = %e, "gateway peers after a create (the next pass pushes them)");
             }
             Ok(())
+        })
+    }
+
+    fn sync_workspace<'a>(&'a self, host: &'a str, name: &'a str, workspace: Uuid) -> Fut<'a, Result<(), FabricError>> {
+        Box::pin(async move {
+            let core = self.core()?;
+            let Some((bucket, region_override)) = core.cfg.file.sandbox.storage.nvme_s3() else {
+                return Ok(());
+            };
+            let Some(ec2) = &self.ec2 else {
+                return Ok(());
+            };
+            let Some(h) = hosts::get(&core.pool, host)
+                .await?
+                .filter(|h| h.status != HostStatus::Gone)
+            else {
+                return Ok(());
+            };
+            let client = self.client(&h).map_err(|e| FabricError(e.to_string()))?;
+            let arch_key = crate::nvme_workspaces::workspace_archive_key(workspace);
+            let manifest_key = crate::nvme_workspaces::workspace_manifest_key(workspace);
+            let creds = ec2
+                .object_credentials(bucket, &[arch_key.clone(), manifest_key.clone()], true)
+                .await
+                .map_err(|e| FabricError(format!("workspace sync credentials: {e}")))?;
+            let region = region_override
+                .unwrap_or(core.cfg.file.fabric.aws.region.as_str())
+                .to_owned();
+            let transfer = sandboxd_api::WorkspaceTransfer {
+                object: format!("s3://{bucket}/{arch_key}"),
+                manifest_object: Some(format!("s3://{bucket}/{manifest_key}")),
+                region,
+                access_key_id: creds.access_key_id,
+                secret_access_key: creds.secret_access_key,
+                session_token: creds.session_token,
+            };
+            match client.workspace_sync(name, &transfer).await {
+                Ok(res) => {
+                    tracing::info!(sandbox = name, workspace = %workspace, host, ms = res.ms, "local NVMe workspace synced to S3");
+                    Ok(())
+                }
+                Err(sandboxd_api::Error::Status { status: 404, .. }) => Ok(()),
+                Err(e) => Err(FabricError(e.to_string())),
+            }
         })
     }
 

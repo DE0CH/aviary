@@ -37,7 +37,8 @@ use tokio::sync::Semaphore;
 
 use crate::{
     Deleted, EgressTargets, EnsureImage, ErrorBody, FreezeResult, Frozen, Host, ImageDigest, Listed, Peer, Peers,
-    ReceiveResult, Receiving, Sandboxes, SendRequest, SendResult, SetPeers, Spec, ThawRequest, routes,
+    ReceiveResult, Receiving, Sandboxes, SendRequest, SendResult, SetPeers, Spec, ThawRequest, WorkspaceEntries,
+    WorkspaceRestoreResult, WorkspaceSyncResult, WorkspaceTransfer, routes,
 };
 
 /// Requests in flight per host at most: [`HEARTBEAT_SLOTS`] + [`CONTROL_SLOTS`] + [`LONG_SLOTS`].
@@ -470,4 +471,174 @@ impl Client {
         )
         .await
     }
+
+    /// `POST /v1/sandboxes/{name}/workspace/restore`: restore a local workspace from object storage before create/thaw.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn workspace_restore(
+        &self,
+        name: &str,
+        transfer: &WorkspaceTransfer,
+    ) -> Result<WorkspaceRestoreResult, Error> {
+        self.call(
+            Pool::Long,
+            Method::POST,
+            &routes::sandbox_part(name, "workspace/restore"),
+            Some(transfer),
+            CREATE_TIMEOUT,
+        )
+        .await
+    }
+
+    /// `POST /v1/sandboxes/{name}/workspace/sync`: archive and upload a running or paused sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn workspace_sync(&self, name: &str, transfer: &WorkspaceTransfer) -> Result<WorkspaceSyncResult, Error> {
+        self.call(
+            Pool::Long,
+            Method::POST,
+            &routes::sandbox_part(name, "workspace/sync"),
+            Some(transfer),
+            SEND_TIMEOUT,
+        )
+        .await
+    }
+
+    /// `GET /v1/sandboxes/{name}/workspace/entries?path=<rel>`: list entries in a running sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn workspace_entries(&self, name: &str, rel_path: &str) -> Result<WorkspaceEntries, Error> {
+        let path = format!(
+            "{}?path={}",
+            routes::sandbox_part(name, "workspace/entries"),
+            encode_query_value(rel_path)
+        );
+        self.call::<(), _>(Pool::Control, Method::GET, &path, None, TIMEOUT)
+            .await
+    }
+
+    /// `GET /v1/sandboxes/{name}/workspace/file?path=<rel>&offset=<offset>&len=<len>`: read a byte slice from a
+    /// running sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn workspace_file_slice(
+        &self,
+        name: &str,
+        rel_path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<axum::body::Bytes, Error> {
+        let path = format!(
+            "{}?path={}&offset={offset}&len={len}",
+            routes::sandbox_part(name, "workspace/file"),
+            encode_query_value(rel_path)
+        );
+        self.call_raw::<()>(Pool::Control, Method::GET, &path, None, TIMEOUT)
+            .await
+    }
+
+    /// `GET /v1/sandboxes/{name}/workspace/file?path=<rel>`: read a file from a running sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn workspace_file(
+        &self,
+        name: &str,
+        rel_path: &str,
+        range: Option<&str>,
+    ) -> Result<axum::body::Bytes, Error> {
+        let path = format!(
+            "{}?path={}",
+            routes::sandbox_part(name, "workspace/file"),
+            encode_query_value(rel_path)
+        );
+        let mut req = self.http.request(Method::GET, format!("{}{path}", self.base));
+        if let Some(r) = range {
+            req = req.header("range", r);
+        }
+        let exchange = async {
+            #[allow(clippy::expect_used)]
+            let _slot = self.control.acquire().await.expect("never closed");
+            let res = req.send().await?;
+            let status = res.status().as_u16();
+            let bytes = res.bytes().await?;
+            Ok::<_, Error>((status, bytes))
+        };
+        let (status, bytes) = tokio::time::timeout(TIMEOUT, exchange)
+            .await
+            .map_err(|_| Error::Timeout(TIMEOUT))??;
+        if status >= 400 {
+            let body = serde_json::from_slice::<ErrorBody>(&bytes)
+                .map_or_else(|_| String::from_utf8_lossy(&bytes).into_owned(), |e| e.error);
+            return Err(Error::Status { status, body });
+        }
+        Ok(bytes)
+    }
+
+    /// `PUT /v1/sandboxes/{name}/workspace/file?path=<rel>`: write a file into a running sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn put_workspace_file(&self, name: &str, rel_path: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let path = format!(
+            "{}?path={}",
+            routes::sandbox_part(name, "workspace/file"),
+            encode_query_value(rel_path)
+        );
+        let req = self
+            .http
+            .request(Method::PUT, format!("{}{path}", self.base))
+            .header("content-type", "application/octet-stream")
+            .body(bytes);
+        let exchange = async {
+            #[allow(clippy::expect_used)]
+            let _slot = self.control.acquire().await.expect("never closed");
+            let res = req.send().await?;
+            let status = res.status().as_u16();
+            let body = res.bytes().await?;
+            Ok::<_, Error>((status, body))
+        };
+        let (status, body) = tokio::time::timeout(TIMEOUT, exchange)
+            .await
+            .map_err(|_| Error::Timeout(TIMEOUT))??;
+        if status >= 400 {
+            let msg = serde_json::from_slice::<ErrorBody>(&body)
+                .map_or_else(|_| String::from_utf8_lossy(&body).into_owned(), |e| e.error);
+            return Err(Error::Status { status, body: msg });
+        }
+        Ok(())
+    }
+
+    /// `DELETE /v1/sandboxes/{name}/workspace/file?path=<rel>`: delete a file from a running sandbox's local workspace.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub async fn delete_workspace_file(&self, name: &str, rel_path: &str) -> Result<(), Error> {
+        let path = format!(
+            "{}?path={}",
+            routes::sandbox_part(name, "workspace/file"),
+            encode_query_value(rel_path)
+        );
+        let _ = self
+            .call_raw::<()>(Pool::Control, Method::DELETE, &path, None, TIMEOUT)
+            .await?;
+        Ok(())
+    }
+}
+
+fn encode_query_value(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }

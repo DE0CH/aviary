@@ -422,8 +422,9 @@ async fn heartbeat(
         }
         return (info, status, retire_by);
     }
-    // a booting host is active once sandboxd answers and its JuiceFS mount is there
-    if status == HostStatus::Booting && a.jfs_mounted != Some(false) {
+    // a booting host is active once sandboxd answers (and JuiceFS is mounted when JuiceFS storage is active)
+    let needs_jfs = !core.cfg.file.sandbox.storage.is_nvme_s3();
+    if status == HostStatus::Booting && (!needs_jfs || a.jfs_mounted != Some(false)) {
         status = HostStatus::Active;
         info.active_at = Some(now);
         let boot_ms = now - h.created_at.unix_timestamp() * 1000;
@@ -439,8 +440,8 @@ async fn heartbeat(
         report.activated.push(h.name.clone());
         images::warm(g, h, &core.cfg.image_digest);
     }
-    // JuiceFS gating (step 5)
-    let jfs_down = status == HostStatus::Active && a.jfs_mounted == Some(false);
+    // JuiceFS gating (step 5) — skipped when running on local NVMe + S3 storage
+    let jfs_down = needs_jfs && status == HostStatus::Active && a.jfs_mounted == Some(false);
     if jfs_down {
         if prev.and_then(|p| p.jfs_mounted) != Some(false) || info.jfs_unmounted_since.is_none() {
             tracing::error!(host = %h.name, "JuiceFS not mounted on an active host (no new sandboxes there)");

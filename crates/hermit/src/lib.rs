@@ -24,6 +24,7 @@ pub mod health_verdict;
 pub mod janitor;
 pub mod legacy;
 pub mod live;
+pub mod nvme_workspaces;
 pub mod ops;
 pub mod people;
 pub mod sandbox_routes;

@@ -846,6 +846,7 @@ impl Rig {
             pids: None,
             scratch_bytes: None,
             mounts: Vec::new(),
+            workspace_local: false,
             drive: None,
         };
         self.fleet.sim(host).sandboxes.lock().unwrap().insert(
@@ -1718,6 +1719,7 @@ async fn ec2_reconcile_and_orphans() {
                 pids: None,
                 scratch_bytes: None,
                 mounts: Vec::new(),
+                workspace_local: false,
                 drive: None,
             },
             state: HostState::Running,
@@ -2966,6 +2968,7 @@ async fn spot_interruption_while_starting_relocates_sandbox_to_replacement_host(
         pids: None,
         scratch_bytes: None,
         mounts: Vec::new(),
+        workspace_local: false,
         drive: None,
     };
     rig.fleet.sim(&a).sandboxes.lock().unwrap().insert(
@@ -3063,6 +3066,7 @@ async fn thaw_takeover_adopts_already_running_sandbox() {
         pids: None,
         scratch_bytes: None,
         mounts: Vec::new(),
+        workspace_local: false,
         drive: None,
     };
 

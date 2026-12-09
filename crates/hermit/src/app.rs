@@ -170,6 +170,11 @@ impl App {
     }
 
     /// The contract router behind the caller table (3.2).
+    #[must_use]
+    pub fn core(&self) -> &Arc<Core> {
+        &self.core
+    }
+
     pub fn router(&self) -> Router {
         guarded_router(
             Arc::new(Hermit(self.core.clone())),

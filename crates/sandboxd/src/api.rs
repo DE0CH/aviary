@@ -165,11 +165,60 @@ fn tail_of(query: &str) -> usize {
         .min(LOG_TAIL_MAX)
 }
 
-/// Runs one request; returns (status, length of the body in `out`, whether it is text rather than JSON).
+/// `GET /v1/sandboxes/{name}/workspace/file` on a host with sandboxes: the name, if this request is one.
+fn ws_file_get_request<'a>(app: &App, req: &Req<'a>) -> Option<&'a str> {
+    let rest = req.path.strip_prefix("/v1/sandboxes/")?;
+    let name = rest.strip_suffix("/workspace/file")?;
+    (req.method == "GET" && !app.cfg.gateway && !name.contains('/')).then_some(name)
+}
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|kv| kv.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+}
+
+fn decode_query_path(query: &str) -> Str<512> {
+    let raw = query_param(query, "path").unwrap_or("");
+    let b = raw.as_bytes();
+    let mut out = [0u8; 512];
+    let mut len = 0usize;
+    let mut i = 0usize;
+    while i < b.len() && len < out.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(h) = core::str::from_utf8(&b[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(h, 16)
+        {
+            out[len] = v;
+            len += 1;
+            i += 3;
+            continue;
+        }
+        out[len] = b[i];
+        len += 1;
+        i += 1;
+    }
+    Str::lossy(core::str::from_utf8(&out[..len]).unwrap_or(""))
+}
+
+/// Runs one request; returns (status, length of the body in `out`, whether it is raw/text rather than JSON).
 pub fn handle(app: &App, req: &Req, out: &mut [u8], sc: &mut Scratch) -> (u16, usize, bool) {
     if let Some(name) = log_request(app, req) {
         let r = if crate::config::valid_name(name) {
             app.sbx.log_tail(name, tail_of(req.query), out)
+        } else {
+            Err(Error::new(400, "bad sandbox name"))
+        };
+        return match r {
+            Ok(n) => (200, n, true),
+            Err(e) => (e.status, error_body(out, e.msg.as_str()).len(), false),
+        };
+    }
+    if let Some(name) = ws_file_get_request(app, req) {
+        let r = if crate::config::valid_name(name) {
+            let rel = decode_query_path(req.query);
+            let offset = query_param(req.query, "offset").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let max_len = query_param(req.query, "len").and_then(|v| v.parse::<usize>().ok()).unwrap_or(out.len());
+            app.sbx.workspace_file(name, rel.as_str(), offset, max_len, out)
         } else {
             Err(Error::new(400, "bad sandbox name"))
         };
@@ -442,6 +491,37 @@ fn route(app: &App, req: &Req, w: &mut W, sc: &mut Scratch) -> Res<u16> {
             let st = app.sbx.send(name, to.as_str(), downtime, rounds, max_downtime, sc)?;
             st.write(w);
             return Ok(200);
+        }
+        if np == 5 && parts[3] == "workspace" {
+            if parts[4] == "restore" && m == "POST" {
+                let t = crate::freeze::WorkspaceTransfer::parse(body_obj(req)?)?;
+                let (restored, ms) = app.sbx.workspace_restore(name, &t, sc)?;
+                w.obj().kbool("restored", restored).ku64("ms", ms).end();
+                return Ok(200);
+            }
+            if parts[4] == "sync" && m == "POST" {
+                let t = crate::freeze::WorkspaceTransfer::parse(body_obj(req)?)?;
+                let (entries, ms) = app.sbx.workspace_sync(name, &t)?;
+                w.obj().ku64("entries", entries).ku64("ms", ms).end();
+                return Ok(200);
+            }
+            if parts[4] == "entries" && m == "GET" {
+                let rel = decode_query_path(req.query);
+                app.sbx.workspace_entries(name, rel.as_str(), w)?;
+                return Ok(200);
+            }
+            if parts[4] == "file" && m == "PUT" {
+                let rel = decode_query_path(req.query);
+                app.sbx.put_workspace_file(name, rel.as_str(), req.body)?;
+                w.obj().kbool("ok", true).end();
+                return Ok(200);
+            }
+            if parts[4] == "file" && m == "DELETE" {
+                let rel = decode_query_path(req.query);
+                app.sbx.delete_workspace_file(name, rel.as_str())?;
+                w.obj().kbool("ok", true).end();
+                return Ok(200);
+            }
         }
     }
     Err(Error::new(404, "not found"))

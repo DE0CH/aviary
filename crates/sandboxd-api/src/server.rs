@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     Deleted, EgressTargets, EnsureImage, ErrorBody, FreezeResult, Frozen, Host, ImageDigest, LOG_TAIL_MAX, Listed,
     MAX_BODY, Peers, RECEIVE_WAIT_MAX_MS, ReceiveResult, Receiving, Sandboxes, SendRequest, SendResult, SetPeers, Spec,
-    ThawRequest, routes, valid_name,
+    ThawRequest, WorkspaceEntries, WorkspaceRestoreResult, WorkspaceSyncResult, WorkspaceTransfer, routes, valid_name,
 };
 
 /// An error answer: `status` with `{"error": error}`.
@@ -103,6 +103,58 @@ pub trait Server: Send + Sync + 'static {
         let _ = (name, tail);
         async { Err(ApiError::new(404, "no console")) }
     }
+    /// `POST /v1/sandboxes/{name}/workspace/restore`. 501 where unsupported.
+    fn workspace_restore(
+        &self,
+        name: String,
+        transfer: WorkspaceTransfer,
+    ) -> impl Future<Output = Answer<WorkspaceRestoreResult>> + Send {
+        let _ = (name, transfer);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
+    /// `POST /v1/sandboxes/{name}/workspace/sync`. 501 where unsupported.
+    fn workspace_sync(
+        &self,
+        name: String,
+        transfer: WorkspaceTransfer,
+    ) -> impl Future<Output = Answer<WorkspaceSyncResult>> + Send {
+        let _ = (name, transfer);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
+    /// `GET /v1/sandboxes/{name}/workspace/entries?path=<rel>`. 501 where unsupported.
+    fn workspace_entries(
+        &self,
+        name: String,
+        rel_path: String,
+    ) -> impl Future<Output = Answer<WorkspaceEntries>> + Send {
+        let _ = (name, rel_path);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
+    /// `GET /v1/sandboxes/{name}/workspace/file?path=<rel>`. 501 where unsupported.
+    fn workspace_file(
+        &self,
+        name: String,
+        rel_path: String,
+        range: Option<String>,
+    ) -> impl Future<Output = Answer<Vec<u8>>> + Send {
+        let _ = (name, rel_path, range);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
+    /// `PUT /v1/sandboxes/{name}/workspace/file?path=<rel>`. 501 where unsupported.
+    fn put_workspace_file(
+        &self,
+        name: String,
+        rel_path: String,
+        data: Bytes,
+    ) -> impl Future<Output = Answer<()>> + Send {
+        let _ = (name, rel_path, data);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
+    /// `DELETE /v1/sandboxes/{name}/workspace/file?path=<rel>`. 501 where unsupported.
+    fn delete_workspace_file(&self, name: String, rel_path: String) -> impl Future<Output = Answer<()>> + Send {
+        let _ = (name, rel_path);
+        async { Err(ApiError::new(501, "local workspaces are not supported here")) }
+    }
 }
 
 /// A request body as sandboxd reads it (the module docs).
@@ -171,6 +223,35 @@ fn tail(query: Option<&str>) -> usize {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(LOG_TAIL_MAX)
         .min(LOG_TAIL_MAX)
+}
+
+fn path_param(query: Option<&str>) -> String {
+    let raw = query
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("path="))
+        .unwrap_or("");
+    percent_decode(raw)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// sandboxd's routes over `server`, with its 64 KiB body limit, its reading of bodies (the module docs) and `{"error"}`
@@ -288,6 +369,60 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
                 let bytes = s.log(name_ok(name)?, tail(q.as_deref())).await?;
                 Ok::<_, ApiError>(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], bytes))
             }),
+        )
+        .route(
+            routes::SANDBOX_WORKSPACE_RESTORE,
+            post(|State(s): State<Arc<S>>, Path(name): Path<String>, b: Body| async move {
+                s.workspace_restore(name_ok(name)?, body::<WorkspaceTransfer>(b)?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            routes::SANDBOX_WORKSPACE_SYNC,
+            post(|State(s): State<Arc<S>>, Path(name): Path<String>, b: Body| async move {
+                s.workspace_sync(name_ok(name)?, body::<WorkspaceTransfer>(b)?)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            routes::SANDBOX_WORKSPACE_ENTRIES,
+            get(|State(s): State<Arc<S>>, Path(name): Path<String>, RawQuery(q): RawQuery| async move {
+                s.workspace_entries(name_ok(name)?, path_param(q.as_deref()))
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            routes::SANDBOX_WORKSPACE_FILE,
+            get(
+                |State(s): State<Arc<S>>,
+                 Path(name): Path<String>,
+                 RawQuery(q): RawQuery,
+                 headers: axum::http::HeaderMap| async move {
+                    let range = headers
+                        .get(header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let bytes = s.workspace_file(name_ok(name)?, path_param(q.as_deref()), range).await?;
+                    Ok::<_, ApiError>(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+                },
+            )
+            .put(
+                |State(s): State<Arc<S>>, Path(name): Path<String>, RawQuery(q): RawQuery, b: Body| async move {
+                    let data = b.map_err(|e| ApiError::new(400, e.body_text()))?;
+                    s.put_workspace_file(name_ok(name)?, path_param(q.as_deref()), data)
+                        .await?;
+                    Ok::<_, ApiError>(StatusCode::NO_CONTENT)
+                },
+            )
+            .delete(
+                |State(s): State<Arc<S>>, Path(name): Path<String>, RawQuery(q): RawQuery| async move {
+                    s.delete_workspace_file(name_ok(name)?, path_param(q.as_deref())).await?;
+                    Ok::<_, ApiError>(StatusCode::NO_CONTENT)
+                },
+            ),
         )
         .fallback(|| async { ApiError::new(404, "not found") })
         .method_not_allowed_fallback(|| async { ApiError::new(404, "not found") })

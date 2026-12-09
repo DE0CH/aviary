@@ -97,6 +97,14 @@ pub mod routes {
     pub const SANDBOX_FREEZE: &str = "/v1/sandboxes/{name}/freeze";
     /// The axum path of `POST …/thaw`: [`ThawRequest`](crate::ThawRequest) → [`Listed`](crate::Listed).
     pub const SANDBOX_THAW: &str = "/v1/sandboxes/{name}/thaw";
+    /// The axum path of `POST …/workspace/restore`: [`WorkspaceTransfer`](crate::WorkspaceTransfer) → [`WorkspaceRestoreResult`](crate::WorkspaceRestoreResult).
+    pub const SANDBOX_WORKSPACE_RESTORE: &str = "/v1/sandboxes/{name}/workspace/restore";
+    /// The axum path of `POST …/workspace/sync`: [`WorkspaceTransfer`](crate::WorkspaceTransfer) → [`WorkspaceSyncResult`](crate::WorkspaceSyncResult).
+    pub const SANDBOX_WORKSPACE_SYNC: &str = "/v1/sandboxes/{name}/workspace/sync";
+    /// The axum path of `GET …/workspace/entries?path=<rel>`: [`WorkspaceEntries`](crate::WorkspaceEntries).
+    pub const SANDBOX_WORKSPACE_ENTRIES: &str = "/v1/sandboxes/{name}/workspace/entries";
+    /// The axum path of `GET`/`PUT`/`DELETE …/workspace/file?path=<rel>`.
+    pub const SANDBOX_WORKSPACE_FILE: &str = "/v1/sandboxes/{name}/workspace/file";
 
     /// `/v1/sandboxes/<name>`.
     #[must_use]
@@ -401,6 +409,11 @@ pub struct Spec {
     /// fields) still takes sandboxes without.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<Mount>,
+    /// When true, `/workspace` is backed by a host-local directory under the scratch volume (restored from and synced
+    /// to object storage via the workspace endpoints, and rsynced alongside scratch on migration) rather than a
+    /// host-wide shared filesystem. Omitted when false so older hosts reject nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_local: bool,
 }
 
 /// One of a spec's `mounts`: a folder of the host's shared filesystem at a path in the sandbox, read-write.
@@ -617,6 +630,78 @@ pub struct ThawRequest {
     pub spec: Spec,
     /// Where it was frozen.
     pub frozen: Frozen,
+}
+
+/// Object-storage target and short-lived credentials for `POST …/workspace/restore` and `POST …/workspace/sync`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceTransfer {
+    /// `s3://<bucket>/<key>` of the workspace archive (`.tar.zst`).
+    pub object: String,
+    /// Optional `s3://<bucket>/<key>` of the JSON directory manifest written alongside the archive on sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_object: Option<String>,
+    /// The bucket's region.
+    pub region: String,
+    /// Short-lived credentials (STS) for the workspace object(s) only.
+    pub access_key_id: String,
+    /// The credentials' secret.
+    pub secret_access_key: String,
+    /// The credentials' session token.
+    pub session_token: String,
+}
+
+impl std::fmt::Debug for WorkspaceTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceTransfer")
+            .field("object", &self.object)
+            .field("manifest_object", &self.manifest_object)
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The answer of `POST …/workspace/restore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRestoreResult {
+    /// Whether an existing archive was restored (`false` when the object was absent and an empty directory was prepared).
+    pub restored: bool,
+    /// Elapsed time, ms.
+    pub ms: u64,
+}
+
+/// The answer of `POST …/workspace/sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSyncResult {
+    /// Number of entries recorded in the workspace manifest.
+    pub entries: u64,
+    /// Elapsed time, ms.
+    pub ms: u64,
+}
+
+/// One entry returned by `GET …/workspace/entries` (and stored in `manifest.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    /// Relative path (in manifest) or entry name (in directory listing).
+    pub name: String,
+    /// `"file"`, `"dir"`, or `"symlink"`.
+    pub kind: String,
+    /// Size in bytes (0 for directories).
+    pub size: u64,
+    /// Last-modified timestamp in RFC 3339 (UTC), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+}
+
+/// The answer of `GET …/workspace/entries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntries {
+    /// Entries in the requested directory.
+    pub entries: Vec<WorkspaceEntry>,
 }
 
 /// Every error answer.

@@ -48,6 +48,11 @@ pub fn jfs_root() -> P {
 pub fn workspace_dir(ws: &str) -> P {
     path!("/var/lib/sbx/jfs/ws/{ws}")
 }
+/// Local NVMe workspace directory for a sandbox using `workspaceLocal = true` (stored directly under
+/// `/var/lib/sbx/scratch/ws/<name>`, outside the sandbox's `{name}.img` scratch loop device).
+pub fn nvme_workspace_dir(name: &str) -> P {
+    path!("/var/lib/sbx/scratch/ws/{name}")
+}
 /// The deployment's shared folder (`/drive` in every sandbox): a folder at the top of the JuiceFS mount.
 pub fn drive_dir(folder: &str) -> P {
     path!("/var/lib/sbx/jfs/{folder}")
@@ -114,7 +119,9 @@ fn jfs_mounted() -> bool {
 /// Returns the root path for the OCI bundle.
 pub fn setup(spec: &Spec) -> Res<P> {
     let name = spec.name.as_str();
-    if !spec.workspace.is_empty() {
+    if spec.workspace_local {
+        ensure_nvme_workspace(spec)?;
+    } else if !spec.workspace.is_empty() {
         workspace(spec.workspace.as_str())?;
     }
     if !spec.drive.is_empty() {
@@ -138,6 +145,9 @@ pub fn setup(spec: &Spec) -> Res<P> {
         crate::util::mkdir(paths::join(sd.as_str(), d).as_str(), 0o755)?;
     }
     premake_upper(spec, paths::join(sd.as_str(), "/upper").as_str())?;
+    if spec.workspace_local {
+        ensure_legacy_workspace_link(spec, paths::join(sd.as_str(), "/upper").as_str());
+    }
     for d in ["/tmp", "/docker"] {
         let p = paths::join(sd.as_str(), d);
         crate::util::mkdir(p.as_str(), 0o755)?;
@@ -241,11 +251,51 @@ fn premake_dir(image: &str, upper: &str, rel: &str) -> Res<()> {
     Ok(())
 }
 
-/// The destination's rsync daemon configuration (module `scratch` = the sandbox's scratch filesystem), next to its
-/// bundle. Root on both ends, numeric ids, chroot: owners, modes, times, hard links, ACLs and xattrs (overlayfs'
-/// trusted.overlay.* on opaque directories) and devices (overlayfs' whiteouts are 0/0 character devices) arrive as
-/// they are on the source. Only overlay addresses may connect.
-pub fn rsyncd_conf(name: &str, host_cidr: &str, buf: &mut [u8]) -> Res<P> {
+/// Ensures `/var/lib/sbx/scratch/ws/<name>` exists on local NVMe with ownership matching the image's `/workspace`.
+pub fn ensure_nvme_workspace(spec: &Spec) -> Res<P> {
+    use std::os::unix::fs::MetadataExt;
+    crate::util::mkdir(path!("/var/lib/sbx/scratch").as_str(), 0o700)?;
+    crate::util::mkdir(path!("/var/lib/sbx/scratch/ws").as_str(), 0o755)?;
+    let ws = nvme_workspace_dir(spec.name.as_str());
+    if std::fs::metadata(ws.as_str()).is_err() {
+        crate::util::mkdir(ws.as_str(), 0o755)?;
+        let lower = path!("/var/lib/sbx/images/{}/rootfs/workspace", spec.image.as_str());
+        let (uid, gid, mode) = match std::fs::symlink_metadata(lower.as_str()) {
+            Ok(m) if m.is_dir() => (m.uid(), m.gid(), m.mode() & 0o7777),
+            _ => (1000, 1000, 0o755),
+        };
+        let mut b = [0u8; 512];
+        if let Some(c) = crate::fixed::cstr(ws.as_str(), &mut b) {
+            unsafe {
+                libc::chown(c.as_ptr(), uid, gid);
+                libc::chmod(c.as_ptr(), mode);
+            }
+        }
+    }
+    Ok(ws)
+}
+
+/// Keeps `/home/claude/workspace -> /workspace` resolving transparently for transcripts referencing legacy paths
+/// when `/home/claude` is not mounted separately.
+fn ensure_legacy_workspace_link(spec: &Spec, upper: &str) {
+    if spec.mounts().any(|(_, p)| p == "/home/claude" || p.starts_with("/home/claude/")) {
+        return;
+    }
+    let home_claude = paths::join(upper, "/home/claude");
+    let link = paths::join(upper, "/home/claude/workspace");
+    if std::fs::symlink_metadata(link.as_str()).is_ok() {
+        return;
+    }
+    let _ = crate::util::mkdir(paths::join(upper, "/home").as_str(), 0o755);
+    let _ = crate::util::mkdir(home_claude.as_str(), 0o755);
+    let _ = std::os::unix::fs::symlink("/workspace", link.as_str());
+}
+
+/// The destination's rsync daemon configuration (module `scratch` = the sandbox's scratch filesystem, plus `workspace`
+/// when `workspace_local` is true), next to its bundle. Root on both ends, numeric ids, chroot: owners, modes, times,
+/// hard links, ACLs and xattrs (overlayfs' trusted.overlay.* on opaque directories) and devices (overlayfs' whiteouts
+/// are 0/0 character devices) arrive as they are on the source. Only overlay addresses may connect.
+pub fn rsyncd_conf(name: &str, host_cidr: &str, workspace_local: bool, buf: &mut [u8]) -> Res<P> {
     let conf = path!("/var/lib/sbx/bundles/{name}/rsyncd.conf");
     let mut b = crate::fixed::Buf::new(buf);
     let sd = scratch_dir(name);
@@ -256,6 +306,10 @@ pub fn rsyncd_conf(name: &str, host_cidr: &str, buf: &mut [u8]) -> Res<P> {
          hosts allow = {host_cidr} 127.0.0.0/8\nlog file = {log}\n[scratch]\npath = {sd}\nread only = no\n\
          list = no\nopen noatime = yes\n"
     );
+    if workspace_local {
+        let ws = nvme_workspace_dir(name);
+        let _ = write!(b, "[workspace]\npath = {ws}\nread only = no\nlist = no\nopen noatime = yes\n");
+    }
     if b.full {
         return Err(Error::new(500, "rsyncd.conf too long"));
     }
@@ -316,6 +370,28 @@ pub fn sync_scratch(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<Syn
     let _ = src.push(sd.as_str()) && src.push("/");
     let mut url: crate::fixed::Str<120> = crate::fixed::Str::new();
     if !(url.push("rsync://") && url.push(to) && url.push("/scratch/")) {
+        return Err(Error::new(500, "rsync url too long"));
+    }
+    let (a, n) = scratch_argv(src.as_str(), url.as_str(), last);
+    let argv = &a[..n];
+    let o = crate::proc::run(argv, out, 15 * 60_000)?;
+    let ok = o.code == 0 || (!last && (o.code == 23 || o.code == 24));
+    if !ok {
+        return Err(o.failure(argv));
+    }
+    let mut st = parse_stats(o.out_str());
+    st.ms = crate::util::mono_ms() - t0;
+    Ok(st)
+}
+
+/// Copies the sandbox's local NVMe workspace to the destination's `[workspace]` rsync module during live migration.
+pub fn sync_workspace(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<SyncStats> {
+    let t0 = crate::util::mono_ms();
+    let ws = nvme_workspace_dir(name);
+    let mut src: P = P::new();
+    let _ = src.push(ws.as_str()) && src.push("/");
+    let mut url: crate::fixed::Str<120> = crate::fixed::Str::new();
+    if !(url.push("rsync://") && url.push(to) && url.push("/workspace/")) {
         return Err(Error::new(500, "rsync url too long"));
     }
     let (a, n) = scratch_argv(src.as_str(), url.as_str(), last);
@@ -396,10 +472,14 @@ fn workspace(ws: &str) -> Res<()> {
 pub fn teardown(name: &str) {
     let root = root_dir(name);
     let sd = scratch_dir(name);
+    let ws = nvme_workspace_dir(name);
     quiet(&["umount", "-l", root.as_str()]);
     quiet(&["umount", "-l", sd.as_str()]);
     quiet(&["rmdir", root.as_str(), sd.as_str()]);
     crate::util::remove_file(scratch_img(name).as_str());
+    if std::fs::symlink_metadata(ws.as_str()).is_ok() {
+        quiet(&["rm", "-rf", ws.as_str()]);
+    }
 }
 
 #[cfg(test)]
