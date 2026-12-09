@@ -37,8 +37,14 @@ enum Outcome {
 
 /// The migrate task of a claim this replica holds; `fresh` when the scaler on this replica just recorded the
 /// intent (the task starts at step 2), else a takeover.
-pub async fn run(core: Arc<Core>, claim: Claim, fresh: bool, clients: Clients) {
-    match steps(&core, &claim, fresh, &clients).await {
+pub async fn run(
+    core: Arc<Core>,
+    claim: Claim,
+    fresh: bool,
+    clients: Clients,
+    long_pauses: prometheus_client::metrics::counter::Counter,
+) {
+    match steps(&core, &claim, fresh, &clients, &long_pauses).await {
         Ok(()) => after(&core, claim.id).await,
         Err(e) => {
             tracing::warn!(sandbox = %claim.id, error = %e, "migration interrupted (resumed by the takeover sweep)");
@@ -50,7 +56,13 @@ fn live_host(h: Option<HostRow>) -> Option<HostRow> {
     h.filter(|h| h.status != HostStatus::Gone)
 }
 
-async fn steps(core: &Arc<Core>, claim: &Claim, fresh: bool, clients: &Clients) -> Result<(), FabricError> {
+async fn steps(
+    core: &Arc<Core>,
+    claim: &Claim,
+    fresh: bool,
+    clients: &Clients,
+    long_pauses: &prometheus_client::metrics::counter::Counter,
+) -> Result<(), FabricError> {
     let Some(row) = db::load(&core.pool, claim.id).await? else {
         return Ok(());
     };
@@ -67,7 +79,7 @@ async fn steps(core: &Arc<Core>, claim: &Claim, fresh: bool, clients: &Clients) 
     let reason = start_reason(core, row.id).await;
     let t0 = Instant::now();
     let outcome = if fresh {
-        forward(core, claim, &row, from.as_ref(), to.as_ref(), clients).await
+        forward(core, claim, &row, from.as_ref(), to.as_ref(), clients, long_pauses).await
     } else {
         resume(claim, &row, to.as_ref(), clients).await
     };
@@ -120,6 +132,7 @@ async fn forward(
     from: Option<&HostRow>,
     to: Option<&HostRow>,
     clients: &Clients,
+    long_pauses: &prometheus_client::metrics::counter::Counter,
 ) -> Outcome {
     let (Some(from), Some(to)) = (from, to) else {
         return Outcome::Settle("a host is gone".into());
@@ -158,7 +171,33 @@ async fn forward(
         }),
     };
     match src.send(&row.name, &req).await {
-        Ok(_) => {}
+        Ok(res) => {
+            if res.scratch.stopped_ms > 1000 {
+                long_pauses.inc();
+                tracing::error!(
+                    event = "sandbox_pause_over_1s",
+                    sandbox = %row.id,
+                    from = %from.name,
+                    to = %to.name,
+                    pause_ms = res.scratch.stopped_ms,
+                    total_ms = res.ms,
+                    reason = "live_migration",
+                    "active sandbox paused > 1s during live migration"
+                );
+                hosts::event(
+                    &core.pool,
+                    "pause-over-1s",
+                    Some(&from.name),
+                    Some(row.id),
+                    serde_json::json!({
+                        "pauseMs": res.scratch.stopped_ms,
+                        "to": to.name,
+                        "reason": "live_migration",
+                    }),
+                )
+                .await;
+            }
+        }
         Err(e) if sandboxd::status(&e) == Some(409) => return Outcome::NotMoved(e.to_string()),
         // the target may have it all the same: its receive says
         Err(e) => tracing::warn!(sandbox = %row.id, error = %e, "send failed (asking the target)"),

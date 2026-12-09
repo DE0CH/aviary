@@ -388,6 +388,9 @@ fn main() {
     if let Some(stage @ ("s3-put" | "s3-get")) = args.get(1).map(String::as_str) {
         std::process::exit(s3::main(stage == "s3-get", &args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some("http-get") {
+        std::process::exit(s3::http_get_main(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("stream-sink") {
         std::process::exit(stream::sink_main(&args[2..]));
     }

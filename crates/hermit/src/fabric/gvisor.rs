@@ -125,12 +125,32 @@ pub struct Gvisor {
     pub(crate) gateway_image: Arc<Mutex<Option<String>>>,
     /// The configured image digest once it was seen in the image bucket ([`Fabric::image_ready`])
     pub(crate) published: Mutex<Option<String>>,
+    /// Per-(subnet, instance_type) Spot rebalance cooldowns (Priority 1E Phase 2).
+    pub(crate) spot_cooldowns: Mutex<crate::fabric::infra_pool::SpotCooldowns>,
+    /// Prometheus error counter for active-sandbox pauses > 1 s (live migration / Spot evacuation).
+    pub(crate) long_pauses: prometheus_client::metrics::counter::Counter,
+    /// Prometheus error counter for Tier-4 generational rollbacks after sudden host loss.
+    pub(crate) rollbacks: prometheus_client::metrics::counter::Counter,
 }
 
 impl std::fmt::Debug for Gvisor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gvisor").finish_non_exhaustive()
     }
+}
+
+/// Process-wide Prometheus error counter for active-sandbox pauses > 1 s (exposed on `/metrics`).
+#[must_use]
+pub fn long_pauses_counter() -> prometheus_client::metrics::counter::Counter {
+    static COUNTER: OnceLock<prometheus_client::metrics::counter::Counter> = OnceLock::new();
+    COUNTER.get_or_init(Default::default).clone()
+}
+
+/// Process-wide Prometheus error counter for Tier-4 generational rollbacks (exposed on `/metrics`).
+#[must_use]
+pub fn rollbacks_counter() -> prometheus_client::metrics::counter::Counter {
+    static COUNTER: OnceLock<prometheus_client::metrics::counter::Counter> = OnceLock::new();
+    COUNTER.get_or_init(Default::default).clone()
 }
 
 impl Gvisor {
@@ -151,6 +171,9 @@ impl Gvisor {
             fresh_migrations: Mutex::default(),
             gateway_image: Arc::default(),
             published: Mutex::default(),
+            spot_cooldowns: Mutex::default(),
+            long_pauses: long_pauses_counter(),
+            rollbacks: rollbacks_counter(),
         }
     }
 
@@ -390,6 +413,7 @@ impl Fabric for Gvisor {
             clients: self.clients.clone(),
             ec2: self.ec2.clone(),
             key: self.freeze_key.clone(),
+            long_pauses: self.long_pauses.clone(),
         };
         Box::pin(async move {
             crate::fabric::pausing::freeze(&core, &claim, &parts).await;
@@ -407,9 +431,10 @@ impl Fabric for Gvisor {
             if frozen.object.is_empty() {
                 return;
             }
+            let bucket = frozen.bucket.as_deref().unwrap_or(&cfg.bucket);
             for o in crate::fabric::pausing::objects(&frozen.object) {
-                if let Err(e) = ec2.delete_object(&cfg.bucket, &o).await {
-                    tracing::warn!(sandbox = %id, object = %o, error = %e, "frozen object not deleted");
+                if let Err(e) = ec2.delete_object(bucket, &o).await {
+                    tracing::warn!(sandbox = %id, bucket, object = %o, error = %e, "frozen object not deleted");
                 }
             }
         })
@@ -425,6 +450,7 @@ impl Fabric for Gvisor {
             let (Some(cfg), Some(key), Some(ec2)) = (&core.cfg.file.fabric.freeze, &self.freeze_key, &self.ec2) else {
                 return Err(fail("not_supported", "this fabric does not freeze".into()));
             };
+            let bucket = frozen.bucket.as_deref().unwrap_or(&cfg.bucket);
             let host = hosts::get(&core.pool, &spec.host)
                 .await
                 .map_err(|e| CreateError::Unreachable(e.to_string()))?
@@ -433,7 +459,7 @@ impl Fabric for Gvisor {
             let client = self.client(&host).map_err(|e| sandboxd::create_error(&e))?;
             let objects = crate::fabric::pausing::objects(&frozen.object);
             let creds = ec2
-                .object_credentials(&cfg.bucket, &objects, false)
+                .object_credentials(bucket, &objects, false)
                 .await
                 .map_err(|e| CreateError::Unreachable(format!("credentials for the frozen image: {e}")))?;
             let hex = key
@@ -442,7 +468,7 @@ impl Fabric for Gvisor {
             let req = sandboxd_api::ThawRequest {
                 spec: Self::sandboxd_spec(&core, spec),
                 frozen: sandboxd_api::Frozen {
-                    object: format!("s3://{}/{}", cfg.bucket, frozen.object),
+                    object: format!("s3://{bucket}/{}", frozen.object),
                     region: core.cfg.file.fabric.aws.region.clone(),
                     access_key_id: creds.access_key_id,
                     secret_access_key: creds.secret_access_key,
@@ -462,15 +488,32 @@ impl Fabric for Gvisor {
                         "sandbox already running on host after thaw takeover; adopting"
                     );
                 }
+                Err(e) if frozen.rollback_gen.is_some() => {
+                    // Tier-4B fallback: RAM snapshot failed to restore — boot a fresh container on the latest
+                    // committed workspace snapshot and resume the agent harness from the durable transcript.
+                    tracing::error!(
+                        event = "sandbox_rollback_tier4b_fallback",
+                        sandbox = %spec.sandbox_id,
+                        host = %spec.host,
+                        rollback_gen = frozen.rollback_gen.unwrap_or(0),
+                        error = %e,
+                        "rollback RAM restore failed; falling back to Tier-4B fresh boot"
+                    );
+                    self.rollbacks.inc();
+                    let s = Self::sandboxd_spec(&core, spec);
+                    client.create(&s).await.map_err(|ce| sandboxd::create_error(&ce))?;
+                }
                 Err(e) => return Err(sandboxd::create_error(&e)),
             }
             if let Err(e) = self.push_gateway_peers(&core).await {
                 tracing::warn!(sandbox = %spec.sandbox_id, error = %e, "gateway peers after a thaw (the next pass pushes them)");
             }
-            // it runs: the frozen image goes (the row's frozen is cleared by the start's next step)
-            for o in &objects {
-                if let Err(e) = ec2.delete_object(&cfg.bucket, o).await {
-                    tracing::warn!(sandbox = %spec.sandbox_id, object = %o, error = %e, "frozen object not deleted");
+            // it runs: the frozen image goes (keep generational checkpoint objects when rollback_gen is set)
+            if frozen.rollback_gen.is_none() {
+                for o in &objects {
+                    if let Err(e) = ec2.delete_object(bucket, o).await {
+                        tracing::warn!(sandbox = %spec.sandbox_id, bucket, object = %o, error = %e, "frozen object not deleted");
+                    }
                 }
             }
             Ok(())
@@ -627,7 +670,13 @@ impl Fabric for Gvisor {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&claim.id);
-        Box::pin(migrate::run(core, claim, fresh, self.clients.clone()))
+        Box::pin(migrate::run(
+            core,
+            claim,
+            fresh,
+            self.clients.clone(),
+            self.long_pauses.clone(),
+        ))
     }
 }
 

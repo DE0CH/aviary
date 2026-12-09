@@ -11,8 +11,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
  * iPhone app in the background) is otherwise never heard, and the chip would stay.
  */
 
-/** What the chip says while the sandbox is made. */
-export type SandboxWaiting = "approval" | null;
+/** What the chip says while the sandbox is made or briefly migrating to another host (>1s pause). */
+export type SandboxWaiting = "approval" | "migrating" | null;
 
 export interface SandboxPreparing {
   /** When the chip first showed (its "this can take a minute or two" hint counts from here). */
@@ -54,9 +54,10 @@ export function nextPreparing(state: Preparing, key: string, status: SandboxStat
     delete next[key];
     return next;
   }
-  const waiting: SandboxWaiting = status.waiting === "approval" ? "approval" : null;
+  const waiting: SandboxWaiting =
+    status.waiting === "approval" ? "approval" : status.waiting === "migrating" ? "migrating" : null;
   if (current && current.waiting === waiting) return state;
-  const since = current && current.waiting === null ? current.since : now;
+  const since = current && current.waiting === waiting ? current.since : now;
   return { ...state, [key]: { since, waiting } };
 }
 

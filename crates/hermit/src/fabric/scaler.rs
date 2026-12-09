@@ -275,7 +275,7 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
     }
 
     // 3. vanished sandboxes: a ready row its reachable host does not list, or lists as not alive
-    report.vanished = vanished(core, &listed, t0).await?;
+    report.vanished = vanished(g, core, &listed, t0).await?;
 
     // 4. host loss
     for (h, silent) in &down {
@@ -498,6 +498,31 @@ async fn heartbeat(
             HostDrain::Urgent => tracing::error!(host = %h.name, "{}", sig.message),
             HostDrain::Graceful | HostDrain::None => tracing::warn!(host = %h.name, "{}", sig.message),
         }
+        let age_ms = now.saturating_sub(h.created_at.unix_timestamp() * 1000);
+        if age_ms < infra_pool::EARLY_REBALANCE_MS {
+            let sub = info
+                .subnet_id
+                .as_deref()
+                .unwrap_or(f.aws.subnet.as_str());
+            let ity = info
+                .instance_type
+                .as_deref()
+                .or(f.aws.instance_type.as_deref())
+                .unwrap_or("default");
+            let cd_ms = i64::try_from(f.aws.rebalance_cooldown_seconds.saturating_mul(1000)).unwrap_or(1_200_000);
+            g.spot_cooldowns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record(sub, ity, now, cd_ms);
+            tracing::warn!(
+                host = %h.name,
+                subnet = sub,
+                instance_type = ity,
+                age_ms,
+                cooldown_s = f.aws.rebalance_cooldown_seconds,
+                "early Spot signal; cooling down (AZ/subnet, instanceType) candidate"
+            );
+        }
         hosts::event(&core.pool, sig.event_kind, Some(&h.name), None, serde_json::json!({})).await;
         status = HostStatus::Retiring;
         retire_by = Some("system".into());
@@ -512,6 +537,7 @@ async fn heartbeat(
 /// (or lists with `alive: false`) are lost `vanished`. Only rows ready before the heartbeat was asked count, and
 /// none moved since (a heartbeat taken before a row became ready or moved cannot list it).
 async fn vanished(
+    g: &Gvisor,
     core: &Arc<Core>,
     listed: &HashMap<String, HostInfo>,
     t0: OffsetDateTime,
@@ -519,6 +545,13 @@ async fn vanished(
     if listed.is_empty() {
         return Ok(Vec::new());
     }
+    let rollback_enabled = core
+        .cfg
+        .file
+        .fabric
+        .checkpoints
+        .as_ref()
+        .is_some_and(|c| c.enabled && c.rollback_on_vanished);
     let names: Vec<String> = listed.keys().cloned().collect();
     let rows = core
         .pool
@@ -550,6 +583,68 @@ async fn vanished(
             Some(_) => (None, 0),
         };
         if let Some(why) = gone {
+            if rollback_enabled
+                && oom_kills == 0
+                && let Ok(Some(cp)) = crate::db::latest_checkpoint(&core.pool, id).await
+            {
+                let taken_rfc = cp
+                    .taken_at
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_default();
+                let frozen = crate::db::Frozen {
+                    host: None,
+                    bucket: Some(cp.bucket.clone()),
+                    object: cp.ram_object.clone(),
+                    key: cp.key_sealed.clone(),
+                    frozen_at: Some(taken_rfc.clone()),
+                    rollback_gen: Some(cp.gen),
+                    rollback_taken_at: Some(taken_rfc.clone()),
+                    transcript_cursor: Some(cp.transcript_cursor),
+                };
+                if let Ok(val) = serde_json::to_value(&frozen) {
+                    let updated = core
+                        .pool
+                        .get()
+                        .await?
+                        .execute(
+                            "update sandboxes
+                             set status = 'frozen', host = null, phase = null, frozen = $2, frozen_until = now(),
+                                 task = null, task_owner = null, task_until = null
+                             where id = $1 and status in ('ready', 'frozen')",
+                            &[&id, &val],
+                        )
+                        .await?;
+                    if updated > 0 {
+                        g.rollbacks.inc();
+                        tracing::error!(
+                            event = "sandbox_rollback",
+                            sandbox = %id,
+                            host = %host,
+                            rollback_gen = cp.gen,
+                            taken_at = %taken_rfc,
+                            transcript_cursor = cp.transcript_cursor,
+                            why,
+                            "sandbox vanished; triggering Tier-4 generational rollback thaw"
+                        );
+                        hosts::event(
+                            &core.pool,
+                            "rollback",
+                            Some(&host),
+                            Some(id),
+                            serde_json::json!({
+                                "why": why,
+                                "gen": cp.gen,
+                                "takenAt": taken_rfc,
+                                "transcriptCursor": cp.transcript_cursor,
+                            }),
+                        )
+                        .await;
+                        core.wake_janitor.notify_one();
+                        out.push(id);
+                        continue;
+                    }
+                }
+            }
             tracing::warn!(sandbox = %id, host = %host, why, oom_kills, "sandbox vanished");
             let detail = if oom_kills > 0 {
                 serde_json::json!({"why": why, "oom_kills": oom_kills})
@@ -893,7 +988,8 @@ fn pick_drain_target<'a>(
 /// `maxScratchMib`, and, across kinds only, idle.
 fn movable(cfg: &Config, s: &Movable, from: &HostRow, to: &HostRow, retiring: bool) -> bool {
     let m = &cfg.file.fabric.migration;
-    let skip_min_age = retiring && !cfg.file.fabric.direct_egress;
+    let rebalanced = from.info.as_ref().is_some_and(|i| i.spot_rebalance);
+    let skip_min_age = retiring && (!cfg.file.fabric.direct_egress || rebalanced);
     if !skip_min_age && age(OffsetDateTime::now_utc(), s.created_at) < secs(m.min_age_seconds) {
         return false;
     }

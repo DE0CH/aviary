@@ -48,7 +48,8 @@ pub async fn migrate(pool: &Pool) -> Result<Vec<i32>, aviary_pg::Error> {
         "0008_start_person_limit.sql",
         "0009_frozen.sql",
         "0010_freeze_tasks.sql",
-        "0011_project_id.sql"
+        "0011_project_id.sql",
+        "0012_sandbox_checkpoints.sql"
     ]?;
     aviary_pg::migrate(pool, &LOCK_MIGRATIONS, &list).await
 }
@@ -250,17 +251,126 @@ pub struct SandboxRow {
 
 /// Where a frozen sandbox is: its memory is `object`, its scratch file `object` + `.scratch`, both sealed under a key
 /// of the freeze's own, kept here sealed under hermit's freeze key (`key`: base64 of nonce ‖ ciphertext).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frozen {
     /// Where it was paused, while it is still there (a thaw resumes it in place); absent once evicted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// S3 bucket that holds `object` and `object.scratch` (dual-bucket compatibility during regional S3 cutover;
+    /// falls back to the configured `fabric.freeze.bucket` for legacy rows without this field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
     pub object: String,
     pub key: String,
     /// When the freeze finished (absent while it runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_at: Option<String>,
+    /// Set when this frozen row represents a Tier-4 generational rollback after sudden host loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_gen: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_taken_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_cursor: Option<i64>,
+}
+
+/// One committed generational checkpoint tuple from `sandbox_checkpoints` (Priority 1E Tier 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointRow {
+    pub sandbox_id: Uuid,
+    pub gen: i64,
+    pub taken_at: OffsetDateTime,
+    pub bucket: String,
+    pub ram_object: String,
+    pub scratch_object: String,
+    pub workspace_snapshot_ref: String,
+    pub transcript_cursor: i64,
+    pub key_sealed: String,
+}
+
+/// Commits generation `gen` into `sandbox_checkpoints` and prunes generations older than `gen - 1`
+/// (2-generation retention: `gen N-1` stays intact until `gen N` commits). Returns pruned rows so
+/// callers can delete their S3 objects only after the commit succeeded.
+///
+/// # Errors
+/// A database error.
+pub async fn record_checkpoint(pool: &Pool, cp: &CheckpointRow) -> Result<Vec<CheckpointRow>, aviary_pg::Error> {
+    let c = pool.get().await?;
+    c.execute(
+        "insert into sandbox_checkpoints
+            (sandbox_id, gen, taken_at, bucket, ram_object, scratch_object, workspace_snapshot_ref, transcript_cursor, key_sealed)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (sandbox_id, gen) do nothing",
+        &[
+            &cp.sandbox_id,
+            &cp.gen,
+            &cp.taken_at,
+            &cp.bucket,
+            &cp.ram_object,
+            &cp.scratch_object,
+            &cp.workspace_snapshot_ref,
+            &cp.transcript_cursor,
+            &cp.key_sealed,
+        ],
+    )
+    .await?;
+    let keep_min = cp.gen.saturating_sub(1);
+    let old = c
+        .query(
+            "delete from sandbox_checkpoints
+             where sandbox_id = $1 and gen < $2
+             returning sandbox_id, gen, taken_at, bucket, ram_object, scratch_object, workspace_snapshot_ref, transcript_cursor, key_sealed",
+            &[&cp.sandbox_id, &keep_min],
+        )
+        .await?;
+    let mut pruned = Vec::with_capacity(old.len());
+    for r in old {
+        pruned.push(CheckpointRow {
+            sandbox_id: r.try_get(0)?,
+            gen: r.try_get(1)?,
+            taken_at: r.try_get(2)?,
+            bucket: r.try_get(3)?,
+            ram_object: r.try_get(4)?,
+            scratch_object: r.try_get(5)?,
+            workspace_snapshot_ref: r.try_get(6)?,
+            transcript_cursor: r.try_get(7)?,
+            key_sealed: r.try_get(8)?,
+        });
+    }
+    Ok(pruned)
+}
+
+/// Loads the newest committed generational checkpoint tuple for `sandbox_id`.
+///
+/// # Errors
+/// A database error.
+pub async fn latest_checkpoint(pool: &Pool, sandbox_id: Uuid) -> Result<Option<CheckpointRow>, aviary_pg::Error> {
+    let c = pool.get().await?;
+    let row = c
+        .query_opt(
+            "select sandbox_id, gen, taken_at, bucket, ram_object, scratch_object, workspace_snapshot_ref, transcript_cursor, key_sealed
+             from sandbox_checkpoints
+             where sandbox_id = $1
+             order by gen desc
+             limit 1",
+            &[&sandbox_id],
+        )
+        .await?;
+    row.map(|r| {
+        Ok(CheckpointRow {
+            sandbox_id: r.try_get(0)?,
+            gen: r.try_get(1)?,
+            taken_at: r.try_get(2)?,
+            bucket: r.try_get(3)?,
+            ram_object: r.try_get(4)?,
+            scratch_object: r.try_get(5)?,
+            workspace_snapshot_ref: r.try_get(6)?,
+            transcript_cursor: r.try_get(7)?,
+            key_sealed: r.try_get(8)?,
+        })
+    })
+    .transpose()
 }
 
 fn wire<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {

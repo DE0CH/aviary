@@ -235,6 +235,16 @@ async fn serve() -> ExitCode {
         "Long-polls this replica holds now",
         hermit::feed::held_gauge(),
     );
+    registry.register(
+        "hermit_sandbox_long_pauses",
+        "Active sandbox pauses exceeding 1 second during live migration or Spot evacuation",
+        hermit::fabric::gvisor::long_pauses_counter(),
+    );
+    registry.register(
+        "hermit_sandbox_rollbacks",
+        "Tier-4 generational snapshot rollbacks triggered after sudden host loss",
+        hermit::fabric::gvisor::rollbacks_counter(),
+    );
     let ops = ops::Ops::new(build, registry);
     if let Err(e) = ops.spawn(ops::ADDR).await {
         tracing::error!(error = %e, "ops listener");
