@@ -785,6 +785,154 @@ fn upload_part(c: &AuthCreds, t: &Target, id: &str, num: &str, data: &[u8]) -> R
         .ok_or_else(|| format!("part {num}: no ETag"))
 }
 
+/// `sandboxd http-get <url>`: 8-way concurrent 8 MiB HTTP Range download for public/VPC-endpoint image archives
+/// (falls back to single streaming `curl` when `HEAD` returns no `Content-Length` or size <= 8 MiB).
+pub fn http_get_main(args: &[String]) -> i32 {
+    let [url] = args else {
+        eprintln!("usage: sandboxd http-get <http(s)://url>");
+        return 2;
+    };
+    let mut out = std::io::stdout().lock();
+    match http_get_parallel(url, &mut out) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("sandboxd http-get: {e}");
+            1
+        }
+    }
+}
+
+fn http_head_len(url: &str) -> Option<u64> {
+    let o = std::process::Command::new("curl").args(["-fsSI", "--max-time", "30", url]).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let mut len = None;
+    let mut ranges_ok = true;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse::<u64>().ok();
+            } else if k.eq_ignore_ascii_case("accept-ranges") && v.trim().eq_ignore_ascii_case("none") {
+                ranges_ok = false;
+            }
+        }
+    }
+    if ranges_ok { len } else { None }
+}
+
+fn http_get_range(url: &str, start: u64, end: u64) -> Result<MmapBuf, String> {
+    let expected = (end - start + 1) as usize;
+    let range = format!("{start}-{end}");
+    let mut last_err = String::new();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let out = std::process::Command::new("curl")
+            .args(["-fsS", "--max-time", "600", "-r", &range, url])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() && out.stdout.len() == expected {
+            let mut buf = MmapBuf::new(expected)?;
+            buf.push_slice(&out.stdout)?;
+            return Ok(buf);
+        }
+        last_err = format!(
+            "range {range}: exit {:?}, got {} bytes (want {expected}): {}",
+            out.status.code(),
+            out.stdout.len(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        if attempt < MAX_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+        }
+    }
+    Err(last_err)
+}
+
+fn http_get_parallel(url: &str, out: &mut dyn std::io::Write) -> Result<(), String> {
+    let Some(total) = http_head_len(url).filter(|&sz| sz > GET_CHUNK) else {
+        let status = std::process::Command::new("curl")
+            .args(["-fsS", "--max-time", "1800", url])
+            .status()
+            .map_err(|e| e.to_string())?;
+        return if status.success() { Ok(()) } else { Err(format!("curl exited with {status}")) };
+    };
+    let num_chunks = total.div_ceil(GET_CHUNK) as usize;
+    let workers = GET_WORKERS.min(num_chunks);
+    struct Shared {
+        next_fetch: usize,
+        next_write: usize,
+        ready: BTreeMap<usize, MmapBuf>,
+        err: Option<String>,
+    }
+    let state = Mutex::new(Shared { next_fetch: 0, next_write: 0, ready: BTreeMap::new(), err: None });
+    let cv = Condvar::new();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let idx = {
+                        let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        loop {
+                            if g.err.is_some() || g.next_fetch >= num_chunks {
+                                return;
+                            }
+                            if g.next_fetch < g.next_write + GET_WORKERS {
+                                let i = g.next_fetch;
+                                g.next_fetch += 1;
+                                break i;
+                            }
+                            g = cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    };
+                    let start = (idx as u64) * GET_CHUNK;
+                    let end = ((idx as u64 + 1) * GET_CHUNK).min(total) - 1;
+                    match http_get_range(url, start, end) {
+                        Ok(buf) => {
+                            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            g.ready.insert(idx, buf);
+                            cv.notify_all();
+                        }
+                        Err(e) => {
+                            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            g.err.get_or_insert(e);
+                            cv.notify_all();
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        loop {
+            let chunk = {
+                let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                loop {
+                    if let Some(e) = g.err.clone() {
+                        return Err(e);
+                    }
+                    if g.next_write >= num_chunks {
+                        return out.flush().map_err(|e| e.to_string());
+                    }
+                    let idx = g.next_write;
+                    if let Some(buf) = g.ready.remove(&idx) {
+                        break buf;
+                    }
+                    g = cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            if let Err(e) = out.write_all(chunk.as_slice()) {
+                let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                g.err.get_or_insert_with(|| e.to_string());
+                cv.notify_all();
+                return Err(e.to_string());
+            }
+            let mut g = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.next_write += 1;
+            cv.notify_all();
+        }
+    })
+}
+
 /// Exit code returned by `sandboxd s3-get --optional <object>` when S3 answers 404 (absent object).
 pub const EXIT_NOT_FOUND: i32 = 44;
 

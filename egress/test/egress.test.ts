@@ -906,6 +906,34 @@ test("egress.json: a model names its harness and the people it is for, and both 
   assert.throws(() => parseEgressConfig(withModels({ visibleTo: ["a@example.com"] }, "vendor/video")), /defaultModel/);
 });
 
+test("egress.json: retiredModels are validated, excluded from allowedModels, exposed in modelsAnswer, and refused with their message", async () => {
+  const base = config(`http://127.0.0.1:${upPort}`);
+  assert.equal("retired" in modelsAnswer(base), false, "absent: no member");
+  const cfgR = parseEgressConfig({
+    ...base,
+    retiredModels: [{ id: "vendor/old-model", label: "Old Model", message: "Old Model is too expensive." }],
+  });
+  assert.deepEqual(modelsAnswer(cfgR).retired, [{ id: "vendor/old-model", label: "Old Model", message: "Old Model is too expensive." }]);
+  assert.equal(allowedModels(cfgR).includes("vendor/old-model"), false);
+  // invalid shapes: overlap with active model, duplicates, empty message
+  assert.throws(() => parseEgressConfig({ ...base, retiredModels: [{ id: "vendor/claude-x", label: "X" }] }), /active model/);
+  assert.throws(() => parseEgressConfig({ ...base, retiredModels: [{ id: "vendor/old", label: "O" }, { id: "vendor/old", label: "O2" }] }), /twice/);
+  assert.throws(() => parseEgressConfig({ ...base, retiredModels: [{ id: "vendor/old", label: "O", message: "   " }] }), /message/);
+  // proxy refuses calls to the retired model with its configured message (exact or bare id)
+  const e = new Egress(options({ db: t.db, cacheDir: join(tmp, "cache-retired"), config: cfgR }));
+  const p = await e.listen(0, "127.0.0.1");
+  try {
+    const post = (model: string) => http("http://model/v1/chat/completions", { port: p, method: "POST", headers: { ...pa(), "content-type": "application/json" }, body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }) });
+    for (const id of ["vendor/old-model", "old-model"]) {
+      const r = await post(id);
+      assert.equal(r.status, 400);
+      assert.equal(JSON.parse(r.body).error.message, "Old Model is too expensive.");
+    }
+  } finally {
+    await e.drain();
+  }
+});
+
 test("the cost of a chat completion is read from its answer and from its stream's last chunk", () => {
   const stream = new CostSniffer();
   stream.contentType = "text/event-stream";

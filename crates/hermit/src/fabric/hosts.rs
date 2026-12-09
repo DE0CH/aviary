@@ -128,6 +128,12 @@ pub struct HostInfo {
     pub active_at: Option<i64>,
     /// The gateway only: when the scaler leader last finished a pass (unix ms), for the ops page.
     pub last_pass_at: Option<i64>,
+    /// Subnet this AWS host was launched into (for Spot rebalance cooldown tracking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subnet_id: Option<String>,
+    /// EC2 instance type this AWS host was launched with (for Spot rebalance cooldown tracking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_type: Option<String>,
 }
 
 impl HostInfo {
@@ -176,6 +182,8 @@ impl HostInfo {
             max_migrations: u32::try_from(h.sandboxd.limits.max_migrations).ok().filter(|&n| n > 0),
             active_at: prev.and_then(|p| p.active_at),
             last_pass_at: prev.and_then(|p| p.last_pass_at),
+            subnet_id: prev.and_then(|p| p.subnet_id.clone()),
+            instance_type: prev.and_then(|p| p.instance_type.clone()),
         }
     }
 

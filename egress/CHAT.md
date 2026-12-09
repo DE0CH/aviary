@@ -263,6 +263,12 @@ about 48,700 listed sites passed).
   as fallback, over plain DNS from the egress pod. 0.0.0.0/:: → `deny:threat`; NXDOMAIN/no address → `deny:nxdomain`;
   no resolver answering → `deny:dns` (fail closed). Answers are cached for their TTL (30 s – 5 min). The connection
   goes to exactly the checked address, after the private-address check.
+- **Per-role policies & multi-protocol `CONNECT` (`roles`, `devPolicy`, `devPorts`, `allowedRoles`):** `egress.json`
+  can map callers to roles (e.g. `dev` vs standard). Routes with `allowedRoles` return `403 deny:role` to other roles
+  (e.g. restricting the secrets Vault route to `dev`). Callers in `dev` may tunnel over HTTP `CONNECT` on configured
+  `devPorts` (default `[22, 80, 443, 6443, 50000]` for SSH/git/kubectl/talosctl), and when `devPolicy: "blocklist"` is
+  set, `dev` skips the host allowlist while still enforcing `configDeny`, `ThreatResolver`, `AddressGuard` private/IMDS
+  CIDR blocks, and full audit logging (replacing legacy `directEgress`).
 - **The exit (`exit` in egress.json, optional; `chat/src/egress/exit.ts`):** `{"socks": "host:port", "sandboxProfile":
   "sandbox"}`. With it, egress resolves no internet name and checks no address itself: after the port and deny list
   checks it hands the connection to that SOCKS5 server by name (CONNECT tunnels and plain-HTTP forwards, SOCKS5

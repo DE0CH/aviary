@@ -123,6 +123,7 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { YycModelMenu } from "@/yyc/model-menu-lazy";
+import { useUnavailableModelStatus } from "@/yyc/model-menu-status-store";
 import { useMidTurnAvailable } from "@/yyc/me";
 import {
   LEAVING_SHOWN_MS,
@@ -2756,13 +2757,15 @@ function ComposerContentImpl({
   // render. Every composer (new chat, conversation, setup) and so the early box's Enter, which goes through this gate.
   const replyDisplayReady = useReplyDisplayReady();
   const replyDisplayFailed = useReplyDisplayFailed();
+  const unavailableModel = useUnavailableModelStatus(hasAgent ? agentId : null);
   const isSubmitDisabled =
     isSubmitLoadingVisible ||
     isSubmitUnavailable ||
     !replyDisplayReady ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving) ||
     isViewAsReadOnly ||
-    closedReason !== null;
+    closedReason !== null ||
+    unavailableModel !== null;
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
@@ -2789,10 +2792,18 @@ function ComposerContentImpl({
         <Text accessibilityRole="alert" style={styles.sendErrorText}>
           {sendError}
         </Text>
+      ) : unavailableModel && !unavailableModel.menuOpen ? (
+        <Text
+          accessibilityRole="alert"
+          style={styles.unavailableModelErrorText}
+          testID="yyc-model-unavailable-error"
+        >
+          {unavailableModel.message}
+        </Text>
       ) : !replyDisplayReady && replyDisplayFailed ? (
         <ReplyDisplayLoadFailed />
       ) : null,
-    [sendError, replyDisplayReady, replyDisplayFailed],
+    [sendError, unavailableModel, replyDisplayReady, replyDisplayFailed],
   );
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
@@ -3058,6 +3069,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   sendErrorText: {
     color: theme.colors.palette.red[500],
+    fontSize: theme.fontSize.base,
+  },
+  unavailableModelErrorText: {
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
 })) as unknown as Record<string, object>;

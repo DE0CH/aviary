@@ -37,6 +37,15 @@ use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::fanout;
 
+/// Synthetic system notice injected into a restored agent's context after a Tier-4 generational rollback
+/// so the agent checks external state (git/CI/APIs) before retrying potentially-completed side effects.
+#[must_use]
+pub fn rollback_system_notice(checkpoint_hhmm: &str) -> String {
+    format!(
+        "Restored to checkpoint {checkpoint_hhmm} after host failure; external actions between {checkpoint_hhmm} and now may already have succeeded — verify git/CI/external state before retrying side effects."
+    )
+}
+
 /// The background tasks of `before` (the conversation's `background`) that `after` no longer lists: magpie stops
 /// tracking them without the supervisor's terminal report (the turn ended and the supervisor did not hold them, the
 /// sandbox went away, the supervisor's heartbeat went idle). Each gets a `task.status` (event `updated`, status

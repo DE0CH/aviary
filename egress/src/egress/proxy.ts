@@ -1104,7 +1104,13 @@ export class Egress {
     const bare = (m: string) => m.slice(m.lastIndexOf("/") + 1);
     const ok = typeof model === "string" && this.#models.some((m) => m === model || bare(m) === model);
     if (model !== undefined && !ok) {
-      return { status: 400, type: "invalid_request_error", message: `egress: model ${String(model)} is not offered here`, decision: "deny:model" };
+      const retired = typeof model === "string"
+        ? this.#o.config.retiredModels?.find((r) => r.id === model || bare(r.id) === model)
+        : undefined;
+      const message = retired?.message ?? (retired
+        ? `egress: model ${retired.label} is retired`
+        : `egress: model ${String(model)} is not offered here`);
+      return { status: 400, type: "invalid_request_error", message, decision: "deny:model" };
     }
     const b = this.#o.budget ? await this.#o.budget.status() : null;
     if (b?.exhausted) return { status: 402, type: BUDGET_ERROR_TYPE, message: budgetMessage(this.#o.config.product.locale, b.limitUsd, b.ownerName), decision: "deny:budget" };

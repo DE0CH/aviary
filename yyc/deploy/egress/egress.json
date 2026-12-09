@@ -105,29 +105,13 @@
         "cachedInput": 0.15,
         "output": 15
       }
-    },
+    }
+  ],
+  "retiredModels": [
     {
       "id": "google/gemini-4-carbon",
       "label": "Gemini 4 Carbon",
-      "harness": "qwen",
-      "upstream": "vertex",
-      "reasoning": "high",
-      "thinking": [
-        "low",
-        "high"
-      ],
-      "modalities": [
-        "text",
-        "image",
-        "video",
-        "audio",
-        "file"
-      ],
-      "pricing": {
-        "input": 4,
-        "cachedInput": 0.2,
-        "output": 20
-      }
+      "message": "Gemini 4 Carbon 太貴，已停用。請選擇其他模型繼續對話。"
     }
   ],
   "vertex": {

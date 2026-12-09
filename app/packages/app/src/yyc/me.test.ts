@@ -12,6 +12,24 @@ describe("meOf", () => {
       modelPick: false,
       personCards: false,
       projects: false,
+      retiredModels: {},
+    });
+  });
+
+  it("parses retiredModels into a lookup map and ignores malformed entries", () => {
+    const me = meOf({
+      retiredModels: [
+        { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", message: "  Too expensive.  " },
+        { id: "vendor/old", label: "Old Model" },
+        { id: "vendor/blank", label: "Blank Message", message: "   " },
+        { id: "", label: "Bad" },
+        null,
+      ],
+    });
+    expect(me.retiredModels).toEqual({
+      "google/gemini-4-carbon": { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", message: "Too expensive." },
+      "vendor/old": { id: "vendor/old", label: "Old Model" },
+      "vendor/blank": { id: "vendor/blank", label: "Blank Message" },
     });
   });
 

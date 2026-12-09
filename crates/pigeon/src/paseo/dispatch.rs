@@ -107,6 +107,42 @@ fn levels_of(models: &Value, model: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Refusal sentence when a conversation's saved `picked` model is no longer in the offered `OPTIONS` list.
+/// Returns `None` when the model is still offered or the list is empty.
+fn retired_model_error(models: &Value, picked: &str, locale: Locale) -> Option<String> {
+    let options = models.get("OPTIONS").and_then(Value::as_array)?;
+    if options.is_empty()
+        || options
+            .iter()
+            .any(|m| m.get("value").and_then(Value::as_str) == Some(picked))
+    {
+        return None;
+    }
+    if let Some(entry) = models
+        .get("RETIRED")
+        .and_then(Value::as_array)
+        .and_then(|r| r.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(picked)))
+    {
+        if let Some(msg) = entry
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_owned());
+        }
+        if let Some(label) = entry
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(locale.model_retired(label));
+        }
+    }
+    Some(locale.model_retired(picked))
+}
+
 /// The request types handled by a task with an upstream call.
 fn is_upstream(kind: &str) -> bool {
     matches!(
@@ -690,6 +726,26 @@ impl Handler {
                 &answer(false, Some(strings::NOT_FOUND.into())),
             );
         };
+        if self.app.identities().people_pick_model()
+            && let Some(models) = crate::http::models_for(&self.app, &self.conn.person).await
+        {
+            match self.conversation(id).await {
+                Ok(c) => {
+                    if let Some(picked) = c.picked_model.as_deref().filter(|s| !s.is_empty())
+                        && let Some(err) = retired_model_error(&models, picked, self.locale())
+                    {
+                        return self.reply("send_agent_message_response", &answer(false, Some(err)));
+                    }
+                }
+                Err(Fail::NotFound) => {
+                    return self.reply(
+                        "send_agent_message_response",
+                        &answer(false, Some(strings::NOT_FOUND.into())),
+                    );
+                }
+                Err(_) => {}
+            }
+        }
         let images = match self.upload_images(self.m.get("images")).await {
             Ok(i) => i,
             Err(e) => return self.reply("send_agent_message_response", &answer(false, Some(e))),
@@ -1397,5 +1453,36 @@ mod tests {
         answers_by_question(&mut input);
         assert_eq!(input["answers"], json!({"Red or Blue?": "Green, actually"}));
         assert!(input["questions"][0].get("allowOther").is_none(), "{input:?}");
+    }
+
+    #[test]
+    fn retired_model_error_uses_custom_message_or_locale_fallback() {
+        let models = json!({
+            "DEFAULT": "vendor/a",
+            "OPTIONS": [{"value": "vendor/a", "label": "Model A"}],
+            "RETIRED": [
+                {"id": "vendor/costly", "label": "Costly", "message": "Too expensive."},
+                {"id": "vendor/old", "label": "Old Model"},
+            ],
+        });
+        assert_eq!(retired_model_error(&models, "vendor/a", Locale::Zh), None);
+        assert_eq!(
+            retired_model_error(&models, "vendor/costly", Locale::Zh).as_deref(),
+            Some("Too expensive.")
+        );
+        assert_eq!(
+            retired_model_error(&models, "vendor/old", Locale::Zh).as_deref(),
+            Some("Old Model 已停用。請選擇其他模型繼續對話。")
+        );
+        assert_eq!(
+            retired_model_error(&models, "vendor/old", Locale::En).as_deref(),
+            Some("Old Model is no longer available. Please choose another model to continue.")
+        );
+        assert_eq!(
+            retired_model_error(&models, "vendor/gone", Locale::En).as_deref(),
+            Some("vendor/gone is no longer available. Please choose another model to continue.")
+        );
+        let empty = json!({"DEFAULT": "", "OPTIONS": []});
+        assert_eq!(retired_model_error(&empty, "vendor/costly", Locale::Zh), None);
     }
 }

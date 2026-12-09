@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatUnavailableModelLabel,
   groupModelsByHarness,
   harnessBadge,
   levelForModel,
@@ -44,10 +45,33 @@ describe("the model menu", () => {
     ]);
   });
 
-  it("starts a new conversation on the default model at its own level", () => {
+  it("starts a new conversation on the default model at its own level, and does not auto-switch a retired model", () => {
     expect(menuDefaults(MODELS)).toEqual({ modelId: "deepseek", level: "high" });
-    expect(menuState(MODELS, null, null).model?.id).toBe("deepseek");
-    expect(menuState(MODELS, "gone", "max").model?.id).toBe("deepseek");
+    expect(menuState(MODELS, null, null)).toMatchObject({
+      model: expect.objectContaining({ id: "deepseek" }),
+      unavailableModelId: null,
+    });
+    expect(menuState(MODELS, "google/gemini-4-carbon", "max")).toEqual({
+      models: MODELS,
+      model: null,
+      unavailableModelId: "google/gemini-4-carbon",
+      row: ["none", "low", "high", "max"],
+      level: null,
+    });
+    // before the model list loads, do not falsely flag a saved model as unavailable
+    expect(menuState([], "google/gemini-4-carbon", "max")).toEqual({
+      models: [],
+      model: null,
+      unavailableModelId: null,
+      row: [],
+      level: null,
+    });
+    expect(
+      formatUnavailableModelLabel("google/gemini-4-carbon", {
+        "google/gemini-4-carbon": { label: "Gemini 4 Carbon" },
+      }),
+    ).toBe("Gemini 4 Carbon");
+    expect(formatUnavailableModelLabel("google/gemini-4-carbon")).toBe("Gemini 4 Carbon");
   });
 
   it("keeps the thinking row the same for every model, so nothing moves when the model changes", () => {
@@ -63,7 +87,13 @@ describe("the model menu", () => {
   it("has no row when no model has levels", () => {
     const plain = menuModels([{ provider: "claude", id: "a", label: "A", isDefault: true }]);
     expect(menuState(plain, null, null)).toMatchObject({ row: [], level: null });
-    expect(menuState([], null, null)).toEqual({ models: [], model: null, row: [], level: null });
+    expect(menuState([], null, null)).toEqual({
+      models: [],
+      model: null,
+      unavailableModelId: null,
+      row: [],
+      level: null,
+    });
   });
 
   // Deyao, 2026-11-18: a six-position row (Claude's five efforts and none) at 272 px clipped the English labels

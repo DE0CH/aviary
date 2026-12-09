@@ -302,7 +302,7 @@ What an implementation must do, beyond the shapes:
   never became ready for want of capacity, `sandbox_failed` when its start failed otherwise.
 - **Freeze, thaw, snapshot** either work as typed (202, 202, 201) or answer 501 `not_supported`, consistently.
   `POST …/sandbox/freeze {"until"?}` keeps the sandbox, RAM, processes and scratch included, off any host: state
-  `frozen` (`frozenUntil` when it has an `until`), holding no host and no slot. `POST …/sandbox/thaw`, a get-or-start,
+  `frozen` (`frozenUntil` when it has an `until`), holding no host and no `maxActive` slot (`frozen` sandboxes do not count toward active concurrency caps). `POST …/sandbox/thaw`, a get-or-start,
   or the `until` passing brings back the same sandbox (same `id`), its processes going on where they stopped; a thaw
   that cannot restore it ends it as a release does (the persistent folders stay, the next get-or-start starts a new
   one). A frozen sandbox is kept until it is thawed or released; it runs nothing, so it makes no calls of its own.
@@ -325,7 +325,14 @@ What an implementation must do, beyond the shapes:
   304). Its `claude` holds `managedClaudeMd` and `managedSkills` (`{"<skill>/<file>": text}`, from hermit's
   `prompt.skills` folder; `valid_skill_path`; with the CLAUDE.md and the title instructions at most
   `MANAGED_MAX_BYTES` as JSON), which the supervisor writes to `/etc/claude-code/CLAUDE.md` and
-  `/etc/claude-code/.claude/skills/<skill>/<file>` (root, 0644; stale skill files removed; no `managed-mcp.json`). `claude.compactAtImages` (optional, from hermit.json `sandbox.compactAtImages`; absent = never): the supervisor counts the images Claude Code's context holds (each main-thread image block on stdout or in a prompt, since the last `compact_boundary`; a resumed conversation's from its transcript) and, at an idle point with that many, writes `/compact` as a turn of origin agent: every model call sends all of them again, and model hosts slow down or refuse past a few dozen. `GET /v1/sandbox/secrets[/{key}]`: the granted keys; a key not granted is 404 `not_granted`.
+  `/etc/claude-code/.claude/skills/<skill>/<file>` (root, 0644; stale skill files removed; no `managed-mcp.json`).
+  `/etc/claude-code/CLAUDE.md` is strictly Org-only (non-overridable); Personal Environment (`claude.personalClaudeMd` /
+  `claude.personalSkills`) and Project context (`/project/{AGENTS,MEMORY}.md`) are injected at the overridable prompt
+  tier (`--append-system-prompt` / `extra`). `claude.compactAtImages` (optional, from hermit.json `sandbox.compactAtImages`; absent = never): the supervisor counts the images Claude Code's context holds (each main-thread image block on stdout or in a prompt, since the last `compact_boundary`; a resumed conversation's from its transcript) and, at an idle point with that many, writes `/compact` as a turn of origin agent: every model call sends all of them again, and model hosts slow down or refuse past a few dozen. `GET /v1/sandbox/secrets[/{key}]`: the granted keys; a key not granted is 404 `not_granted`.
+  When `HERMIT_SPAWN_SIGNING_KEY` is configured, `GET /v1/spawn-signing-key` exposes hermit's P-256 verifying key and
+  each sandbox boots with `AVIARY_SPAWN_CERT` + `AVIARY_SPAWN_KEY` so stateless `vault-secret` can authenticate directly
+  to an external secrets vault. Sandboxes can also call `POST /v1/sandbox/search` on magpie for hybrid search scoped
+  strictly to the caller's `search_space_id` (enforcing two-way isolation for isolated projects).
   `POST /v1/sandbox/activity` takes the supervisor's report and answers `{state, release}`, where a non-null
   `release` repeats a pending release for the supervisor to act on as on `:7070`'s release call.
 - **Boot.** A sandbox starts with the supervisor's keeper as PID 1, the gateway's boot environment (above) and nothing

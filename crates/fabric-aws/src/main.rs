@@ -34,6 +34,9 @@ struct BakeArgs {
     /// aviary's fabric/host (setup.sh, fetch-sandboxd.sh), copied to the builder
     #[arg(long)]
     host_dir: PathBuf,
+    /// Optional previous image digests (64-hex, comma-separated) to pre-unpack onto the AMI root alongside the current image
+    #[arg(long, env = "EXTRA_IMAGE_DIGESTS", value_delimiter = ',')]
+    extra_digests: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -118,13 +121,14 @@ fn run(args: &Args) -> Result<u8> {
     };
     let mut out = std::io::stdout().lock();
     let mut log = std::io::stderr().lock();
-    let bake_of = |host_dir: &PathBuf| Bake {
+    let bake_of = |bake: &BakeArgs| Bake {
         image: cfg.pin_image.clone(),
         sandboxd_release: cfg.pin_sandboxd.clone(),
         sandboxd_binary: None,
         runsc: cfg.pin_runsc.clone(),
-        host_dir: host_dir.clone(),
+        host_dir: bake.host_dir.clone(),
         ghcr: ghcr.as_ref(),
+        extra_digests: bake.extra_digests.clone(),
     };
     match &args.cmd {
         Cmd::Sg => cmds::sg(&aws, &cfg, &mut out)?,
@@ -138,7 +142,7 @@ fn run(args: &Args) -> Result<u8> {
             sandboxd_binary,
             runsc,
         } => {
-            let mut b = bake_of(&bake.host_dir);
+            let mut b = bake_of(bake);
             if let Some(i) = image {
                 b.image.clone_from(i);
             }
@@ -180,7 +184,7 @@ fn run(args: &Args) -> Result<u8> {
                     Verdict::Stale(why) => writeln!(log, "stale: {why}")?,
                 }
             }
-            let new = bake::ami(&aws, &cfg, &bake_of(&bake.host_dir), &mut out, &mut log)?;
+            let new = bake::ami(&aws, &cfg, &bake_of(bake), &mut out, &mut log)?;
             cmds::template(&aws, &cfg, &new, &mut out)?;
             cmds::prune_amis(&aws, &cfg, &mut out)?;
             cmds::current(&aws, &cfg, &mut out)?;

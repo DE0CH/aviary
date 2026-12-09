@@ -43,10 +43,24 @@ pub struct Models {
     /// The models' context window (a model may name its own: [`Model::context_tokens`]).
     pub context_tokens: u64,
     pub models: Vec<Model>,
+    /// Previously offered models that existing conversations may still name; refused on send with their label/message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired: Vec<RetiredModel>,
     /// The embedding model of the conversation search (its messages' vectors and a query's). Absent: the deployment
     /// has none, and the search matches words only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Embedding>,
+}
+
+/// A previously offered model that existing conversations may still name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredModel {
+    pub id: String,
+    pub label: String,
+    /// Optional explanation shown to staff when a conversation still names this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// The models route's embedding model.
@@ -393,5 +407,30 @@ mod tests {
         assert_eq!(default_effort.model, "z-ai/glm-5.3");
         assert!(parse_gemini_path("/v1/gemini/high/v1beta/models/gemini-4-neon:generateContent").is_none());
         assert!(parse_gemini_path("/v1/gemini/high/m/v1beta/models/noaction").is_none());
+    }
+
+    #[test]
+    fn retired_models_round_trip_and_omit_when_empty() {
+        let none: Models =
+            serde_json::from_str(r#"{"default":"a","small":"a","title":"a","contextTokens":1,"models":[]}"#).unwrap();
+        assert_eq!(none.retired, vec![]);
+        assert_eq!(serde_json::to_value(&none).unwrap().get("retired"), None);
+
+        let some: Models = serde_json::from_str(
+            r#"{"default":"a","small":"a","title":"a","contextTokens":1,"models":[],
+                "retired":[{"id":"vendor/old","label":"Old","message":"Too expensive."}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            some.retired,
+            vec![RetiredModel {
+                id: "vendor/old".into(),
+                label: "Old".into(),
+                message: Some("Too expensive.".into()),
+            }]
+        );
+        let v = serde_json::to_value(&some).unwrap();
+        assert_eq!(v["retired"][0]["id"], "vendor/old");
+        assert_eq!(v["retired"][0]["message"], "Too expensive.");
     }
 }

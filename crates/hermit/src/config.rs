@@ -309,6 +309,25 @@ pub struct FabricJson {
     /// answer 501 and no row is ever `frozen` (YYC AI's fabric, which keeps release).
     #[serde(default)]
     pub freeze: Option<FreezeJson>,
+    /// Ring-0 canary config for generational atomic checkpoints & automatic rollback on sudden host loss (Priority 1E).
+    #[serde(default)]
+    pub checkpoints: Option<CheckpointsJson>,
+}
+
+/// Generational atomic checkpoint & rollback settings (`fabric.checkpoints` in `hermit.json`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckpointsJson {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_checkpoint_interval_seconds")]
+    pub interval_seconds: u64,
+    #[serde(default)]
+    pub rollback_on_vanished: bool,
+}
+
+fn default_checkpoint_interval_seconds() -> u64 {
+    300
 }
 
 /// The freeze settings ([`FabricJson::freeze`]).
@@ -390,6 +409,20 @@ pub struct AwsJson {
     /// The EC2 instance type `fabric-aws` writes into the launch template (`m7i.xlarge` when absent).
     #[serde(default)]
     pub instance_type: Option<String>,
+    /// Multi-AZ subnets for Spot diversification (e.g. eu-central-1a/b/c). Falls back to `[subnet]` when empty.
+    #[serde(default)]
+    pub subnets: Vec<String>,
+    /// Diversified compatible local-NVMe instance types (e.g. `["m6id.xlarge", "m7id.xlarge"]`).
+    /// Falls back to `[instance_type]` when empty.
+    #[serde(default)]
+    pub instance_types: Vec<String>,
+    /// Cooldown duration (seconds) after an early (<5 min) Spot rebalance/interruption on an `(AZ/subnet, instanceType)` pair.
+    #[serde(default = "default_rebalance_cooldown_seconds")]
+    pub rebalance_cooldown_seconds: u64,
+}
+
+fn default_rebalance_cooldown_seconds() -> u64 {
+    1200
 }
 
 impl AwsJson {
@@ -399,6 +432,26 @@ impl AwsJson {
         self.image_bucket
             .as_ref()
             .map(|b| format!("https://{b}.s3.{}.amazonaws.com", self.region))
+    }
+
+    /// Subnets eligible for instance launches (`subnets` when non-empty, else `[subnet]`).
+    #[must_use]
+    pub fn effective_subnets(&self) -> Vec<&str> {
+        if self.subnets.is_empty() {
+            vec![self.subnet.as_str()]
+        } else {
+            self.subnets.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// Instance types eligible for launches (`instance_types` when non-empty, else `[instance_type]`).
+    #[must_use]
+    pub fn effective_instance_types(&self) -> Vec<Option<&str>> {
+        if self.instance_types.is_empty() {
+            vec![self.instance_type.as_deref()]
+        } else {
+            self.instance_types.iter().map(|s| Some(s.as_str())).collect()
+        }
     }
 }
 

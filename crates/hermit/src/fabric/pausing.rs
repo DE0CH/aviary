@@ -32,6 +32,7 @@ pub struct Parts {
     pub clients: Clients,
     pub ec2: Option<Arc<dyn Ec2>>,
     pub key: Option<FreezeKey>,
+    pub long_pauses: prometheus_client::metrics::counter::Counter,
 }
 
 impl std::fmt::Debug for Parts {
@@ -163,9 +164,11 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
     }
     let frozen = Frozen {
         host: Some(host.clone()),
+        bucket: None,
         object: String::new(),
         key: String::new(),
         frozen_at: Some(now_rfc3339()),
+        ..Frozen::default()
     };
     let sql = if evict_now {
         "update sandboxes set status = 'frozen', phase = null, slot_claimed = false, frozen = $3
@@ -243,6 +246,25 @@ async fn evict(
     match client.freeze(&row.name, &req).await {
         Ok(stats) => {
             tracing::info!(sandbox = %row.id, host, ms = stats.ms, memory_ms = stats.memory_ms, scratch_ms = stats.scratch_ms, "frozen sandbox evicted to the bucket");
+            if stats.ms > 1000 && row.frozen_until.is_some_and(|u| u <= time::OffsetDateTime::now_utc()) {
+                parts.long_pauses.inc();
+                tracing::error!(
+                    event = "sandbox_pause_over_1s",
+                    sandbox = %row.id,
+                    host,
+                    pause_ms = stats.ms,
+                    reason = "spot_evict",
+                    "active sandbox paused > 1s during Spot eviction to S3"
+                );
+                hosts::event(
+                    &core.pool,
+                    "pause-over-1s",
+                    Some(host),
+                    Some(row.id),
+                    serde_json::json!({"pauseMs": stats.ms, "reason": "spot_evict"}),
+                )
+                .await;
+            }
         }
         // 409: not recorded, still paused there
         Err(sandboxd_api::Error::Status { status: 409, body }) => return Ok(Done::Kept(body)),
@@ -254,6 +276,7 @@ async fn evict(
     }
     let frozen = Frozen {
         host: None,
+        bucket: Some(cfg.bucket.clone()),
         object,
         key: sealed,
         frozen_at: row
@@ -261,6 +284,7 @@ async fn evict(
             .as_ref()
             .and_then(|f| f.frozen_at.clone())
             .or_else(|| Some(now_rfc3339())),
+        ..Frozen::default()
     };
     record(
         core,
