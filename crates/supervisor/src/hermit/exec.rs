@@ -230,6 +230,7 @@ mod tests {
             path: "/usr/bin:/bin".into(),
             lang: None,
             lc_all: None,
+            ..BootEnv::default()
         }
     }
 

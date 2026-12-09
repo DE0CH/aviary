@@ -530,7 +530,7 @@ impl Start {
         .await
     }
 
-    /// The boot environment of hermit 5.1 with the derived token.
+    /// The boot environment of hermit 5.1 with the derived token (and optional Aviary spawn certificate).
     fn boot_env(&self, row: &SandboxRow) -> Option<Vec<(String, String)>> {
         let token = sandbox_token(&self.core, row)?;
         let proxy = self.core.cfg.fill(&self.core.cfg.sandbox().proxy, &token);
@@ -542,6 +542,19 @@ impl Start {
             env.push((k.to_owned(), "localhost,127.0.0.1,::1".to_owned()));
         }
         env.push(("HOME".into(), "/home/sandbox".into()));
+        if let Some(signer) = &self.core.spawn_signer {
+            let image = row.image.as_deref().unwrap_or(&self.core.cfg.image_digest);
+            match signer.certify(row.id, row.conversation_id, &row.person, image, row.hard_expires_at) {
+                Ok(cert) => {
+                    env.push((crate::spawn_cert::ENV_SPAWN_CERT.into(), cert.cert_json));
+                    env.push((crate::spawn_cert::ENV_SPAWN_KEY.into(), cert.private_key_b64));
+                }
+                Err(e) => {
+                    tracing::error!(sandbox = %row.id, error = %e, "failed to certify sandbox spawn");
+                    return None;
+                }
+            }
+        }
         Some(env)
     }
 

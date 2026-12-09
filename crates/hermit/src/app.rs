@@ -9,6 +9,7 @@ use aviary_core::auth::Callers;
 use aviary_core::drain;
 use aviary_pg::{Leader, Listener};
 use axum::Router;
+use axum::response::IntoResponse as _;
 use hermit_api::server::{RouteGuard, guarded_router};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -29,6 +30,8 @@ pub struct StartOptions {
     /// Re-read the catalogue file every 30 s (off for a catalogue fixed in a test).
     pub reload_catalogue: bool,
     pub keys: Arc<Keys>,
+    /// Optional P-256 spawn-certifying key (`HERMIT_SPAWN_SIGNING_KEY`).
+    pub spawn_signer: Option<Arc<crate::spawn_cert::SpawnSigner>>,
     pub database_url: String,
     /// This replica's name (`HERMIT_POD`).
     pub pod: String,
@@ -120,6 +123,7 @@ impl App {
             cfg: o.config,
             catalogue: o.catalogue,
             keys: o.keys,
+            spawn_signer: o.spawn_signer,
             pool: pool.clone(),
             listener,
             live,
@@ -171,9 +175,22 @@ impl App {
 
     /// The contract router behind the caller table (3.2).
     pub fn router(&self) -> Router {
+        let spawn_signer = self.core.spawn_signer.clone();
         guarded_router(
             Arc::new(Hermit(self.core.clone())),
             RouteGuard::new(self.callers.clone()),
+        )
+        .route(
+            "/v1/spawn-signing-key",
+            axum::routing::get(move || {
+                let signer = spawn_signer.clone();
+                async move {
+                    match signer {
+                        Some(s) => (axum::http::StatusCode::OK, axum::Json(s.public_info())).into_response(),
+                        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
         )
         .layer(axum::middleware::from_fn(crate::ops::page_headers))
     }

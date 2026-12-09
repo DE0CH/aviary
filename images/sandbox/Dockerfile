@@ -247,7 +247,8 @@ COPY Dockerfile requirements.in requirements.txt apt-wrapper.sh docker-wrapper.s
 # new commit rebuilds only this layer.
 COPY --from=dist --chmod=755 supervisor supervisor-keeper /usr/local/bin/
 RUN ln -s supervisor /usr/local/bin/sandbox-secret && ln -s supervisor /usr/local/bin/send-file \
-    && ln -s supervisor /usr/local/bin/ask && ln -s supervisor /usr/local/bin/video-check
+    && ln -s supervisor /usr/local/bin/ask && ln -s supervisor /usr/local/bin/video-check \
+    && ln -s supervisor /usr/local/bin/vault-secret
 
 ARG REVISION=dev
 ARG VERSION=dev
