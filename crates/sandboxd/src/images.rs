@@ -255,11 +255,11 @@ fn unpack(cfg: &HostConfig, env: &[&str], d: &str, image_ref: Option<&str>) -> R
                 return Err(o.failure(&["crane", "config", src.as_str()]));
             }
         } else {
-            // imageSource is required without registry access (HostConfig::parse)
+            // imageSource is required without registry access (HostConfig::parse); use 8-way parallel Range pull
             let mut url: Str<400> = Str::new();
             let _ = write!(url, "{}/images/{d}.tar.zst", cfg.image_source);
             pipeline(
-                &["curl", "-fsS", "--max-time", "1800", url.as_str()],
+                &["/proc/self/exe", "http-get", url.as_str()],
                 &[],
                 &["tar", "-I", "zstd -d -T0", "-x", "-C", tmp.as_str()],
                 31 * 60_000,

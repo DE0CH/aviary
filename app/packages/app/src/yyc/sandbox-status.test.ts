@@ -23,6 +23,13 @@ describe("nextPreparing", () => {
     expect(nextPreparing(none, "h:a", { state: "ready" }, 5000)).toBe(none);
   });
 
+  it("tracks transient >1s migrating overlay and clears it on ready", () => {
+    const moving = nextPreparing({}, "h:a", { state: "preparing", waiting: "migrating" }, 2000);
+    expect(moving["h:a"]).toEqual({ since: 2000, waiting: "migrating" });
+    expect(nextPreparing(moving, "h:a", { state: "preparing", waiting: "migrating" }, 5000)).toBe(moving);
+    expect(nextPreparing(moving, "h:a", { state: "ready" }, 6000)).toEqual({});
+  });
+
   it("reads a waiting it does not know as plain preparing", () => {
     const shown = nextPreparing({}, "h:a", { state: "preparing", waiting: "something-new" }, 1000);
     expect(shown["h:a"]).toEqual({ since: 1000, waiting: null });

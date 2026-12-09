@@ -39,6 +39,14 @@ fork registers FUSE unconditionally, `runsc/boot/vfs.go`, and the FUSE gate ran 
 `GET …/log?tail=` (item 10) and the receive's state without a wait (item 11; `{"state": "none"}` for a name with no
 receive record). Items 5 (network) and everything else are unchanged.
 
+## Local NVMe workspaces & fast transfers (2026-12-09)
+
+- `Spec.workspace_local` (`nvmeS3` backend): mounts `/workspace` from host-local NVMe (`/var/lib/sbx/scratch/ws/<name>`),
+  skips JuiceFS mount checks, keeps `/home/claude/workspace -> /workspace` compat symlink, syncs `[workspace]` over rsync
+  during live migration, and exposes `/v1/sandboxes/{name}/workspace/{restore,sync,entries,file}` endpoints.
+- Helper child commands (`s3-head`, `ws-manifest`, and 8-way concurrent Range `http-get`) execute out-of-process so
+  sandboxd's fixed arena heap remains at zero residual bytes after every connection.
+
 ## No deployment defaults
 
 sandboxd compiles in no deployment's addresses or image: `hostCidr`, `controlCidr`, `sandboxCidr`, `egressVip` are

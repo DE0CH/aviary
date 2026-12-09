@@ -10,18 +10,23 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const SLOW_AFTER_MS = 20_000;
+const MIGRATING_SLOW_AFTER_MS = 10_000;
 
 /**
  * 「正在準備工作環境…」 above the composer while the conversation's sandbox is being made (a host may be booting,
  * which takes a minute or two); after 20 s it says how long this can take (docs/paseo-ui.md). A start that waits
- * for the person's approval elsewhere says 「正在等待你的批准…」 instead, with no hint: how long that takes is the
- * person's.
+ * for the person's approval elsewhere says 「正在等待你的批准…」 instead, with no hint. When a live sandbox is
+ * transiently paused >1s moving to a new host (`waiting: "migrating"`), reuses this exact pill with
+ * 「正在切換主機…」 and disappears completely once resumed.
  */
 export function SandboxPreparingChip({ serverId, agentId }: { serverId: string; agentId: string }) {
   const { t } = useTranslation();
   const preparing = useSandboxPreparing(serverId, agentId);
   const since = preparing?.since ?? null;
-  const approval = preparing?.waiting === "approval";
+  const waiting = preparing?.waiting ?? null;
+  const approval = waiting === "approval";
+  const migrating = waiting === "migrating";
+  const slowAfterMs = migrating ? MIGRATING_SLOW_AFTER_MS : SLOW_AFTER_MS;
   const [slow, setSlow] = useState(false);
 
   useEffect(() => {
@@ -29,25 +34,29 @@ export function SandboxPreparingChip({ serverId, agentId }: { serverId: string; 
       setSlow(false);
       return;
     }
-    const remaining = SLOW_AFTER_MS - (Date.now() - since);
+    const remaining = slowAfterMs - (Date.now() - since);
     if (remaining <= 0) {
       setSlow(true);
       return;
     }
     const timer = setTimeout(() => setSlow(true), remaining);
     return () => clearTimeout(timer);
-  }, [since]);
+  }, [since, slowAfterMs]);
 
   if (since === null) return null;
+  const label = approval
+    ? t("conversation.preparing.approval")
+    : migrating
+      ? t("conversation.preparing.migrating")
+      : t("conversation.preparing.title");
+  const hint = migrating ? t("conversation.preparing.migratingSlow") : t("conversation.preparing.slow");
   return (
     <View style={styles.row} testID="sandbox-preparing" accessibilityRole="progressbar">
       <View style={styles.chip}>
         <ThemedLoadingSpinner size="small" uniProps={mutedColorMapping} />
-        <Text style={styles.text}>
-          {approval ? t("conversation.preparing.approval") : t("conversation.preparing.title")}
-        </Text>
+        <Text style={styles.text}>{label}</Text>
       </View>
-      {slow && !approval ? <Text style={styles.hint}>{t("conversation.preparing.slow")}</Text> : null}
+      {slow && !approval ? <Text style={styles.hint}>{hint}</Text> : null}
     </View>
   );
 }

@@ -42,6 +42,54 @@ fn age(now: OffsetDateTime, t: OffsetDateTime) -> Duration {
     (now - t).try_into().unwrap_or(Duration::ZERO)
 }
 
+/// Threshold below which a Spot rebalance or interruption triggers a cooldown on `(subnet, instance_type)` (5 min).
+pub const EARLY_REBALANCE_MS: i64 = 5 * 60 * 1000;
+
+/// Tracks temporary cooldowns for `(subnet_id, instance_type)` pairs that recently received an early (<5 min)
+/// AWS Spot rebalance recommendation or interruption notice, avoiding repeated launches into a churning Spot pool.
+#[derive(Clone, Debug, Default)]
+pub struct SpotCooldowns {
+    until_ms: std::collections::BTreeMap<(String, String), i64>,
+}
+
+impl SpotCooldowns {
+    /// Marks `(subnet, instance_type)` cooled down until `now_ms + cooldown_ms`.
+    pub fn record(&mut self, subnet: &str, instance_type: &str, now_ms: i64, cooldown_ms: i64) {
+        self.until_ms.insert(
+            (subnet.to_owned(), instance_type.to_owned()),
+            now_ms.saturating_add(cooldown_ms),
+        );
+    }
+
+    /// Returns true if `(subnet, instance_type)` is currently in cooldown at `now_ms`.
+    #[must_use]
+    pub fn is_cooled_down(&self, subnet: &str, instance_type: &str, now_ms: i64) -> bool {
+        self.until_ms
+            .get(&(subnet.to_owned(), instance_type.to_owned()))
+            .is_some_and(|&u| now_ms < u)
+    }
+
+    /// Orders candidate `(subnet, instance_type)` pairs for Spot launch: non-cooled-down candidates first.
+    #[must_use]
+    pub fn spot_candidates<'a>(
+        &self,
+        subnets: &[&'a str],
+        instance_types: &[Option<&'a str>],
+        now_ms: i64,
+    ) -> Vec<(&'a str, Option<&'a str>)> {
+        let mut healthy = Vec::new();
+        for &sub in subnets {
+            for &ity in instance_types {
+                let key_ty = ity.unwrap_or("default");
+                if !self.is_cooled_down(sub, key_ty, now_ms) {
+                    healthy.push((sub, ity));
+                }
+            }
+        }
+        healthy
+    }
+}
+
 /// Cloud/infrastructure drain signal decoded from a host's heartbeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostSignal {
@@ -397,8 +445,14 @@ pub fn user_data(
         },
         "wgPrivateKey": private_key,
         "tls": { "ca": s.ca, "cert": s.cert, "key": s.key },
-        "juicefs": { "metaUrl": s.juicefs_meta_url, "metaPassword": s.juicefs_meta_password, "rootSquash": "1000:1000" },
     });
+    if !s.juicefs_meta_url.is_empty() {
+        ud["juicefs"] = serde_json::json!({
+            "metaUrl": s.juicefs_meta_url,
+            "metaPassword": s.juicefs_meta_password,
+            "rootSquash": "1000:1000",
+        });
+    }
     // named only when on: a deployment without it sends the host.json it always sent
     if f.direct_egress {
         ud["host"]["directEgress"] = true.into();
@@ -406,7 +460,7 @@ pub fn user_data(
     ud
 }
 
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
     core: &Core,
@@ -424,36 +478,111 @@ async fn run_instance(
     tags.push(("Name".into(), format!("hermit-host-{}", p.name)));
     let mut market = if f.aws.spot { "spot" } else { "on-demand" };
     let mut spot_fallback: Option<String> = None;
+    let subnets = f.aws.effective_subnets();
+    let instance_types = f.aws.effective_instance_types();
+    let mut chosen_subnet = subnets.first().copied().unwrap_or(f.aws.subnet.as_str()).to_owned();
+    let mut chosen_type = instance_types.first().copied().flatten().map(str::to_owned);
+    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
     let r = if ud.len() > USER_DATA_MAX {
         Err(ec2::Ec2Error {
             code: "UserDataTooLarge".into(),
             message: format!("{} bytes of user data", ud.len()),
         })
     } else if f.aws.spot {
-        match ec2.run_instance(&f.aws.launch_template, &ud, &tags, true).await {
-            Ok(inst) => Ok(inst),
-            Err(e) if ec2::is_spot_fallback_error(&e.code) => {
-                tracing::warn!(host = %p.name, code = %e.code, error = %e.message, "AWS Spot launch failed; falling back to on-demand");
-                market = "on-demand";
-                spot_fallback = Some(e.code);
-                ec2.run_instance(&f.aws.launch_template, &ud, &tags, false).await
+        let candidates = g
+            .spot_cooldowns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .spot_candidates(&subnets, &instance_types, now_ms);
+        let mut spot_res: Option<Result<ec2::Instance, ec2::Ec2Error>> = None;
+        let mut last_fallback_code: Option<String> = None;
+        for (sub, ity) in candidates {
+            let ov = ec2::LaunchOverrides {
+                subnet_id: Some(sub),
+                instance_type: ity,
+            };
+            match ec2
+                .run_instance_with(&f.aws.launch_template, &ud, &tags, true, ov)
+                .await
+            {
+                Ok(inst) => {
+                    chosen_subnet = sub.to_owned();
+                    chosen_type = ity.map(str::to_owned);
+                    spot_res = Some(Ok(inst));
+                    break;
+                }
+                Err(e) if ec2::is_spot_fallback_error(&e.code) => {
+                    tracing::warn!(
+                        host = %p.name,
+                        subnet = sub,
+                        instance_type = ity.unwrap_or("template-default"),
+                        code = %e.code,
+                        error = %e.message,
+                        "AWS Spot launch failed on candidate; trying next AZ/type"
+                    );
+                    last_fallback_code = Some(e.code);
+                }
+                Err(e) => {
+                    spot_res = Some(Err(e));
+                    break;
+                }
             }
-            Err(e) => Err(e),
+        }
+        if let Some(res) = spot_res {
+            res
+        } else {
+            market = "on-demand";
+            spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
+            let ov = ec2::LaunchOverrides {
+                subnet_id: Some(chosen_subnet.as_str()),
+                instance_type: chosen_type.as_deref(),
+            };
+            tracing::warn!(
+                host = %p.name,
+                subnet = %chosen_subnet,
+                reason = spot_fallback.as_deref().unwrap_or("unknown"),
+                "all Spot candidates failed or cooled down; falling back to on-demand"
+            );
+            ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
+                .await
         }
     } else {
-        ec2.run_instance(&f.aws.launch_template, &ud, &tags, false).await
+        let ov = ec2::LaunchOverrides {
+            subnet_id: Some(chosen_subnet.as_str()),
+            instance_type: chosen_type.as_deref(),
+        };
+        ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
+            .await
     };
     let c = core.pool.get().await?;
     match r {
         Ok(inst) => {
+            let init_info = serde_json::json!({
+                "subnetId": chosen_subnet,
+                "instanceType": chosen_type,
+            });
             c.execute(
-                "update hosts set instance_id = $2, private_ip = $3 where name = $1",
-                &[&p.name, &inst.id, &inst.private_ip],
+                "update hosts set instance_id = $2, private_ip = $3, info = coalesce(info, '{}'::jsonb) || $4::jsonb where name = $1",
+                &[&p.name, &inst.id, &inst.private_ip, &init_info],
             )
             .await?;
-            tracing::info!(host = %p.name, instance = %inst.id, market, reason, "AWS host launched");
-            let mut ev =
-                serde_json::json!({"instance": inst.id, "reason": reason, "transient": transient, "market": market});
+            tracing::info!(
+                host = %p.name,
+                instance = %inst.id,
+                subnet = %chosen_subnet,
+                instance_type = chosen_type.as_deref().unwrap_or("template-default"),
+                market,
+                reason,
+                "AWS host launched"
+            );
+            let mut ev = serde_json::json!({
+                "instance": inst.id,
+                "subnet": chosen_subnet,
+                "instanceType": chosen_type,
+                "reason": reason,
+                "transient": transient,
+                "market": market
+            });
             if let Some(code) = &spot_fallback {
                 ev["spotFallback"] = serde_json::json!(code);
             }
@@ -677,5 +806,21 @@ mod tests {
             unused_images(&objects, &keep, 500),
             vec![format!("images/{}.tar.zst", h("bb"))]
         );
+    }
+
+    #[test]
+    fn spot_cooldowns_skip_early_rebalanced_az_type_pairs_until_expiry() {
+        let mut cd = SpotCooldowns::default();
+        let subnets = ["subnet-1a", "subnet-1b", "subnet-1c"];
+        let types = [Some("m6id.xlarge"), Some("m7id.xlarge")];
+        cd.record("subnet-1a", "m6id.xlarge", 1_000, 1_200_000);
+        assert!(cd.is_cooled_down("subnet-1a", "m6id.xlarge", 500_000));
+        assert!(!cd.is_cooled_down("subnet-1a", "m6id.xlarge", 1_201_000));
+
+        let cands = cd.spot_candidates(&subnets, &types, 500_000);
+        assert_eq!(cands.len(), 5);
+        assert!(!cands.contains(&("subnet-1a", Some("m6id.xlarge"))));
+        assert!(cands.contains(&("subnet-1b", Some("m6id.xlarge"))));
+        assert!(cands.contains(&("subnet-1a", Some("m7id.xlarge"))));
     }
 }

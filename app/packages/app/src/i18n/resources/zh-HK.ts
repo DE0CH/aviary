@@ -3178,6 +3178,12 @@ export const zhHK: TranslationResources = {
       title: "正在準備工作環境…",
       slow: "可能需要一至兩分鐘，請稍候。",
       approval: "正在等待你的批准…",
+      migrating: "正在切換主機…",
+      migratingSlow: "進度已保存，即將繼續。",
+    },
+    rollback: {
+      divider: "主機中斷 · 已回溯至 {{time}}",
+      dividerNoTime: "主機中斷 · 已回溯至檢查點",
     },
     timeMachine: {
       title: "時間機器等待中",

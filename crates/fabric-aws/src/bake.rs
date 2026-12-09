@@ -262,6 +262,8 @@ pub struct Bake<'a> {
     /// aviary's `fabric/host` (setup.sh, fetch-sandboxd.sh), copied to the builder
     pub host_dir: PathBuf,
     pub ghcr: Option<&'a Ghcr>,
+    /// Additional 64-hex image digests to pre-unpack on the AMI EBS root alongside `image`.
+    pub extra_digests: Vec<String>,
 }
 
 /// The builder and what it holds open, removed when dropped (also on an error or a panic; a killed process leaves
@@ -520,6 +522,26 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
         Duration::from_mins(45),
         None,
     )?;
+    // Multi-digest AMI baking (Priority 1E Phase 3): keep 1-2 previous image digests unpacked on the EBS root.
+    for raw in bake
+        .extra_digests
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        if let Some(u) = plan::image_bucket_url(cfg, raw) {
+            let _ = writeln!(log, "pre-unpacking extra digest {raw} into AMI");
+            ssh(
+                &key,
+                &ip,
+                &format!(
+                    "sudo sh -c 'd=/var/lib/sbx/images/{raw}; if [ ! -f \"$d/.done\" ]; then mkdir -p \"$d\" && /usr/local/bin/sandboxd http-get \"{u}\" | tar -I \"zstd -d -T0\" -x -C \"$d\" && touch \"$d/.done\"; fi'"
+                ),
+                Duration::from_mins(20),
+                None,
+            )?;
+        }
+    }
     let digest = ssh(
         &key,
         &ip,

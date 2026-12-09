@@ -32,6 +32,7 @@ pub struct Parts {
     pub clients: Clients,
     pub ec2: Option<Arc<dyn Ec2>>,
     pub key: Option<FreezeKey>,
+    pub long_pauses: prometheus_client::metrics::counter::Counter,
 }
 
 impl std::fmt::Debug for Parts {
@@ -163,15 +164,17 @@ async fn pause(core: &Arc<Core>, claim: &Claim, parts: &Parts, row: &SandboxRow)
     }
     let frozen = Frozen {
         host: Some(host.clone()),
+        bucket: None,
         object: String::new(),
         key: String::new(),
         frozen_at: Some(now_rfc3339()),
+        ..Frozen::default()
     };
     let sql = if evict_now {
-        "update sandboxes set status = 'frozen', phase = null, frozen = $3
+        "update sandboxes set status = 'frozen', phase = null, slot_claimed = false, frozen = $3
          where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
     } else {
-        "update sandboxes set status = 'frozen', phase = null, frozen = $3,
+        "update sandboxes set status = 'frozen', phase = null, slot_claimed = false, frozen = $3,
            task = null, task_owner = null, task_until = null
          where id = $1 and task = 'freeze' and task_owner = $2 and status = 'ready'"
     };
@@ -203,6 +206,29 @@ async fn evict(
         return Ok(Done::Kept("this fabric does not freeze".into()));
     };
     let client = client_of(core, &parts.clients, host).await?;
+    if let Some((ws_bucket, ws_region)) = core.cfg.file.sandbox.storage.nvme_s3() {
+        let arch_key = crate::nvme_workspaces::workspace_archive_key(row.conversation_id);
+        let manifest_key = crate::nvme_workspaces::workspace_manifest_key(row.conversation_id);
+        let ws_creds = ec2
+            .object_credentials(ws_bucket, &[arch_key.clone(), manifest_key.clone()], true)
+            .await
+            .map_err(|e| unreachable(format!("credentials for workspace sync before freeze: {e}")))?;
+        let ws_req = sandboxd_api::WorkspaceTransfer {
+            object: format!("s3://{ws_bucket}/{arch_key}"),
+            manifest_object: Some(format!("s3://{ws_bucket}/{manifest_key}")),
+            region: ws_region.unwrap_or(core.cfg.file.fabric.aws.region.as_str()).to_owned(),
+            access_key_id: ws_creds.access_key_id,
+            secret_access_key: ws_creds.secret_access_key,
+            session_token: ws_creds.session_token,
+        };
+        match client.workspace_sync(&row.name, &ws_req).await {
+            Ok(res) => {
+                tracing::info!(sandbox = %row.id, host, ms = res.ms, "local NVMe workspace synced before freeze");
+            }
+            Err(sandboxd_api::Error::Status { status: 404, .. }) => {}
+            Err(e) => return Ok(Done::Kept(format!("workspace sync before freeze: {e}"))),
+        }
+    }
     let object = new_object(row.id);
     let creds = ec2
         .object_credentials(&cfg.bucket, &objects(&object), true)
@@ -220,6 +246,25 @@ async fn evict(
     match client.freeze(&row.name, &req).await {
         Ok(stats) => {
             tracing::info!(sandbox = %row.id, host, ms = stats.ms, memory_ms = stats.memory_ms, scratch_ms = stats.scratch_ms, "frozen sandbox evicted to the bucket");
+            if stats.ms > 1000 && row.frozen_until.is_some_and(|u| u <= time::OffsetDateTime::now_utc()) {
+                parts.long_pauses.inc();
+                tracing::error!(
+                    event = "sandbox_pause_over_1s",
+                    sandbox = %row.id,
+                    host,
+                    pause_ms = stats.ms,
+                    reason = "spot_evict",
+                    "active sandbox paused > 1s during Spot eviction to S3"
+                );
+                hosts::event(
+                    &core.pool,
+                    "pause-over-1s",
+                    Some(host),
+                    Some(row.id),
+                    serde_json::json!({"pauseMs": stats.ms, "reason": "spot_evict"}),
+                )
+                .await;
+            }
         }
         // 409: not recorded, still paused there
         Err(sandboxd_api::Error::Status { status: 409, body }) => return Ok(Done::Kept(body)),
@@ -231,6 +276,7 @@ async fn evict(
     }
     let frozen = Frozen {
         host: None,
+        bucket: Some(cfg.bucket.clone()),
         object,
         key: sealed,
         frozen_at: row
@@ -238,6 +284,7 @@ async fn evict(
             .as_ref()
             .and_then(|f| f.frozen_at.clone())
             .or_else(|| Some(now_rfc3339())),
+        ..Frozen::default()
     };
     record(
         core,

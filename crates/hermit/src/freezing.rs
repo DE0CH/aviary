@@ -43,7 +43,7 @@ pub async fn begin_thaw(t: &Tx<'_>, core: &Core, row: &SandboxRow) -> Result<Opt
         return Ok(None);
     }
     t.execute(
-        "update sandboxes set status = 'starting', phase = 'capacity', frozen_until = null,
+        "update sandboxes set status = 'starting', phase = 'capacity', slot_claimed = false, frozen_until = null,
            start_deadline = now() + $2::bigint * interval '1 millisecond'
          where id = $1",
         &[
