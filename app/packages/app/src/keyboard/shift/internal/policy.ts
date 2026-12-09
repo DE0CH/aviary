@@ -14,19 +14,10 @@ export function resolveStreamKeyboardInset(input: {
   platform: "android" | "ios";
   settledShift: number;
 }): {
-  contentContainerPaddingBottom: number;
-  contentInset: { bottom: number } | undefined;
+  topInset: number;
 } {
-  const settledShift = Math.max(0, input.settledShift);
-  if (input.platform === "ios") {
-    return {
-      contentContainerPaddingBottom: 0,
-      contentInset: { bottom: settledShift },
-    };
-  }
   return {
-    contentContainerPaddingBottom: settledShift,
-    contentInset: undefined,
+    topInset: Math.max(0, input.settledShift),
   };
 }
 

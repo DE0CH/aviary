@@ -17,7 +17,6 @@ import { TaskListRow } from "@/components/task-list-row";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { EaseHeight } from "@/components/ui/ease-height";
-import { RowAnchorContext, useRowAnchor, type RowAnchor } from "@/agent-stream/row-anchor";
 import { useStopFollowing } from "@/agent-stream/stop-following";
 import { isNative, isWeb } from "@/constants/platform";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
@@ -1895,6 +1894,10 @@ function buildShimmerTextStyle(input: {
   });
 }
 
+// Nested badges notify an enclosing ExpandableBadge while their EaseHeight animates so
+// the outer EaseHeight tracks layout directly instead of launching a second cascading spring.
+const NestedEaseContext = createContext<((animating: boolean) => void) | null>(null);
+
 export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
@@ -1919,16 +1922,15 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const [isPressed, setIsPressed] = useState(false);
   const isInteractive = Boolean(onToggle);
   const hasDetailContent = Boolean(renderDetails);
-  // On a phone the details ease open below the header and ease closed before they go, the header held still
-  // (components/ui/ease-height.tsx, agent-stream/row-anchor.tsx; Deyao, 2026-11-20). Web opens and closes at once.
-  const rowAnchor = useRowAnchor();
+  // On a phone the details ease open below the header and ease closed before they go.
+  // Because the native chat scroll container is top-down, growing below the header never
+  // shifts the header's Y coordinate (0 px drift, no scroll-anchor compensation required).
+  const notifyParentNestedAnimating = useContext(NestedEaseContext);
   const stopFollowing = useStopFollowing();
   const [detailsMounted, setDetailsMounted] = useState(isExpanded);
   if (isExpanded && !detailsMounted) setDetailsMounted(true);
-  // If this badge mounts ALREADY expanded (e.g. FlatList virtualization remounting an open
-  // TurnSummaryLine / OverviewToolCallGroupView while scrolling, or a nested badge inside an
-  // opening turn), EaseHeight must render at full height immediately (fromZero=false) instead of
-  // animating 0->H and hijacking scroll. Reset once closed or explicitly toggled by the user.
+  // If this badge mounts ALREADY expanded (e.g. a nested badge inside an opening turn),
+  // EaseHeight renders at full height immediately (fromZero=false).
   const wasExpandedOnMountRef = useRef(isExpanded);
   const detailsShown = isExpanded || (!isWeb && detailsMounted);
   const detailContent = hasDetailContent && detailsShown ? renderDetails?.() : null;
@@ -1940,130 +1942,48 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       setDetailsMounted(false);
     }
   }, []);
-  const anchoredRef = useRef(false);
   const childAnimatingCountRef = useRef(0);
   const childEndRafRef = useRef<number | null>(null);
-  const releaseAnchorRafRef = useRef<number | null>(null);
   const [childAnimating, setChildAnimating] = useState(false);
-  const setAnchored = useCallback(
-    (next: boolean, userTap = false) => {
-      if (releaseAnchorRafRef.current !== null) {
-        cancelAnimationFrame(releaseAnchorRafRef.current);
-        releaseAnchorRafRef.current = null;
+  const handleNestedAnimatingChange = useCallback((animating: boolean) => {
+    if (animating) {
+      if (childEndRafRef.current !== null) {
+        cancelAnimationFrame(childEndRafRef.current);
+        childEndRafRef.current = null;
       }
-      if (anchoredRef.current === next) return;
-      anchoredRef.current = next;
-      if (next) {
-        rowAnchor?.beginAnchor({ userTap });
-      } else {
-        rowAnchor?.endAnchor();
+      childAnimatingCountRef.current += 1;
+      if (childAnimatingCountRef.current === 1) setChildAnimating(true);
+      return;
+    }
+    childAnimatingCountRef.current = Math.max(0, childAnimatingCountRef.current - 1);
+    if (childAnimatingCountRef.current === 0) {
+      if (childEndRafRef.current !== null) {
+        cancelAnimationFrame(childEndRafRef.current);
       }
-    },
-    [rowAnchor],
-  );
-  // Defer releasing the anchor on open settle by one animation frame (matching close settle) so the
-  // final 0.5 pt spring frame and 1-frame deferred scrollTo commit before maintainVisibleContentPosition
-  // re-enables on iOS.
-  const handleEaseHeightAnimatingChange = useCallback(
-    (next: boolean) => {
-      if (next) {
-        setAnchored(true);
-        return;
-      }
-      if (!anchoredRef.current) return;
-      if (releaseAnchorRafRef.current !== null) {
-        cancelAnimationFrame(releaseAnchorRafRef.current);
-      }
-      releaseAnchorRafRef.current = requestAnimationFrame(() => {
-        releaseAnchorRafRef.current = null;
-        setAnchored(false);
-      });
-    },
-    [setAnchored],
-  );
-  // Nested badges (e.g. a tool call inside an open OverviewToolCallGroupView or TurnSummaryLine)
-  // pre-lock the list's anchor synchronously on tap so maintainVisibleContentPosition pauses before frame 1,
-  // and tell the outer EaseHeight to follow layout directly instead of launching a second cascading spring.
-  const nestedRowAnchor = useMemo<RowAnchor | null>(() => {
-    if (!rowAnchor) return null;
-    return {
-      beginAnchor: (options) => {
-        if (childEndRafRef.current !== null) {
-          cancelAnimationFrame(childEndRafRef.current);
-          childEndRafRef.current = null;
-          // Reuse the pending end's slot so count stays balanced.
-          childAnimatingCountRef.current += 1;
-          return;
-        }
-        childAnimatingCountRef.current += 1;
-        if (childAnimatingCountRef.current === 1) setChildAnimating(true);
-        rowAnchor.beginAnchor(options);
-      },
-      endAnchor: () => {
-        childAnimatingCountRef.current = Math.max(0, childAnimatingCountRef.current - 1);
+      childEndRafRef.current = requestAnimationFrame(() => {
+        childEndRafRef.current = null;
         if (childAnimatingCountRef.current === 0) {
-          // Defer releasing followLayoutImmediately & endAnchor by one animation frame so the
-          // outer View's final onLayout tick still follows immediately instead of launching a
-          // spurious trailing spring after maintainVisibleContentPosition re-enables.
-          if (childEndRafRef.current !== null) {
-            cancelAnimationFrame(childEndRafRef.current);
-          }
-          childEndRafRef.current = requestAnimationFrame(() => {
-            childEndRafRef.current = null;
-            if (childAnimatingCountRef.current === 0) {
-              setChildAnimating(false);
-            }
-            rowAnchor.endAnchor();
-          });
-        } else {
-          rowAnchor.endAnchor();
+          setChildAnimating(false);
         }
-      },
-      keepTop: () => {
-        "worklet";
-      },
-      keepTopUnlessAtBottom: () => {
-        "worklet";
-      },
-    };
-  }, [rowAnchor]);
+      });
+    }
+  }, []);
   useEffect(
     () => () => {
       if (childEndRafRef.current !== null) {
         cancelAnimationFrame(childEndRafRef.current);
         childEndRafRef.current = null;
-        rowAnchor?.endAnchor();
       }
-      setAnchored(false);
     },
-    [rowAnchor, setAnchored],
+    [],
   );
-  useEffect(() => {
-    if (!detailContent && anchoredRef.current) {
-      // After close finishes and EaseHeight unmounts, wait one animation frame before re-enabling
-      // maintainVisibleContentPosition so RCTScrollViewComponentView does not run its bottom snap
-      // against the unmount commit.
-      if (releaseAnchorRafRef.current !== null) {
-        cancelAnimationFrame(releaseAnchorRafRef.current);
-      }
-      releaseAnchorRafRef.current = requestAnimationFrame(() => {
-        releaseAnchorRafRef.current = null;
-        if (!isExpandedRef.current) {
-          setAnchored(false);
-        }
-      });
-    }
-  }, [detailContent, setAnchored]);
   const handleToggle = useCallback(() => {
     wasExpandedOnMountRef.current = false;
     if (!revealInPlace) {
       stopFollowing?.("opened-details");
     }
-    if (!isWeb && hasDetailContent && rowAnchor) {
-      setAnchored(true, true);
-    }
     onToggle?.();
-  }, [hasDetailContent, onToggle, revealInPlace, rowAnchor, setAnchored, stopFollowing]);
+  }, [onToggle, revealInPlace, stopFollowing]);
   const detailWrapperRef = useRef<View | null>(null);
 
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
@@ -2361,8 +2281,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
           fromZero={!wasExpandedOnMountRef.current}
           leaving={!isExpanded}
           onLeft={hideDetails}
-          onHeightDelta={revealInPlace ? rowAnchor?.keepTopUnlessAtBottom : rowAnchor?.keepTop}
-          onAnimatingChange={rowAnchor ? handleEaseHeightAnimatingChange : undefined}
+          onAnimatingChange={notifyParentNestedAnimating ?? undefined}
           followLayoutImmediately={childAnimating}
         >
           <View
@@ -2371,8 +2290,9 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             onPointerEnter={isWeb && onDetailHoverChange ? handleDetailHoverIn : undefined}
             onPointerLeave={isWeb && onDetailHoverChange ? handleDetailHoverOut : undefined}
           >
-            {/* Nested badges pre-lock the anchor on tap, while only this outermost box feeds keepTop deltas. */}
-            <RowAnchorContext.Provider value={nestedRowAnchor}>{detailContent}</RowAnchorContext.Provider>
+            <NestedEaseContext.Provider value={handleNestedAnimatingChange}>
+              {detailContent}
+            </NestedEaseContext.Provider>
           </View>
         </EaseHeight>
       ) : null}

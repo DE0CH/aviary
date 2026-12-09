@@ -238,6 +238,10 @@ export default defineConfig({
     ],
     alias: [
       {
+        find: /^@getpaseo\/chat-scroll-view$/,
+        replacement: path.resolve(__dirname, "../chat-scroll-view/src/index.ts"),
+      },
+      {
         find: /^@getpaseo\/relay\/e2ee$/,
         replacement: path.resolve(__dirname, "../relay/src/e2ee.ts"),
       },

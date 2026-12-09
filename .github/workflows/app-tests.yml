@@ -58,10 +58,10 @@ jobs:
       - name: App tests (unit and browser)
         working-directory: app/packages/app
         run: npx vitest run
-      - name: Protocol, client, relay, highlight and plugin tests
+      - name: Protocol, client, relay, highlight, plugin and chat-scroll-view tests
         if: success() || failure()   # every suite reports, not only the first red one
         run: |
           set -e
-          for p in protocol client relay highlight plugin; do
+          for p in protocol client relay highlight plugin chat-scroll-view; do
             echo "::group::$p"; (cd "packages/$p" && npx vitest run); echo "::endgroup::"
           done

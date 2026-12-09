@@ -1,10 +1,9 @@
 /**
  * Pure state machine for the chat history's flick-to-dismiss gesture.
  *
- * Native keyboardDismissMode cannot express this interaction: "on-drag"
- * dismisses on the first pixel, while "interactive" behaves incorrectly on an
- * inverted list. We therefore classify the list's existing scroll gesture at
- * release instead of introducing a competing pan recognizer.
+ * Native keyboardDismissMode "on-drag" dismisses on the first pixel; instead
+ * we classify the list's scroll gesture at release. In a top-down chat scroll
+ * view, flicking downward toward older messages decreases contentOffset.y.
  */
 
 const DISMISS_VELOCITY_POINTS_PER_MS = 1.5;
@@ -115,7 +114,8 @@ export function releaseDrag(
   }
 
   const spanDurationMs = releaseTs - spanStartTs;
-  const releaseVelocity = spanDurationMs > 0 ? (releaseY - spanStartY) / spanDurationMs : 0;
+  // Top-down scroll view: dragging finger down toward older messages decreases offsetY.
+  const releaseVelocity = spanDurationMs > 0 ? (spanStartY - releaseY) / spanDurationMs : 0;
 
   return {
     gesture: IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE,
