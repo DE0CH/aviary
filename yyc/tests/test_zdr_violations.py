@@ -166,6 +166,11 @@ class Seeded(unittest.TestCase):
         fails = _run_in(root, fake(models(root), tags=pins(root)))
         self.assertTrue(any("google/gemini-4-carbon" in f and "thinking level 'max'" in f for f in fails), fails)
 
+    def test_retired_models_do_not_fail_zdr_guard(self):
+        root = tree()
+        fails = _run_in(root, fake(models(root), tags=pins(root)))
+        self.assertEqual(fails, [])
+
 
 if __name__ == "__main__":
     unittest.main()

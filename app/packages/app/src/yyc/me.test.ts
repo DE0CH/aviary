@@ -19,8 +19,9 @@ describe("meOf", () => {
   it("parses retiredModels into a lookup map and ignores malformed entries", () => {
     const me = meOf({
       retiredModels: [
-        { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", message: "Too expensive." },
+        { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", message: "  Too expensive.  " },
         { id: "vendor/old", label: "Old Model" },
+        { id: "vendor/blank", label: "Blank Message", message: "   " },
         { id: "", label: "Bad" },
         null,
       ],
@@ -28,6 +29,7 @@ describe("meOf", () => {
     expect(me.retiredModels).toEqual({
       "google/gemini-4-carbon": { id: "google/gemini-4-carbon", label: "Gemini 4 Carbon", message: "Too expensive." },
       "vendor/old": { id: "vendor/old", label: "Old Model" },
+      "vendor/blank": { id: "vendor/blank", label: "Blank Message" },
     });
   });
 
