@@ -5,6 +5,7 @@
 //! descriptor no longer names removed, and no `managed-mcp.json`; written at the first start and whenever the
 //! descriptor's `etag` changes.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
