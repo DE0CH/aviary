@@ -352,12 +352,27 @@ async fn serve() -> ExitCode {
         },
     }));
 
+    let spawn_signer = match env::try_required("HERMIT_SPAWN_SIGNING_KEY") {
+        Ok(k) => match hermit::spawn_cert::SpawnSigner::parse(&k) {
+            Ok(s) => {
+                tracing::info!(public_key = %s.public_key_b64(), "spawn signing key loaded");
+                Some(Arc::new(s))
+            }
+            Err(e) => {
+                tracing::error!(name = "HERMIT_SPAWN_SIGNING_KEY", error = %e, "invalid env");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(_) => None,
+    };
+
     let app = loop {
         let options = StartOptions {
             config: config.clone(),
             catalogue: staff.clone(),
             reload_catalogue: true,
             keys: keys.clone(),
+            spawn_signer: spawn_signer.clone(),
             database_url: database_url.clone(),
             pod: pod.clone(),
             pool_size: 10,

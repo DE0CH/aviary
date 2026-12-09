@@ -30,6 +30,7 @@ pub mod sandbox_routes;
 pub mod sandboxes;
 pub mod server;
 pub mod snapshot;
+pub mod spawn_cert;
 pub mod starts;
 pub mod supervisor_client;
 pub mod tasks;
@@ -150,6 +151,8 @@ pub struct Core {
     pub cfg: Arc<Config>,
     pub catalogue: Arc<Catalogue>,
     pub keys: Arc<Keys>,
+    /// Optional P-256 spawn-certifying key (`HERMIT_SPAWN_SIGNING_KEY`).
+    pub spawn_signer: Option<Arc<spawn_cert::SpawnSigner>>,
     pub pool: Pool,
     pub listener: Arc<Listener>,
     pub live: Arc<LiveMap>,
