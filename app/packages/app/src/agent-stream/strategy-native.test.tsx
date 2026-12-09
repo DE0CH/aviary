@@ -13,6 +13,7 @@ const nativeState = vi.hoisted(() => ({
   lastFlatListProps: null as Record<string, unknown> | null,
   lastRowAnchor: null as RowAnchor | null,
   sharedValues: [] as { value: unknown }[],
+  scrollOffsetSV: { value: 0 },
 }));
 
 vi.mock("react-native", () => ({
@@ -86,7 +87,10 @@ vi.mock("react-native-reanimated", () => {
       return ref.current;
     },
     useScrollViewOffset: () => {
-      const [sv] = React.useState(() => ({ value: 0 }));
+      const [sv] = React.useState(() => {
+        nativeState.scrollOffsetSV = { value: 0 };
+        return nativeState.scrollOffsetSV;
+      });
       return sv;
     },
     useSharedValue: <T,>(initial: T) => {
@@ -175,6 +179,7 @@ describe("createNativeStreamStrategy", () => {
     nativeState.lastFlatListProps = null;
     nativeState.lastRowAnchor = null;
     nativeState.sharedValues = [];
+    nativeState.scrollOffsetSV = { value: 0 };
   });
 
   afterEach(() => {
@@ -354,10 +359,14 @@ describe("createNativeStreamStrategy", () => {
     expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
   });
 
-  it("clears stuck dragging state and seeds anchorOffset on beginAnchor so keepTop anchors after interrupted momentum", async () => {
+  it("clears stuck dragging state, seeds anchorOffset on UI thread, and aligns scrollTo by 1 frame", async () => {
     const reanimated = await import("react-native-reanimated");
     const scrollToSpy = vi.mocked(reanimated.scrollTo);
     scrollToSpy.mockClear();
+    const flushRaf = () =>
+      act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      });
 
     const strategy = createNativeStreamStrategy();
     const baseInput = createBaseInput();
@@ -382,9 +391,11 @@ describe("createNativeStreamStrategy", () => {
         timeStamp: 100,
         nativeEvent: { contentOffset: { x: 0, y: 100 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
       });
+      // UI thread scrollOffset tracks live at 420 even if JS scrollOffsetYRef lags at 380.
+      nativeState.scrollOffsetSV.value = 420;
       onScroll({
         timeStamp: 150,
-        nativeEvent: { contentOffset: { x: 0, y: 420 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
+        nativeEvent: { contentOffset: { x: 0, y: 380 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
       });
       onMomentumScrollBegin();
     });
@@ -395,13 +406,17 @@ describe("createNativeStreamStrategy", () => {
       nativeState.lastRowAnchor?.keepTop(50);
       nativeState.lastRowAnchor?.endAnchor();
     });
+    await flushRaf();
     expect(scrollToSpy).not.toHaveBeenCalled();
 
-    // Explicit user tap clears stuck momentum and seeds anchorOffset so keepTop anchors cleanly.
+    // Explicit user tap clears stuck momentum and seeds anchorOffset from live UI-thread scrollOffset (420).
+    // scrollTo is deferred by 1 frame so it lands in lockstep with Fabric's ShadowTree height commit.
     act(() => {
       nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
       nativeState.lastRowAnchor?.keepTop(50);
     });
+    expect(scrollToSpy).not.toHaveBeenCalled();
+    await flushRaf();
     expect(scrollToSpy).toHaveBeenCalledTimes(1);
     expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 470, false);
 
@@ -409,10 +424,12 @@ describe("createNativeStreamStrategy", () => {
     act(() => {
       nativeState.lastRowAnchor?.keepTopUnlessAtBottom(30);
     });
+    await flushRaf();
     expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 500, false);
 
     act(() => {
       nativeState.lastRowAnchor?.endAnchor();
+      nativeState.scrollOffsetSV.value = 0;
       onScroll({
         timeStamp: 200,
         nativeEvent: { contentOffset: { x: 0, y: 0 }, contentSize: { width: 390, height: 2080 }, layoutMeasurement: { width: 390, height: 700 } },
@@ -420,7 +437,62 @@ describe("createNativeStreamStrategy", () => {
       nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
       nativeState.lastRowAnchor?.keepTopUnlessAtBottom(40);
     });
+    await flushRaf();
     // No extra scrollTo when at offset 0 for revealInPlace
     expect(scrollToSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("avoids rubber-band overscroll on short flexGrow:1 lists and defers near-bottom updates while anchoring", async () => {
+    const reanimated = await import("react-native-reanimated");
+    const scrollToSpy = vi.mocked(reanimated.scrollTo);
+    scrollToSpy.mockClear();
+    const flushRaf = () =>
+      act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      });
+
+    const onNearBottomChange = vi.fn();
+    const strategy = createNativeStreamStrategy();
+    const baseInput = createBaseInput({ onNearBottomChange });
+    act(() => {
+      root.render(<>{strategy.render(baseInput)}</>);
+    });
+    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
+    expect(onNearBottomChange).toHaveBeenLastCalledWith(true);
+
+    const onLayout = nativeState.lastFlatListProps?.onLayout as (e: unknown) => void;
+    const onContentSizeChange = nativeState.lastFlatListProps?.onContentSizeChange as (w: number, h: number) => void;
+    const onScroll = nativeState.lastFlatListProps?.onScroll as (e: unknown) => void;
+
+    // Short conversation: flexGrow:1 reports contentHeight === viewportHeight (700)
+    act(() => {
+      onLayout({ nativeEvent: { layout: { width: 390, height: 700 } } });
+      onContentSizeChange(390, 700);
+      nativeState.scrollOffsetSV.value = 0;
+      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
+      nativeState.lastRowAnchor?.keepTop(180);
+    });
+    await flushRaf();
+    // Must NOT blindly add +180 to flexGrow-inflated 700 and drive scrollTo(0, 180)
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    // Mid-spring scroll events must defer onNearBottomChange until endAnchor() releases
+    act(() => {
+      onScroll({
+        timeStamp: 300,
+        nativeEvent: {
+          contentOffset: { x: 0, y: 120 },
+          contentSize: { width: 390, height: 1200 },
+          layoutMeasurement: { width: 390, height: 700 },
+        },
+      });
+    });
+    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      nativeState.lastRowAnchor?.endAnchor();
+    });
+    expect(onNearBottomChange).toHaveBeenCalledTimes(2);
+    expect(onNearBottomChange).toHaveBeenLastCalledWith(false);
   });
 });

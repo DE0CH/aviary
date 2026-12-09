@@ -75,7 +75,7 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
-const NATIVE_STREAM_WINDOW_SIZE = 10;
+const NATIVE_STREAM_WINDOW_SIZE = 7;
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
@@ -109,10 +109,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const animatedListRef = useAnimatedRef<FlatList<StreamItem>>();
   const scrollOffset = useScrollViewOffset(animatedListRef);
   const anchorOffset = useSharedValue<number | null>(null);
+  const scrollGenSV = useSharedValue(0);
   const isUserDraggingSV = useSharedValue(false);
   const contentHeightSV = useSharedValue(0);
   const viewportHeightSV = useSharedValue(0);
   const activeAnchorsRef = useRef(0);
+  const pendingNearBottomRef = useRef<boolean | null>(null);
   const [isRowAnchoring, setIsRowAnchoring] = useState(false);
   const setListRef = useCallback(
     (list: FlatList<StreamItem> | null) => {
@@ -276,6 +278,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const scrollToBottom = useCallback(
     (animated: boolean) => {
       anchorOffset.value = null;
+      scrollGenSV.value += 1;
+      pendingNearBottomRef.current = null;
       programmaticScrollEventBudgetRef.current = 3;
       flatListRef.current?.scrollToOffset({
         offset: 0,
@@ -294,7 +298,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       };
       reportNearBottomChange(true);
     },
-    [anchorOffset, reportNearBottomChange],
+    [anchorOffset, reportNearBottomChange, scrollGenSV],
   );
 
   const bottomAnchorController = useBottomAnchorController({
@@ -372,9 +376,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
     scrollOffsetYRef.current = 0;
     lastReportedNearBottomRef.current = null;
+    pendingNearBottomRef.current = null;
     isUserScrollActiveRef.current = false;
     isUserDraggingSV.value = false;
     anchorOffset.value = null;
+    scrollGenSV.value += 1;
     contentHeightSV.value = 0;
     viewportHeightSV.value = 0;
     activeAnchorsRef.current = 0;
@@ -406,6 +412,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     contentHeightSV,
     evaluateHistoryStart,
     isUserDraggingSV,
+    scrollGenSV,
     viewportHeightSV,
   ]);
 
@@ -474,7 +481,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
 
     const nearBottom = isScrollEventNearBottom(event);
-    reportNearBottomChange(nearBottom);
+    if (activeAnchorsRef.current > 0) {
+      pendingNearBottomRef.current = nearBottom;
+    } else {
+      pendingNearBottomRef.current = null;
+      reportNearBottomChange(nearBottom);
+    }
 
     evaluateHistoryStart();
 
@@ -500,6 +512,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isUserScrollActiveRef.current = true;
     isUserDraggingSV.value = true;
     anchorOffset.value = null;
+    scrollGenSV.value += 1;
     scrollKeyboardDismiss.onScrollBeginDrag(event);
     bottomAnchorController.beginUserScroll();
     const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
@@ -575,7 +588,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const handleContentSizeChange = useStableEvent((_width: number, height: number) => {
     const previousContentHeight = streamViewportMetricsRef.current.contentHeight;
     const nextContentHeight = Math.max(0, height);
-    if (activeAnchorsRef.current === 0) {
+    if (
+      activeAnchorsRef.current === 0 ||
+      (contentHeightSV.value <= viewportHeightSV.value + 1 &&
+        nextContentHeight > viewportHeightSV.value + 1)
+    ) {
       contentHeightSV.value = nextContentHeight;
     }
     streamViewportMetricsRef.current = {
@@ -649,7 +666,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           if (metrics.viewportHeight > 0) {
             viewportHeightSV.value = metrics.viewportHeight;
           }
-          anchorOffset.value = Math.max(0, scrollOffsetYRef.current);
+          // Leave anchorOffset null so the UI thread seeds it from live scrollOffset.value on the
+          // first keepTop/keepTopUnlessAtBottom tick rather than a stale JS scrollOffsetYRef.
+          anchorOffset.value = null;
           setIsRowAnchoring(true);
         }
       },
@@ -658,6 +677,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         if (activeAnchorsRef.current === 0) {
           anchorOffset.value = null;
           setIsRowAnchoring(false);
+          if (pendingNearBottomRef.current !== null) {
+            const deferredNearBottom = pendingNearBottomRef.current;
+            pendingNearBottomRef.current = null;
+            reportNearBottomChange(deferredNearBottom);
+          }
         }
       },
       keepTop: (delta: number) => {
@@ -668,7 +692,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         }
         const base =
           anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
-        if (contentHeightSV.value > 0) {
+        // Only track UI-thread height growth when the list already overflows the viewport.
+        // On short conversations, contentContainerStyle.flexGrow:1 inflates contentHeight to
+        // viewportHeight even while real content is shorter; blindly adding delta would push
+        // scrollTo into rubber-band overscroll.
+        if (contentHeightSV.value > viewportHeightSV.value + 1) {
           contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
         }
         const next = nextAnchoredScrollOffset({
@@ -679,7 +707,18 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         });
         anchorOffset.value = next;
         if (next !== base) {
-          scrollTo(animatedListRef, 0, next, false);
+          // Reanimated commits height updates to Fabric's ShadowTree on frame T, which mounts on
+          // frame T+1. Deferring scrollTo by 1 UI-thread frame keeps contentOffset and row height
+          // in lockstep instead of 1 frame out of phase.
+          const gen = scrollGenSV.value;
+          const target = next;
+          requestAnimationFrame(() => {
+            "worklet";
+            if (isUserDraggingSV.value || scrollGenSV.value !== gen) {
+              return;
+            }
+            scrollTo(animatedListRef, 0, target, false);
+          });
         }
       },
       keepTopUnlessAtBottom: (delta: number) => {
@@ -690,7 +729,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         }
         const base =
           anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
-        if (contentHeightSV.value > 0) {
+        if (contentHeightSV.value > viewportHeightSV.value + 1) {
           contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
         }
         if (base <= 8 && delta > 0) {
@@ -709,7 +748,15 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         });
         anchorOffset.value = next;
         if (next !== base) {
-          scrollTo(animatedListRef, 0, next, false);
+          const gen = scrollGenSV.value;
+          const target = next;
+          requestAnimationFrame(() => {
+            "worklet";
+            if (isUserDraggingSV.value || scrollGenSV.value !== gen) {
+              return;
+            }
+            scrollTo(animatedListRef, 0, target, false);
+          });
         }
       },
     }),
@@ -719,6 +766,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       clearPendingUserScrollEnd,
       contentHeightSV,
       isUserDraggingSV,
+      reportNearBottomChange,
+      scrollGenSV,
       scrollOffset,
       viewportHeightSV,
     ],
@@ -797,9 +846,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       onContentSizeChange={handleContentSizeChange}
       maintainVisibleContentPosition={maintainVisibleContentPosition}
       // Tall Markdown rows exhaust a shallow window during flings. Keep the initial
-      // render small, then refill a deeper window in batches large enough to keep up.
+      // render small and batch size modest so cold conversation switches don't mount
+      // a tall burst of Markdown rows in a single frame during the drawer slide.
       initialNumToRender={2}
-      maxToRenderPerBatch={10}
+      maxToRenderPerBatch={4}
       windowSize={NATIVE_STREAM_WINDOW_SIZE}
       removeClippedSubviews={false}
       scrollEnabled={scrollEnabled}

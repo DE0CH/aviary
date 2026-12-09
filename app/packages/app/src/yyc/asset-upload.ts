@@ -1,9 +1,11 @@
+import { Platform } from "react-native";
 import { apiUrl } from "@/yyc/api";
 import { accessHeaders } from "@/yyc/access-token";
 import { getAttachmentStore } from "@/attachments/store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { base64ToBytes } from "@/utils/bytes";
 import type { UploadProgress } from "@/yyc/upload-progress";
+import { wrapTusHttpStack, type TusHttpStack } from "@/yyc/tus-http-stack";
 
 /**
  * An upload to the server's `POST /api/assets/files` (pigeon `uploads.rs`), made when a file or a picture is attached:
@@ -125,9 +127,23 @@ export function uploadAsset(input: UploadAssetInput): Promise<UploadedAsset> {
 /**
  * Chunk size for resumable chat uploads (`POST`/`PATCH` `/api/assets/uploads`): 50 MiB stays well under Cloudflare's
  * 100 MB request cap and magpie's 64 MiB chunk ceiling, while 50 MiB × 10,000 S3 parts covers the full 500 GiB limit.
+ * On native, start at 8 MiB to avoid 50 MiB synchronous RN base64 JS spikes / Jetsam OOMs and scale up only when
+ * needed to keep huge files under S3's 10,000-part cap.
  */
 export const CHAT_TUS_CHUNK_SIZE = 50 * 1024 * 1024;
+export const NATIVE_MIN_TUS_CHUNK_SIZE = 8 * 1024 * 1024;
 export const CHAT_TUS_RETRY_DELAYS = [0, 1000, 3000, 5000, 10000, 15000];
+
+export function resolveChatTusChunkSize(
+  totalSize: number,
+  isNativePlatform: boolean = Platform.OS !== "web",
+): number {
+  if (!isNativePlatform) {
+    return CHAT_TUS_CHUNK_SIZE;
+  }
+  const safeSize = Number.isFinite(totalSize) && totalSize > 0 ? totalSize : 0;
+  return Math.min(CHAT_TUS_CHUNK_SIZE, Math.max(NATIVE_MIN_TUS_CHUNK_SIZE, Math.ceil(safeSize / 9500)));
+}
 
 export type ResumableUploadSource =
   | { kind: "blob"; blob: Blob }
@@ -153,6 +169,7 @@ export interface ChatTusUploadOptions {
   storeFingerprintForResuming?: boolean;
   removeFingerprintOnSuccess?: boolean;
   fileReader?: ChatTusFileReader;
+  httpStack?: TusHttpStack;
   onBeforeRequest?: (req: { getUnderlyingObject?: () => unknown }) => void;
   onProgress?: (bytesUploaded: number, bytesTotal: number) => void;
   onShouldRetry?: (err: unknown, retryAttempt: number, options: ChatTusUploadOptions) => boolean;
@@ -176,6 +193,8 @@ export interface UploadAssetResumableInput {
   signal?: AbortSignal;
   /** For tests. */
   createUpload?: ChatTusUploadFactory;
+  httpStack?: TusHttpStack;
+  endpoint?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -206,6 +225,19 @@ function tusErrorMessage(err: unknown): string {
   return "Upload failed.";
 }
 
+/**
+ * `tus-js-client` reads `chunk.size` (Blob/React Native file shape), not `Uint8Array.byteLength`.
+ * Without `.size`, tus assumes 0 bytes were read and aborts with "source is done after 0 bytes".
+ */
+function withChunkSize(chunk: Uint8Array): Uint8Array & { size: number } {
+  Object.defineProperty(chunk, "size", {
+    value: chunk.byteLength,
+    configurable: true,
+    enumerable: false,
+  });
+  return chunk as Uint8Array & { size: number };
+}
+
 function buildCustomFileReader(source: Exclude<ResumableUploadSource, { kind: "blob" }>): ChatTusFileReader {
   if (source.kind === "bytes") {
     const { bytes } = source;
@@ -215,7 +247,7 @@ function buildCustomFileReader(source: Exclude<ResumableUploadSource, { kind: "b
         slice: async (start: number, end: number) => {
           const clampedEnd = Math.min(end, bytes.byteLength);
           return {
-            value: bytes.subarray(start, clampedEnd),
+            value: withChunkSize(bytes.subarray(start, clampedEnd)),
             done: clampedEnd >= bytes.byteLength,
           };
         },
@@ -229,12 +261,18 @@ function buildCustomFileReader(source: Exclude<ResumableUploadSource, { kind: "b
       size,
       slice: async (start: number, end: number) => {
         const clampedEnd = Math.min(end, size);
-        const value = await readSlice(start, clampedEnd);
+        const value = withChunkSize(await readSlice(start, clampedEnd));
         return { value, done: clampedEnd >= size };
       },
       close: () => {},
     }),
   };
+}
+
+function resumableSourceSize(source: ResumableUploadSource): number {
+  if (source.kind === "blob") return source.blob.size;
+  if (source.kind === "bytes") return source.bytes.byteLength;
+  return source.size;
 }
 
 /**
@@ -250,6 +288,8 @@ export async function uploadAssetResumable(input: UploadAssetResumableInput): Pr
   const fileInput = input.source.kind === "blob" ? input.source.blob : new Uint8Array(0);
   const fileReader = input.source.kind === "blob" ? undefined : buildCustomFileReader(input.source);
   const fetchFn = input.fetchImpl ?? fetch;
+  const endpoint = input.endpoint ?? apiUrl("/api/assets/uploads");
+  const chunkSize = resolveChatTusChunkSize(resumableSourceSize(input.source));
 
   const uploadUrl = await new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -267,8 +307,8 @@ export async function uploadAssetResumable(input: UploadAssetResumableInput): Pr
     };
 
     const options: ChatTusUploadOptions = {
-      endpoint: apiUrl("/api/assets/uploads"),
-      chunkSize: CHAT_TUS_CHUNK_SIZE,
+      endpoint,
+      chunkSize,
       retryDelays: CHAT_TUS_RETRY_DELAYS,
       storeFingerprintForResuming: false,
       removeFingerprintOnSuccess: true,
@@ -278,6 +318,7 @@ export async function uploadAssetResumable(input: UploadAssetResumableInput): Pr
         filetype: input.mimeType || "application/octet-stream",
       },
       ...(fileReader ? { fileReader } : {}),
+      ...(input.httpStack ? { httpStack: wrapTusHttpStack(input.httpStack, endpoint) } : {}),
       onBeforeRequest: (req) => {
         const xhr = req.getUnderlyingObject?.() as { withCredentials?: boolean } | undefined;
         if (xhr && "withCredentials" in xhr) {
@@ -330,9 +371,18 @@ export async function uploadAssetResumable(input: UploadAssetResumableInput): Pr
           handle = input.createUpload(fileInput, options);
         } else {
           const tus = await import("tus-js-client");
+          const resolvedOptions: ChatTusUploadOptions = options.httpStack
+            ? options
+            : {
+                ...options,
+                httpStack: wrapTusHttpStack(
+                  tus.defaultOptions.httpStack as unknown as TusHttpStack,
+                  options.endpoint,
+                ),
+              };
           handle = new tus.Upload(
             fileInput as ConstructorParameters<typeof tus.Upload>[0],
-            options as unknown as ConstructorParameters<typeof tus.Upload>[1],
+            resolvedOptions as unknown as ConstructorParameters<typeof tus.Upload>[1],
           ) as unknown as ChatTusUploadHandle;
         }
         if (input.signal?.aborted) {

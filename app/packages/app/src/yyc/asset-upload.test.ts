@@ -2,12 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_TUS_CHUNK_SIZE,
   CHAT_TUS_RETRY_DELAYS,
+  NATIVE_MIN_TUS_CHUNK_SIZE,
+  resolveChatTusChunkSize,
   uploadAsset,
   uploadAssetResumable,
   type ChatTusUploadHandle,
   type ChatTusUploadOptions,
   type UploadXhr,
 } from "./asset-upload";
+import { resolveTusLocationHeader, type TusHttpStack } from "./tus-http-stack";
 import { UPLOAD_KEPT_MS, uploadFraction, uploadStillKept } from "./upload-progress";
 
 class FakeXhr implements UploadXhr {
@@ -327,4 +330,144 @@ describe("uploadAssetResumable", () => {
     await expect(promise).rejects.toThrow("Upload cancelled.");
     expect(created!.aborted).toEqual([true]);
   });
+
+  it("computes native dynamic chunk sizing (8 MiB floor, scaling up for >76 GiB, capped at 50 MiB)", () => {
+    expect(resolveChatTusChunkSize(1024, false)).toBe(CHAT_TUS_CHUNK_SIZE);
+    expect(resolveChatTusChunkSize(25 * 1024 * 1024, true)).toBe(NATIVE_MIN_TUS_CHUNK_SIZE);
+    expect(resolveChatTusChunkSize(100 * 1024 * 1024 * 1024, true)).toBe(
+      Math.ceil((100 * 1024 * 1024 * 1024) / 9500),
+    );
+    expect(resolveChatTusChunkSize(500 * 1024 * 1024 * 1024, true)).toBe(CHAT_TUS_CHUNK_SIZE);
+  });
+
+  it("resolves root-relative tus Location headers against the endpoint origin without doubling paths", () => {
+    expect(
+      resolveTusLocationHeader("https://ai.yyc-internal.com/api/assets/uploads", "/api/assets/uploads/abc-1"),
+    ).toBe("https://ai.yyc-internal.com/api/assets/uploads/abc-1");
+    expect(
+      resolveTusLocationHeader("https://host:8443/api/jarvis/projects/p1/uploads", "/api/jarvis/projects/p1/uploads/u2"),
+    ).toBe("https://host:8443/api/jarvis/projects/p1/uploads/u2");
+    expect(
+      resolveTusLocationHeader("https://host/api/assets/uploads", "https://other.example/uploads/u3"),
+    ).toBe("https://other.example/uploads/u3");
+    expect(
+      resolveTusLocationHeader("/api/assets/uploads", "/api/assets/uploads/u4"),
+    ).toBe("/api/assets/uploads/u4");
+  });
+
+  it.each(["bytes", "slices"] as const)(
+    "completes a real tus.Upload with a %s source and a relative Location header without path doubling",
+    async (kind) => {
+      const payload = new Uint8Array([11, 22, 33, 44, 55, 66, 77, 88, 99]);
+      const requests: Array<{ method: string; url: string; headers: Record<string, string>; bodyLen: number }> = [];
+      const received = new Uint8Array(payload.byteLength);
+      let serverOffset = 0;
+
+      const mockHttpStack: TusHttpStack = {
+        getName: () => "MockTusHttpStack",
+        createRequest(method, url) {
+          const reqHeaders: Record<string, string> = {};
+          let progressHandler: ((bytesSent: number) => void) | null = null;
+          return {
+            getMethod: () => method,
+            getURL: () => url,
+            setHeader: (k, v) => {
+              reqHeaders[k.toLowerCase()] = v;
+            },
+            getHeader: (k) => reqHeaders[k.toLowerCase()],
+            setProgressHandler: (h) => {
+              progressHandler = h;
+            },
+            abort: async () => {},
+            getUnderlyingObject: () => ({}),
+            send: async (body?: unknown) => {
+              const bytes =
+                body instanceof Uint8Array
+                  ? body
+                  : body instanceof ArrayBuffer
+                    ? new Uint8Array(body)
+                    : new Uint8Array(0);
+              requests.push({ method, url, headers: { ...reqHeaders }, bodyLen: bytes.byteLength });
+
+              if (method === "POST") {
+                return {
+                  getStatus: () => 201,
+                  getBody: () => "",
+                  getUnderlyingObject: () => ({}),
+                  getHeader: (h: string) => {
+                    const lower = h.toLowerCase();
+                    if (lower === "location") return "/api/assets/uploads/sess-real-1";
+                    if (lower === "tus-resumable") return "1.0.0";
+                    return undefined;
+                  },
+                };
+              }
+
+              if (method === "PATCH") {
+                const offset = Number(reqHeaders["upload-offset"] ?? "0");
+                received.set(bytes, offset);
+                serverOffset = offset + bytes.byteLength;
+                progressHandler?.(bytes.byteLength);
+                return {
+                  getStatus: () => 204,
+                  getBody: () => "",
+                  getUnderlyingObject: () => ({}),
+                  getHeader: (h: string) => {
+                    const lower = h.toLowerCase();
+                    if (lower === "upload-offset") return String(serverOffset);
+                    if (lower === "tus-resumable") return "1.0.0";
+                    return undefined;
+                  },
+                };
+              }
+
+              throw new Error(`Unexpected tus request: ${method} ${url}`);
+            },
+          };
+        },
+      };
+
+      const fetched: string[] = [];
+      const source =
+        kind === "bytes"
+          ? ({ kind: "bytes", bytes: payload } as const)
+          : ({
+              kind: "slices",
+              size: payload.byteLength,
+              readSlice: async (start: number, end: number) => payload.subarray(start, end),
+            } as const);
+
+      const uploaded = await uploadAssetResumable({
+        fileName: `clip-${kind}.mov`,
+        mimeType: "video/quicktime",
+        source,
+        endpoint: "https://host/api/assets/uploads",
+        httpStack: mockHttpStack,
+        fetchImpl: (async (url: string | URL | Request) => {
+          fetched.push(String(url));
+          return new Response(
+            JSON.stringify({
+              attachments: [
+                {
+                  path: `uploads/u-${kind}/clip.mov`,
+                  name: `clip-${kind}.mov`,
+                  size: payload.byteLength,
+                  mimeType: "video/quicktime",
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }) as typeof fetch,
+      });
+
+      expect(uploaded.path).toBe(`uploads/u-${kind}/clip.mov`);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        "POST https://host/api/assets/uploads",
+        "PATCH https://host/api/assets/uploads/sess-real-1",
+      ]);
+      expect(received).toEqual(payload);
+      expect(fetched).toEqual(["https://host/api/assets/uploads/sess-real-1"]);
+    },
+  );
 });

@@ -13,9 +13,15 @@ appId: ${APP_ID}
     timeout: 60000
 - assertVisible: "${PRODUCT_NAME}"
 - takeScreenshot: sign-in
-- tapOn: "登入|Sign in"
-- extendedWaitUntil:
-    visible: ".*Wants to Use.*"
-    timeout: 30000
+- waitForAnimationToEnd
+# On a cold simulator, ASWebAuthenticationSession's system alert can lag or drop a tap right after launch;
+# retry the tap if the "Wants to Use" alert has not appeared yet.
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn: "登入|Sign in"
+      - extendedWaitUntil:
+          visible: ".*Wants to Use.*"
+          timeout: 45000
 # No wait for the prompt to go: Maestro's notVisible on it hung until the job's timeout (run 63)
 - tapOn: "Cancel"

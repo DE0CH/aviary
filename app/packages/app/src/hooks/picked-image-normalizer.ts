@@ -28,6 +28,12 @@ export interface ExpoImagePickerAssetLike {
 
 export type ExportPickedImageAsPng = (uri: string) => Promise<string>;
 export type ReadPickedVideoBytes = (asset: ExpoImagePickerAssetLike) => Promise<Uint8Array>;
+export type ReadPickedVideoSlice = (
+  asset: ExpoImagePickerAssetLike,
+  start: number,
+  end: number,
+) => Promise<Uint8Array>;
+export type ResolvePickedVideoSize = (asset: ExpoImagePickerAssetLike) => number | undefined;
 
 interface SupportedPickedImageFormat {
   mimeType: "image/jpeg" | "image/png";
@@ -177,6 +183,8 @@ export function pickedVideoToSelectedFile(
   asset: ExpoImagePickerAssetLike,
   index: number,
   readBytes: ReadPickedVideoBytes,
+  readSlice?: ReadPickedVideoSlice,
+  resolveSize?: ResolvePickedVideoSize,
 ): SelectedFile {
   const mimeType =
     resolveVideoMimeType({
@@ -189,16 +197,20 @@ export function pickedVideoToSelectedFile(
     fileNameFromUri(asset.uri) ||
     `video-${index + 1}.${defaultVideoExtension(mimeType)}`;
   const blob = asset.file instanceof Blob ? asset.file : undefined;
+  const resolvedSize = resolveSize?.(asset);
   const size = blob
     ? blob.size
     : typeof asset.fileSize === "number" && Number.isFinite(asset.fileSize)
       ? asset.fileSize
-      : undefined;
+      : typeof resolvedSize === "number" && Number.isFinite(resolvedSize)
+        ? resolvedSize
+        : undefined;
   return {
     fileName,
     mimeType,
     ...(size !== undefined ? { size } : {}),
     ...(blob ? { blob } : {}),
+    ...(!blob && readSlice ? { readSlice: (start: number, end: number) => readSlice(asset, start, end) } : {}),
     readBytes: () => readBytes(asset),
   };
 }
@@ -208,6 +220,8 @@ export async function normalizePickedLibraryAssetsWith(
   options: {
     exportAsPng: ExportPickedImageAsPng;
     readVideoBytes: ReadPickedVideoBytes;
+    readVideoSlice?: ReadPickedVideoSlice;
+    resolveVideoSize?: ResolvePickedVideoSize;
   },
 ): Promise<PickedLibraryMediaResult> {
   const { imageAssets, videoAssets } = splitPickedMediaAssets(assets);
@@ -216,7 +230,13 @@ export async function normalizePickedLibraryAssetsWith(
       ? await normalizePickedImageAssetsWith(imageAssets, options.exportAsPng)
       : [];
   const files = videoAssets.map((asset, index) =>
-    pickedVideoToSelectedFile(asset, index, options.readVideoBytes),
+    pickedVideoToSelectedFile(
+      asset,
+      index,
+      options.readVideoBytes,
+      options.readVideoSlice,
+      options.resolveVideoSize,
+    ),
   );
   return { images, files };
 }

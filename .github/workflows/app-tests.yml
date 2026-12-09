@@ -39,6 +39,7 @@ jobs:
       - run: npm run build:app-deps
       - name: Typecheck the app
         run: npx tsgo --noEmit -p packages/app/tsconfig.json
+      - uses: ./.github/actions/runner-apt
       - name: Chromium for the browser tests
         # a download: tried again, each try at most 5 min (main's app run 2026-11-26 hung 38 min in one and the job's
         # 45 min limit cancelled it, so the web app's image was never built and every deploy stopped on it)

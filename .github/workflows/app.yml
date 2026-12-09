@@ -123,6 +123,7 @@ jobs:
           if-no-files-found: error
       - name: chunk sizes and loading budgets
         run: node app/scripts/check-chunks.mjs dist --strict
+      - uses: ./.github/actions/runner-apt
       # every control of the phone layout is at least a finger's 44 px (docs/paseo-ui.md "Touch targets"): the export,
       # screen by screen on a 390 px touch phone against a stand-in for pigeon; a failed run's screenshots, the small
       # controls outlined, are the artifact touch-targets

@@ -14,11 +14,15 @@ appId: ${APP_ID}
       visible:
         id: "yyc-sign-in"
     commands:
-      - tapOn:
-          id: "yyc-sign-in"
-      - extendedWaitUntil:
-          visible: ".*Wants to Use.*"
-          timeout: 30000
+      - waitForAnimationToEnd
+      - retry:
+          maxRetries: 2
+          commands:
+            - tapOn:
+                id: "yyc-sign-in"
+            - extendedWaitUntil:
+                visible: ".*Wants to Use.*"
+                timeout: 45000
       - tapOn:
           text: "Continue"
           retryTapIfNoChange: false

@@ -1,7 +1,7 @@
 import { Alert } from "@/components/ui/alert";
 import { TOUCH_TARGET, touchSize } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useState, useCallback, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import {
   View,
   Text,
@@ -20,6 +20,7 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import type { EditingTextInputHandle } from "@/components/ui/text-input/types";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { useRowAnchor } from "@/agent-stream/row-anchor";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
@@ -474,6 +475,45 @@ export function QuestionFormCard({
   const otherInputRef = useRef<EditingTextInputHandle | null>(null);
   const [respondingAction, setRespondingAction] = useState<"submit" | "dismiss" | null>(null);
   const [activeQuestionIndex, setActiveQuestionIndex] = useState(0);
+  const rowAnchor = useRowAnchor();
+  const tapAnchorHeldRef = useRef(false);
+  const tapAnchorReleaseRafRef = useRef<number | null>(null);
+
+  const releaseTapAnchorNow = useCallback(() => {
+    if (tapAnchorReleaseRafRef.current !== null) {
+      cancelAnimationFrame(tapAnchorReleaseRafRef.current);
+      tapAnchorReleaseRafRef.current = null;
+    }
+    if (tapAnchorHeldRef.current) {
+      tapAnchorHeldRef.current = false;
+      rowAnchor?.endAnchor();
+    }
+  }, [rowAnchor]);
+
+  const beginTapAnchorForStepChange = useCallback(() => {
+    if (!rowAnchor) return;
+    if (tapAnchorReleaseRafRef.current !== null) {
+      cancelAnimationFrame(tapAnchorReleaseRafRef.current);
+      tapAnchorReleaseRafRef.current = null;
+    }
+    if (!tapAnchorHeldRef.current) {
+      tapAnchorHeldRef.current = true;
+      rowAnchor.beginAnchor({ userTap: true });
+    }
+    // Hold across two frames so EaseHeight's coalesced onLayout resize can take over the anchor
+    // when the next question's height differs, or cleanly release when the height is unchanged.
+    tapAnchorReleaseRafRef.current = requestAnimationFrame(() => {
+      tapAnchorReleaseRafRef.current = requestAnimationFrame(() => {
+        tapAnchorReleaseRafRef.current = null;
+        if (tapAnchorHeldRef.current) {
+          tapAnchorHeldRef.current = false;
+          rowAnchor.endAnchor();
+        }
+      });
+    });
+  }, [rowAnchor]);
+
+  useEffect(() => () => releaseTapAnchorNow(), [releaseTapAnchorNow]);
 
   const toggleOption = useCallback(
     (qIndex: number, optIndex: number, multiSelect: boolean) => {
@@ -505,10 +545,14 @@ export function QuestionFormCard({
       // choice was never on screen (no hover, the finger over the option), so the next question seemed to come by
       // itself. A pointer has hover, which shows the option before the click.
       if (!isMobile && !multiSelect && next.size > 0 && qIndex === activeQuestionIndex && questions) {
-        setActiveQuestionIndex(Math.min(qIndex + 1, questions.length - 1));
+        const nextIndex = Math.min(qIndex + 1, questions.length - 1);
+        if (nextIndex !== activeQuestionIndex) {
+          beginTapAnchorForStepChange();
+          setActiveQuestionIndex(nextIndex);
+        }
       }
     },
-    [activeQuestionIndex, isMobile, questions, selections],
+    [activeQuestionIndex, beginTapAnchorForStepChange, isMobile, questions, selections],
   );
 
   const setOtherText = useCallback(
@@ -579,9 +623,14 @@ export function QuestionFormCard({
     });
   }, [questions, isResponding, onRespond, otherTexts, permission.request.input, selections]);
 
-  const handleSelectQuestion = useCallback((index: number) => {
-    setActiveQuestionIndex(index);
-  }, []);
+  const handleSelectQuestion = useCallback(
+    (index: number) => {
+      if (index === resolvedActiveQuestionIndex) return;
+      beginTapAnchorForStepChange();
+      setActiveQuestionIndex(index);
+    },
+    [beginTapAnchorForStepChange, resolvedActiveQuestionIndex],
+  );
 
   const navIsAnswered = useCallback(
     (qIndex: number) =>
@@ -592,11 +641,19 @@ export function QuestionFormCard({
   const handlePrimaryAction = useCallback(() => {
     if (!isLastQuestion) {
       if (!activeQuestionAnswered || isResponding) return;
+      beginTapAnchorForStepChange();
       setActiveQuestionIndex((index) => Math.min(index + 1, (questions?.length ?? 1) - 1));
       return;
     }
     handleSubmit();
-  }, [activeQuestionAnswered, handleSubmit, isLastQuestion, isResponding, questions?.length]);
+  }, [
+    activeQuestionAnswered,
+    beginTapAnchorForStepChange,
+    handleSubmit,
+    isLastQuestion,
+    isResponding,
+    questions?.length,
+  ]);
 
   const dismissButtonStyle = useCallback(
     ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -689,12 +746,12 @@ export function QuestionFormCard({
       </View>
 
       {activeQuestion ? (
-        <View key={activeQuestion.question} style={styles.questionBlock}>
+        <View style={styles.questionBlock}>
           {activeQuestion.options.length > 0 ? (
             <View style={styles.optionsWrap} {...optionsGroupAccessibility}>
               {activeQuestion.options.map((opt, optIndex) => (
                 <QuestionOptionRow
-                  key={opt.label}
+                  key={optIndex}
                   qIndex={resolvedActiveQuestionIndex}
                   optIndex={optIndex}
                   option={opt}
@@ -714,6 +771,7 @@ export function QuestionFormCard({
                   onToggle={toggleOption}
                 >
                   <QuestionOtherInput
+                    key={resolvedActiveQuestionIndex}
                     qIndex={resolvedActiveQuestionIndex}
                     inputRef={otherInputRef}
                     accessibilityLabel={activeQuestion.question}
@@ -733,6 +791,7 @@ export function QuestionFormCard({
           ) : null}
           {showTextInput && !hasOtherOption ? (
             <QuestionOtherInput
+              key={resolvedActiveQuestionIndex}
               qIndex={resolvedActiveQuestionIndex}
               inputRef={otherInputRef}
               accessibilityLabel={activeQuestion.question}
@@ -809,7 +868,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[1],
-    flex: 1,
   },
   questionText: {
     flex: 1,

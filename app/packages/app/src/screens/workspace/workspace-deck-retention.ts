@@ -1,6 +1,7 @@
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
 export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = 10;
+export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES_NATIVE = 3;
 export const WORKSPACE_DECK_INACTIVE_TTL_MS = 10 * 60 * 1000;
 
 export interface RetainedWorkspaceSelection {
@@ -9,7 +10,9 @@ export interface RetainedWorkspaceSelection {
 }
 
 export function resolveWorkspaceDeckRetentionLimit(input: { isNative: boolean }): number {
-  return input.isNative ? 1 : WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES;
+  return input.isNative
+    ? WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES_NATIVE
+    : WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES;
 }
 
 interface ReconcileRetainedWorkspaceSelectionsInput {
