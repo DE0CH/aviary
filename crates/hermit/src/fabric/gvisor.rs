@@ -125,7 +125,7 @@ pub struct Gvisor {
     pub(crate) gateway_image: Arc<Mutex<Option<String>>>,
     /// The configured image digest once it was seen in the image bucket ([`Fabric::image_ready`])
     pub(crate) published: Mutex<Option<String>>,
-    /// Per-(subnet, instance_type) Spot rebalance cooldowns (Priority 1E Phase 2).
+    /// Per-(`subnet`, `instance_type`) Spot rebalance cooldowns (Priority 1E Phase 2).
     pub(crate) spot_cooldowns: Mutex<crate::fabric::infra_pool::SpotCooldowns>,
     /// Prometheus error counter for active-sandbox pauses > 1 s (live migration / Spot evacuation).
     pub(crate) long_pauses: prometheus_client::metrics::counter::Counter,

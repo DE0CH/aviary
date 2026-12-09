@@ -454,7 +454,7 @@ pub fn user_data(
     ud
 }
 
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
     core: &Core,
@@ -522,24 +522,23 @@ async fn run_instance(
                 }
             }
         }
-        match spot_res {
-            Some(res) => res,
-            None => {
-                market = "on-demand";
-                spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
-                let ov = ec2::LaunchOverrides {
-                    subnet_id: Some(chosen_subnet.as_str()),
-                    instance_type: chosen_type.as_deref(),
-                };
-                tracing::warn!(
-                    host = %p.name,
-                    subnet = %chosen_subnet,
-                    reason = spot_fallback.as_deref().unwrap_or("unknown"),
-                    "all Spot candidates failed or cooled down; falling back to on-demand"
-                );
-                ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
-                    .await
-            }
+        if let Some(res) = spot_res {
+            res
+        } else {
+            market = "on-demand";
+            spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
+            let ov = ec2::LaunchOverrides {
+                subnet_id: Some(chosen_subnet.as_str()),
+                instance_type: chosen_type.as_deref(),
+            };
+            tracing::warn!(
+                host = %p.name,
+                subnet = %chosen_subnet,
+                reason = spot_fallback.as_deref().unwrap_or("unknown"),
+                "all Spot candidates failed or cooled down; falling back to on-demand"
+            );
+            ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
+                .await
         }
     } else {
         let ov = ec2::LaunchOverrides {

@@ -533,6 +533,7 @@ async fn heartbeat(
 /// 13.4 step 3: every reachable host's `ready` rows with no live claim and no `migrating_to` that it does not list
 /// (or lists with `alive: false`) are lost `vanished`. Only rows ready before the heartbeat was asked count, and
 /// none moved since (a heartbeat taken before a row became ready or moved cannot list it).
+#[allow(clippy::too_many_lines)]
 async fn vanished(
     g: &Gvisor,
     core: &Arc<Core>,
