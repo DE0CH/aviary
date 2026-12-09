@@ -3068,11 +3068,10 @@ async fn thaw_takeover_adopts_already_running_sandbox() {
 
     // Simulate Pod A having already finished `sandboxd` thaw (sandbox running + supervisor ready) before dying, while
     // the database row is still in `starting / creating` with `frozen` set.
-    rig.fleet.supervisor_for(&spec).await;
     rig.fleet.sim(&a).sandboxes.lock().unwrap().insert(
         name.clone(),
         OnHost {
-            spec,
+            spec: spec.clone(),
             state: HostState::Running,
             alive: Some(true),
             sending: false,
@@ -3110,6 +3109,7 @@ async fn thaw_takeover_adopts_already_running_sandbox() {
         )
         .await
         .unwrap();
+    rig.fleet.supervisor_for(&spec).await;
 
     // Pod B takes over the `start` task, calls `client.thaw`, receives 409 `is already here`, adopts it, and reaches Ready.
     let claim = ::hermit::tasks::take(r.core(), id, ::hermit::tasks::Kind::Start)
