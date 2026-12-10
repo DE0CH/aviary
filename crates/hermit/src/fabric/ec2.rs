@@ -44,7 +44,7 @@ pub fn is_spot_fallback_error(code: &str) -> bool {
 }
 
 /// Optional per-launch overrides for multi-AZ subnet and diversified instance-type Spot selection.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOverrides<'a> {
     pub subnet_id: Option<&'a str>,
     pub security_group_id: Option<&'a str>,

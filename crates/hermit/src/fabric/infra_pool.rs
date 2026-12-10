@@ -971,7 +971,7 @@ mod tests {
             _user_data: &'a str,
             _tags: &'a [(String, String)],
             _spot: bool,
-        ) -> ec2::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
+        ) -> crate::fabric::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
             Box::pin(async { unreachable!("check_aws_launches must only use dry_run_instance_with") })
         }
 
@@ -982,7 +982,7 @@ mod tests {
             _tags: &'a [(String, String)],
             spot: bool,
             overrides: ec2::LaunchOverrides<'a>,
-        ) -> ec2::Fut<'a, Result<(), ec2::Ec2Error>> {
+        ) -> crate::fabric::Fut<'a, Result<(), ec2::Ec2Error>> {
             self.calls.lock().unwrap().push((
                 template.to_owned(),
                 overrides.subnet_id.map(ToOwned::to_owned),
@@ -1003,18 +1003,22 @@ mod tests {
             })
         }
 
-        fn terminate<'a>(&'a self, _ids: &'a [String]) -> ec2::Fut<'a, Result<(), ec2::Ec2Error>> {
+        fn terminate<'a>(&'a self, _ids: &'a [String]) -> crate::fabric::Fut<'a, Result<(), ec2::Ec2Error>> {
             Box::pin(async { Ok(()) })
         }
 
         fn describe<'a>(
             &'a self,
             _tags: &'a [(String, String)],
-        ) -> ec2::Fut<'a, Result<Vec<ec2::Instance>, ec2::Ec2Error>> {
+        ) -> crate::fabric::Fut<'a, Result<Vec<ec2::Instance>, ec2::Ec2Error>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn has_object<'a>(&'a self, _bucket: &'a str, _key: &'a str) -> ec2::Fut<'a, Result<bool, ec2::Ec2Error>> {
+        fn has_object<'a>(
+            &'a self,
+            _bucket: &'a str,
+            _key: &'a str,
+        ) -> crate::fabric::Fut<'a, Result<bool, ec2::Ec2Error>> {
             Box::pin(async { Ok(true) })
         }
     }
