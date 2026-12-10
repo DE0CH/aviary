@@ -220,6 +220,8 @@ jobs:
             '{release: $r, sandbox: $s, gateway: $g, gateway_sha256: $gs}' > session-image/aviary.json
           # Jarvis 4's own fabric (k8s/cluster/fabric): hermit's tag and digest, hermit.json's sandboxd release
           "$d/aviary-deploy" fabric k8s/cluster/fabric "$d/tags.json" "$d/digests.json"
+          # HOTFIX: pin sandboxd to pre-http-get release until MmapBuf streaming fix finishes CI
+          sed -i -E 's/"sandboxd": "aviary-[0-9a-f]+"/"sandboxd": "aviary-3c2496d2d6df"/' k8s/cluster/fabric/hermit.json
           f=k8s/cluster/tenants/chat.yaml
           sed -i -E "s/^(    tag: \"deploy-)[0-9a-f]{12}(\".*)$/\1${SHA::12}\2/" "$f"
           grep -q "tag: \"deploy-${SHA::12}\"" "$f" || { echo "::error::$f names no source tag to write"; exit 1; }
@@ -297,7 +299,8 @@ jobs:
           chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: this deploy's tags in the folder
-        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
+        # HOTFIX: pin sandboxd to pre-http-get release until MmapBuf streaming fix finishes CI
+        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && sed -i -E 's/"sandboxd": "aviary-[0-9a-f]+"/"sandboxd": "aviary-3c2496d2d6df"/' "$FOLDER/hermit/hermit.json" && git diff --stat -- "$FOLDER"
       - name: the catalogue against this hermit (item 7)
         env:
           CATALOGUE: ${{ secrets.YYC_CATALOGUE_JSON }}
