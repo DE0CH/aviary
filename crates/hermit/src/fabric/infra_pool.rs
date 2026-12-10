@@ -959,9 +959,11 @@ mod tests {
         assert!(m.contains(&("subnet-1b", Some("c6id.xlarge"), false)));
     }
 
+    type DryRunCall = (String, Option<String>, Option<String>, Option<String>, bool);
+
     struct DryRunFakeEc2 {
         fail_on_subnet: Option<String>,
-        calls: std::sync::Mutex<Vec<(String, Option<String>, Option<String>, Option<String>, bool)>>,
+        calls: std::sync::Mutex<Vec<DryRunCall>>,
     }
 
     impl ec2::Ec2 for DryRunFakeEc2 {
@@ -1052,13 +1054,15 @@ mod tests {
         };
         let checked = check_aws_launches(&ok_ec2, &aws).await.expect("all dry-runs pass");
         assert_eq!(checked, 4);
-        let calls = ok_ec2.calls.lock().unwrap();
-        assert!(calls.iter().any(|c| c.1.is_none() && c.2.is_none() && c.4));
-        assert!(
-            calls
-                .iter()
-                .any(|c| c.1.as_deref() == Some("subnet-1b") && c.2.as_deref() == Some("sg-123") && c.4)
-        );
+        {
+            let calls = ok_ec2.calls.lock().unwrap();
+            assert!(calls.iter().any(|c| c.1.is_none() && c.2.is_none() && c.4));
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c.1.as_deref() == Some("subnet-1b") && c.2.as_deref() == Some("sg-123") && c.4)
+            );
+        }
 
         let bad_ec2 = DryRunFakeEc2 {
             fail_on_subnet: Some("subnet-1b".into()),
