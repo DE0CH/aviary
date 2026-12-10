@@ -9,7 +9,7 @@ use hermit_api::error::{self, ApiError, codes};
 use hermit_api::people::normalise_email;
 use hermit_api::sandbox::{
     ConversationReleaseReason, PutSandbox, PutSandboxRequest, ReleaseCode, ReleaseReason, ReleaseSandboxReply,
-    ReleaseSandboxRequest, SandboxState,
+    ReleaseSandboxRequest, RestartSandboxReply, SandboxState,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -453,6 +453,39 @@ pub async fn release_conversation(
     Ok(ReleaseSandboxReply {
         released: 1,
         sandbox: Some(now.to_sandbox()),
+    })
+}
+
+/// `POST /v1/conversations/{cid}/sandbox/restart`: force-release any live/frozen container and start a fresh one,
+/// preserving `/workspace` and conversation history.
+///
+/// # Errors
+/// 503 `unavailable` or any error from [`put`].
+pub async fn restart_conversation(
+    core: &Arc<Core>,
+    cid: Uuid,
+    body: &PutSandboxRequest,
+) -> Result<RestartSandboxReply, ApiError> {
+    let released = if let Some(row) = db::latest_of(&core.pool, cid)
+        .await
+        .or_503()?
+        .filter(SandboxRow::is_live)
+    {
+        request(core, row.id, ReleaseReason::Requested, true, Some("api restart".into()))
+            .await
+            .or_503()?;
+        wait_row(core, cid, row.id, core.timings.put_release_wait, |r| {
+            r.status == SandboxState::Gone
+        })
+        .await;
+        1
+    } else {
+        0
+    };
+    let fresh = put(core, cid, body).await?;
+    Ok(RestartSandboxReply {
+        released,
+        sandbox: fresh.into_sandbox(),
     })
 }
 

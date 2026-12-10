@@ -123,6 +123,37 @@ async fn keep_context_window(tx: &Tx<'_>, conversation: Uuid, usage: Option<&Val
     Ok(())
 }
 
+/// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`), enqueues a clean sandbox recycle so the
+/// next turn starts in a fresh container while preserving `/workspace` and conversation history.
+async fn record_failure(tx: &Tx<'_>, turn: &Turn, code: Option<&str>, detail: Option<&str>) -> Result<()> {
+    if code == Some("run.oom") {
+        tracing::error!(
+            conversation = %turn.conversation,
+            turn = %turn.id,
+            code = "run.oom",
+            detail = detail.unwrap_or(""),
+            "turn failed due to tier-2 sandbox OOM; scheduling clean sandbox recycle"
+        );
+        crate::jobs::outbox::enqueue(
+            tx,
+            &crate::jobs::outbox::Item::ReleaseSandbox {
+                conversation_id: turn.conversation,
+                reason: hermit_api::sandbox::ConversationReleaseReason::Requested,
+            },
+        )
+        .await?;
+    } else {
+        tracing::warn!(
+            conversation = %turn.conversation,
+            turn = %turn.id,
+            code = code.unwrap_or(""),
+            detail = detail.unwrap_or(""),
+            "turn failed"
+        );
+    }
+    Ok(())
+}
+
 /// Ends `turn` (not ended yet; its conversation is locked by the caller, owned by `person`).
 ///
 /// # Errors
@@ -141,13 +172,7 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
         .as_ref()
         .map(|e| e.detail.clone().unwrap_or_else(|| e.message.clone()));
     if ending.outcome == TurnOutcome::Failed {
-        tracing::warn!(
-            conversation = %turn.conversation,
-            turn = %turn.id,
-            code = code.as_deref().unwrap_or(""),
-            detail = detail.as_deref().unwrap_or(""),
-            "turn failed"
-        );
+        record_failure(tx, turn, code.as_deref(), detail.as_deref()).await?;
     }
     tx.execute(
         "update turns set state = $2, ended_at = now(), end_seq = $3, error_code = $4, error_detail = $5,

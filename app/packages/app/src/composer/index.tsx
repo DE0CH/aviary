@@ -351,6 +351,13 @@ const HarnessHandoffStrip = lazyArea(
   (module) => module.HarnessHandoffStrip,
   null,
 );
+// The /workspace disk quota banner shows only when a quota/ENOSPC error occurs, keeping it out of the entry bundle.
+const WorkspaceQuotaBanner = lazyArea(
+  "workspace-quota-banner",
+  () => import("@/yyc/workspace-quota-banner"),
+  (module) => module.WorkspaceQuotaBanner,
+  null,
+);
 // The forge's brand icon in the attach menu (only where the server searches a forge; never in YYC) is its own chunk
 const ForgeBrandIcon = lazyArea(
   "forge-icon",
@@ -2834,6 +2841,9 @@ function ComposerContentImpl({
             {isFullscreen ? null : queueList}
             {!isFullscreen && hasAgent ? (
               <HarnessHandoffStrip serverId={serverId} agentId={agentId} />
+            ) : null}
+            {!isFullscreen && hasAgent ? (
+              <WorkspaceQuotaBanner serverId={serverId} agentId={agentId} />
             ) : null}
             {!isFullscreen && sendErrorNode}
 

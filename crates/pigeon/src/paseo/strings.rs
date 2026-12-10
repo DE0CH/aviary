@@ -172,8 +172,8 @@ impl Locale {
                 self.pick("這次回覆失敗，請再試一次。", "The reply failed. Please try again.")
             }
             C::RunOom => self.pick(
-                "這次工作用盡了電腦的記憶體，回覆未能完成。請把工作拆細一點再試。",
-                "This task ran out of the computer's memory, so the reply is incomplete. Please try a smaller step.",
+                "記憶體不足 — 沙盒已自動重新啟動，工作區與對話紀錄保持完整。",
+                "Out of memory — sandbox restarted cleanly · Workspace & history intact.",
             ),
             C::StopForced => self.pick("已停止回覆。", "The reply was stopped."),
             C::ModelBudget => self.budget(),

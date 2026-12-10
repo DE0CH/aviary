@@ -39,8 +39,8 @@ use crate::ops::SnapshotQuery;
 use crate::people::{People, Person, WarmReply, WarmRequest};
 use crate::routes;
 use crate::sandbox::{
-    FreezeSandboxRequest, PutSandbox, PutSandboxRequest, ReleaseSandboxReply, ReleaseSandboxRequest, Sandbox,
-    SandboxEvents, SandboxEventsQuery, SandboxQuery, SnapshotReply,
+    FreezeSandboxRequest, PutSandbox, PutSandboxRequest, ReleaseSandboxReply, ReleaseSandboxRequest,
+    RestartSandboxReply, Sandbox, SandboxEvents, SandboxEventsQuery, SandboxQuery, SnapshotReply,
 };
 use crate::sandbox_surface::{ActivityReply, ActivityReport, SandboxSelf, SecretKeys, SecretValue};
 use crate::token::{TokenKeys, TokenLiveness};
@@ -227,6 +227,16 @@ pub trait Server: Send + Sync + 'static {
         cid: Uuid,
         body: ReleaseSandboxRequest,
     ) -> impl Future<Output = Answer<ReleaseSandboxReply>> + Send {
+        unsupported()
+    }
+    /// 202: API-only clean container restart (releases any live/frozen sandbox and starts a fresh one while
+    /// preserving `/workspace` and conversation history).
+    fn restart_sandbox(
+        &self,
+        ctx: Ctx,
+        cid: Uuid,
+        body: PutSandboxRequest,
+    ) -> impl Future<Output = Answer<RestartSandboxReply>> + Send {
         unsupported()
     }
     /// 202.
@@ -704,6 +714,13 @@ fn routes_of<S: Server>() -> Router<Arc<S>> {
             post(|State(s): St<S>, c: Req, p: P<Uuid>, b: B| async move {
                 let r = async { s.release_sandbox(ctx!(c, r::SANDBOX_RELEASE), path(p)?, body(b)?).await }.await;
                 reply(200, r)
+            }),
+        )
+        .route(
+            r::SANDBOX_RESTART,
+            post(|State(s): St<S>, c: Req, p: P<Uuid>, b: B| async move {
+                let r = async { s.restart_sandbox(ctx!(c, r::SANDBOX_RESTART), path(p)?, body(b)?).await }.await;
+                reply(202, r)
             }),
         )
         .route(

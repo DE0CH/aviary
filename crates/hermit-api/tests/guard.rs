@@ -129,7 +129,7 @@ async fn the_rules_and_the_router_name_the_same_routes() {
         assert!(!r.callers.is_empty(), "{} {}", r.method, r.route);
     }
     let constants = route_constants();
-    assert_eq!(constants.len(), 39, "{constants:?}");
+    assert_eq!(constants.len(), 40, "{constants:?}");
     for (_, route) in &rules {
         assert!(constants.iter().any(|c| c == route), "{route} is not a route constant");
     }

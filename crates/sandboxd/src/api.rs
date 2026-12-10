@@ -634,6 +634,11 @@ fn host(app: &App, w: &mut W, sc: &mut Scratch) -> Res<()> {
     w.ku64("memTotal", total)
         .ku64("memAvailable", avail)
         .ku64("reserveMemory", if cfg.gateway { total } else { cfg.reserve_memory });
+    if !cfg.gateway
+        && let Some((disk_total, disk_free)) = storage::scratch_disk_usage()
+    {
+        w.ku64("diskTotalBytes", disk_total).ku64("diskFreeBytes", disk_free);
+    }
     // SAFETY: sysconf has no memory arguments.
     let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as u64;
     w.ku64("cpus", cpus);

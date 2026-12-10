@@ -262,6 +262,15 @@ impl GuardHost for GuardLink {
     fn claude_pid(&self) -> Option<i32> {
         self.agent.claude_pid()
     }
+    fn harness_core_pids(&self, procs: &[memguard::ProcInfo]) -> Vec<i32> {
+        let Some(root) = self.agent.claude_pid() else {
+            return Vec::new();
+        };
+        self.agent.active_harness().map_or_else(
+            || vec![root],
+            |h| crate::harness::adapter(h).collect_core_pids(root, procs),
+        )
+    }
     fn kill(&self, pid: i32) {
         // SAFETY: kill(2) has no memory effects.
         #[allow(unsafe_code)]

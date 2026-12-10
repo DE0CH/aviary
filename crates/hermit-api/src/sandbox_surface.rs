@@ -19,6 +19,8 @@ use crate::wire::wire_enum;
 pub struct SandboxSelf {
     pub sandbox: SelfSandbox,
     pub control: Control,
+    /// Harness-agnostic agent config (wire field stays `claude` for rolling compatibility; accepts `agent` too).
+    #[serde(alias = "agent")]
     pub claude: Claude,
     pub title: Title,
     /// Further variables every process the agent starts must have; applied unchanged, never interpreted. Keys are
@@ -146,6 +148,9 @@ pub struct Control {
     /// SHA-256 hex of each control token hermit may present (a list so a rotation can overlap).
     pub token_sha256: Vec<String>,
 }
+
+/// Harness-agnostic alias for [`Claude`].
+pub type AgentConfig = Claude;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

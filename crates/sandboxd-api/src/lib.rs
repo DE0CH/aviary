@@ -166,6 +166,12 @@ pub struct Host {
     pub mem_available: u64,
     /// Memory kept for the host itself (a gateway reports all of it: no room for sandboxes), bytes.
     pub reserve_memory: u64,
+    /// Total bytes on `/var/lib/sbx/scratch` (`NVMe`), when present (absent on gateway or older sandboxd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    /// Available bytes on `/var/lib/sbx/scratch` (`NVMe`), when present (absent on gateway or older sandboxd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_bytes: Option<u64>,
     /// Online CPUs.
     pub cpus: u64,
     /// The 1, 5 and 15 minute load averages.

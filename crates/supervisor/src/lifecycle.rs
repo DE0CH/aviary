@@ -124,6 +124,10 @@ pub trait Agent: Send + Sync + 'static {
     fn generation(&self) -> Option<Generation>;
     /// Claude Code's main pid (the memory guard's last resort).
     fn claude_pid(&self) -> Option<i32>;
+    /// Which harness the live generation is running, for adapter-specific process protection.
+    fn active_harness(&self) -> Option<crate::harness::Harness> {
+        None
+    }
     /// A forced release during a turn: interrupt it (at most 15 s, by `deadline`) so the transcript ends cleanly,
     /// report it `failed` with `{"code": "sandbox.lost", "message": "released: <reason>"}`, stop tasks.
     fn end_turn(&self, reason: String, deadline: Instant) -> BoxFuture<'_, ()>;

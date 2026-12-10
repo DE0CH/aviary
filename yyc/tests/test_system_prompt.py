@@ -120,6 +120,15 @@ class ProjectMemorySkill(unittest.TestCase):
         self.assertIn("/project", rules)
         self.assertIn("project-memory", rules)
 
+    def test_sandbox_rules_document_post_turn_pause_and_persistence(self):
+        with open(os.path.join(HERMIT, "sandbox-rules.md"), encoding="utf-8") as f:
+            rules = " ".join(f.read().split())
+        self.assertIn(
+            "The sandbox pauses right after each turn: only `/workspace` (and `/project`) persists across turns; "
+            "`/tmp`, installed packages, background processes, and RAM reset unless you explicitly use Time Machine.",
+            rules,
+        )
+
     def test_projects_feature_enabled_in_hermit_config(self):
         import json
 

@@ -104,6 +104,12 @@ pub struct HostInfo {
     pub boot_id: String,
     pub gvisor_release: String,
     pub mem_available: Option<u64>,
+    /// Total bytes on the host's `/var/lib/sbx/scratch` `NVMe` filesystem (`None` on gateway / older sandboxd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    /// Available bytes on the host's `/var/lib/sbx/scratch` `NVMe` filesystem (`None` on gateway / older sandboxd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_bytes: Option<u64>,
     pub load_avg: Vec<f64>,
     pub uptime_s: Option<f64>,
     /// wg0's peer count.
@@ -169,6 +175,8 @@ impl HostInfo {
             boot_id: h.boot_id.clone(),
             gvisor_release: h.gvisor_release.clone(),
             mem_available: Some(h.mem_available),
+            disk_total_bytes: h.disk_total_bytes,
+            disk_free_bytes: h.disk_free_bytes,
             load_avg: h.load_avg.clone(),
             uptime_s: Some(h.uptime_s),
             peers: h.peers.len(),
@@ -430,13 +438,36 @@ impl Sizing {
         u32::try_from(memory.div_ceil(self.memory.max(1)).max(1)).unwrap_or(u32::MAX)
     }
 
-    /// Short of memory: `memAvailable < minAvailableMemory`.
+    /// Maximum `NVMe` utilization percentage allowed before rejecting new placements on a host.
+    pub const MAX_NVME_USED_PCT: u64 = 88;
+    /// Minimum free `NVMe` bytes required on `/var/lib/sbx/scratch` to accept a new placement (20 GiB).
+    pub const MIN_NVME_FREE_BYTES: u64 = 20 << 30;
+
+    /// Short of host `NVMe` scratch space: `>= 88%` used or `< 20 GiB` free.
+    #[must_use]
+    pub fn disk_under_pressure(h: &HostRow) -> bool {
+        let Some(info) = h.info.as_ref() else {
+            return false;
+        };
+        let (Some(total), Some(free)) = (info.disk_total_bytes, info.disk_free_bytes) else {
+            return false;
+        };
+        if total == 0 {
+            return false;
+        }
+        let used = total.saturating_sub(free);
+        free < Self::MIN_NVME_FREE_BYTES
+            || u128::from(used) * 100 >= u128::from(total) * u128::from(Self::MAX_NVME_USED_PCT)
+    }
+
+    /// Short of memory (`memAvailable < minAvailableMemory`) or host `NVMe` scratch headroom.
     #[must_use]
     pub fn under_pressure(&self, h: &HostRow) -> bool {
         h.info
             .as_ref()
             .and_then(|i| i.mem_available)
             .is_some_and(|a| a < self.min_available)
+            || Self::disk_under_pressure(h)
     }
 }
 
@@ -530,6 +561,43 @@ mod tests {
         };
         assert!(!s.under_pressure(&row("a", 8 * GIB, None, Some(ok))));
         assert!(!s.under_pressure(&row("a", 8 * GIB, None, None)));
+
+        // NVMe scratch headroom: >= 88% used or < 20 GiB free blocks new placement
+        let high_pct = HostInfo {
+            mem_available: Some(4 * GIB),
+            disk_total_bytes: Some(220 * GIB),
+            disk_free_bytes: Some(25 * GIB), // ~88.6% used
+            ..HostInfo::default()
+        };
+        assert!(Sizing::disk_under_pressure(&row(
+            "a",
+            8 * GIB,
+            None,
+            Some(high_pct.clone())
+        )));
+        assert!(s.under_pressure(&row("a", 8 * GIB, None, Some(high_pct))));
+
+        let low_free = HostInfo {
+            mem_available: Some(4 * GIB),
+            disk_total_bytes: Some(100 * GIB),
+            disk_free_bytes: Some(18 * GIB), // < 20 GiB free
+            ..HostInfo::default()
+        };
+        assert!(Sizing::disk_under_pressure(&row("a", 8 * GIB, None, Some(low_free))));
+
+        let healthy_disk = HostInfo {
+            mem_available: Some(4 * GIB),
+            disk_total_bytes: Some(220 * GIB),
+            disk_free_bytes: Some(60 * GIB), // ~72.7% used, 60 GiB free
+            ..HostInfo::default()
+        };
+        assert!(!Sizing::disk_under_pressure(&row(
+            "a",
+            8 * GIB,
+            None,
+            Some(healthy_disk.clone())
+        )));
+        assert!(!s.under_pressure(&row("a", 8 * GIB, None, Some(healthy_disk))));
     }
 
     /// Ported from `vm.test.ts` ("pick: the fullest AWS host"; the hub-first rule is gone, 13.3).

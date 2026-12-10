@@ -4566,6 +4566,10 @@ impl Agent for Driver {
         lock(&self.st).live.as_ref().map(|g| g.pid)
     }
 
+    fn active_harness(&self) -> Option<Harness> {
+        lock(&self.st).live.as_ref().map(|g| g.harness)
+    }
+
     fn restored(&self) -> bool {
         // set in `attach` right before `restore` runs, with no await between them
         self.ctx.get().is_some()

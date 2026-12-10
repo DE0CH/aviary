@@ -28,10 +28,17 @@ pub struct Proc {
     root: PathBuf,
 }
 
+/// Minimum aggregated RSS for a Tier-1 tool-call process group (`pgid > 1`) before falling back to Tier-2.
+pub const MIN_GROUP_VICTIM_RSS: u64 = 16 * 1024 * 1024;
+
+/// Tier-0 control-plane process names that must never be killed.
+const TIER0_COMMS: &[&str] = &["supervisor", "supervisor-keep", "fusermount", "fusermount3"];
+
 /// One process as the guard sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: i32,
+    pub ppid: i32,
     pub pgid: i32,
     pub comm: String,
     pub rss: u64,
@@ -66,13 +73,24 @@ pub fn parse_host_mem(text: &str) -> Option<HostMem> {
     })
 }
 
+/// Parses `(ppid, pgrp)` (fields 4 and 5) from `/proc/<pid>/stat`.
+/// `comm` is enclosed in parentheses and may contain spaces or parentheses, so locate the last `')'`.
+#[must_use]
+pub fn parse_stat_ppid_pgid(stat: &str) -> Option<(i32, i32)> {
+    let after = stat.rsplit_once(')')?.1;
+    // Fields after ')': 0=state, 1=ppid, 2=pgrp.
+    let mut fields = after.split_whitespace();
+    let _state = fields.next()?;
+    let parent = fields.next()?.parse().ok()?;
+    let pgid = fields.next()?.parse().ok()?;
+    Some((parent, pgid))
+}
+
 /// Parses the process group ID (field 5, `pgrp`) from `/proc/<pid>/stat`.
 /// `comm` is enclosed in parentheses and may contain spaces or parentheses, so locate the last `')'`.
 #[must_use]
 pub fn parse_stat_pgid(stat: &str) -> Option<i32> {
-    let after = stat.rsplit_once(')')?.1;
-    // Fields after ')': 0=state, 1=ppid, 2=pgrp.
-    after.split_whitespace().nth(2)?.parse().ok()
+    parse_stat_ppid_pgid(stat).map(|(_, pgid)| pgid)
 }
 
 /// `/proc/meminfo`'s two numbers, in bytes.
@@ -146,11 +164,17 @@ impl Proc {
                 let comm = std::fs::read_to_string(self.root.join(pid.to_string()).join("comm"))
                     .map(|s| s.trim_end().to_owned())
                     .unwrap_or_default();
-                let pgid = std::fs::read_to_string(self.root.join(pid.to_string()).join("stat"))
+                let (parent, pgid) = std::fs::read_to_string(self.root.join(pid.to_string()).join("stat"))
                     .ok()
-                    .and_then(|s| parse_stat_pgid(&s))
-                    .unwrap_or(0);
-                Some(ProcInfo { pid, pgid, comm, rss })
+                    .and_then(|s| parse_stat_ppid_pgid(&s))
+                    .unwrap_or((0, 0));
+                Some(ProcInfo {
+                    pid,
+                    ppid: parent,
+                    pgid,
+                    comm,
+                    rss,
+                })
             })
             .collect()
     }
@@ -165,17 +189,26 @@ pub enum KillTarget {
     Group { pid: i32, pgid: i32 },
 }
 
+/// Whether `p` is a Tier-0 control-plane process that must never be killed.
+fn is_tier0(p: &ProcInfo, supervisor: i32) -> bool {
+    p.pid == 1 || p.pid == supervisor || TIER0_COMMS.contains(&p.comm.as_str())
+}
+
 /// Decides whether to SIGKILL the victim's whole process group or only its PID. Never kills a process group shared
-/// with PID 1, the supervisor, or Claude Code's main process.
+/// with PID 1, the supervisor, FUSE mounts, or any Tier-2 protected harness core process.
 #[must_use]
-pub fn choose_kill_target(victim: &ProcInfo, procs: &[ProcInfo], supervisor: i32, claude: Option<i32>) -> KillTarget {
-    if Some(victim.pid) == claude || victim.pgid <= 1 {
+pub fn choose_kill_target_tiered(
+    victim: &ProcInfo,
+    procs: &[ProcInfo],
+    supervisor: i32,
+    harness_core: &[i32],
+) -> KillTarget {
+    if harness_core.contains(&victim.pid) || victim.pgid <= 1 {
         return KillTarget::Process(victim.pid);
     }
-    let pgid_of = |pid: i32| procs.iter().find(|p| p.pid == pid).map_or(0, |p| p.pgid);
-    let shares_protected = pgid_of(1) == victim.pgid
-        || pgid_of(supervisor) == victim.pgid
-        || claude.is_some_and(|c| pgid_of(c) == victim.pgid);
+    let shares_protected = procs
+        .iter()
+        .any(|p| p.pgid == victim.pgid && (is_tier0(p, supervisor) || harness_core.contains(&p.pid)));
     if shares_protected {
         KillTarget::Process(victim.pid)
     } else {
@@ -186,22 +219,79 @@ pub fn choose_kill_target(victim: &ProcInfo, procs: &[ProcInfo], supervisor: i32
     }
 }
 
-/// The guard's choice (5.3): the largest process other than PID 1, the supervisor and Claude Code's main process,
-/// if it is at least 32 MiB; otherwise Claude Code's main process (if known and alive). Never PID 1 or the
-/// supervisor.
+/// Decides whether to SIGKILL the victim's whole process group or only its PID. Never kills a process group shared
+/// with PID 1, the supervisor, or Claude Code's main process.
+#[must_use]
+pub fn choose_kill_target(victim: &ProcInfo, procs: &[ProcInfo], supervisor: i32, claude: Option<i32>) -> KillTarget {
+    let core: Vec<i32> = claude.into_iter().collect();
+    choose_kill_target_tiered(victim, procs, supervisor, &core)
+}
+
+/// Strict 3-tier OOM victim selection:
+/// - **Tier 0 (never kill):** PID 1, `supervisor`, `supervisor-keep`, FUSE mounts.
+/// - **Tier 1 (kill FIRST):** non-Tier-0, non-Tier-2 tool calls & background workers. Processes with an isolated
+///   `pgid > 1` (not shared with Tier-0/Tier-2) are ranked by **aggregated process-group RSS** (`>= 16 MiB`), so a
+///   fork-heavy build (`cargo`/`rustc`/`pytest`) is killed as a group before any harness daemon; ungrouped processes
+///   (`pgid <= 1` or sharing a protected PGID) are ranked individually (`>= 32 MiB`).
+/// - **Tier 2 (last resort ONLY):** `harness_core` (the agent harness root PID + core daemon tree supplied by its
+///   `HarnessAdapter`). Killed only when zero Tier-1 candidates meet the threshold.
+#[must_use]
+pub fn choose_victim_tiered(procs: &[ProcInfo], supervisor: i32, harness_core: &[i32]) -> Option<ProcInfo> {
+    let protected_pgids: std::collections::HashSet<i32> = procs
+        .iter()
+        .filter(|p| p.pgid > 1 && (is_tier0(p, supervisor) || harness_core.contains(&p.pid)))
+        .map(|p| p.pgid)
+        .collect();
+
+    let mut group_rss: std::collections::HashMap<i32, (u64, &ProcInfo)> = std::collections::HashMap::new();
+    let mut best_ungrouped: Option<&ProcInfo> = None;
+
+    for p in procs {
+        if is_tier0(p, supervisor) || harness_core.contains(&p.pid) {
+            continue;
+        }
+        if p.pgid > 1 && !protected_pgids.contains(&p.pgid) {
+            group_rss
+                .entry(p.pgid)
+                .and_modify(|(sum, lead)| {
+                    *sum = sum.saturating_add(p.rss);
+                    if p.rss > lead.rss {
+                        *lead = p;
+                    }
+                })
+                .or_insert((p.rss, p));
+        } else if p.rss >= MIN_VICTIM_RSS && best_ungrouped.is_none_or(|b| p.rss > b.rss) {
+            best_ungrouped = Some(p);
+        }
+    }
+
+    let best_group = group_rss
+        .into_values()
+        .filter(|(sum, _)| *sum >= MIN_GROUP_VICTIM_RSS)
+        .max_by_key(|(sum, lead)| (*sum, lead.rss));
+
+    match (best_group, best_ungrouped) {
+        (Some((g_rss, g_lead)), Some(u)) => {
+            if g_rss >= u.rss {
+                Some(g_lead.clone())
+            } else {
+                Some(u.clone())
+            }
+        }
+        (Some((_, g_lead)), None) => Some(g_lead.clone()),
+        (None, Some(u)) => Some(u.clone()),
+        (None, None) => {
+            let root = *harness_core.first()?;
+            procs.iter().find(|p| p.pid == root).cloned()
+        }
+    }
+}
+
+/// Single-PID wrapper around [`choose_victim_tiered`] for legacy callers and tests.
 #[must_use]
 pub fn choose_victim(procs: &[ProcInfo], supervisor: i32, claude: Option<i32>) -> Option<ProcInfo> {
-    let protected = |p: &ProcInfo| p.pid == 1 || p.pid == supervisor || Some(p.pid) == claude;
-    if let Some(big) = procs
-        .iter()
-        .filter(|p| !protected(p))
-        .max_by_key(|p| p.rss)
-        .filter(|p| p.rss >= MIN_VICTIM_RSS)
-    {
-        return Some(big.clone());
-    }
-    let c = claude?;
-    procs.iter().find(|p| p.pid == c).cloned()
+    let core: Vec<i32> = claude.into_iter().collect();
+    choose_victim_tiered(procs, supervisor, &core)
 }
 
 /// `L`: hermit's memory limit, or `MemTotal` when that is smaller.
@@ -246,8 +336,13 @@ pub struct Kill {
 
 /// What the guard needs from the rest of the supervisor.
 pub trait GuardHost: Send + Sync + 'static {
-    /// Claude Code's main pid, if a generation runs.
+    /// Active harness root PID, if a generation runs.
     fn claude_pid(&self) -> Option<i32>;
+    /// Full Tier-2 protected core PID list for the active harness (root PID + core daemon children supplied by its
+    /// [`crate::harness::HarnessAdapter`]). Defaults to `[claude_pid()]`.
+    fn harness_core_pids(&self, _procs: &[ProcInfo]) -> Vec<i32> {
+        self.claude_pid().into_iter().collect()
+    }
     /// Sends SIGKILL to a single process.
     fn kill(&self, pid: i32);
     /// Sends SIGKILL to a worker process group (`-group`) and the victim PID.
@@ -311,15 +406,15 @@ impl Guard {
         };
         let high = l.saturating_sub(mem_reserve(l));
         if u >= high {
-            let claude = host.claude_pid();
             let procs = self.proc.processes();
-            if let Some(victim) = choose_victim(&procs, self.supervisor, claude) {
-                let target = choose_kill_target(&victim, &procs, self.supervisor, claude);
+            let harness_core = host.harness_core_pids(&procs);
+            if let Some(victim) = choose_victim_tiered(&procs, self.supervisor, &harness_core) {
+                let target = choose_kill_target_tiered(&victim, &procs, self.supervisor, &harness_core);
                 let reclaimed_rss = match target {
                     KillTarget::Process(_) => victim.rss,
                     KillTarget::Group { pgid, .. } => procs
                         .iter()
-                        .filter(|p| p.pgid == pgid && p.pid != 1 && p.pid != self.supervisor && Some(p.pid) != claude)
+                        .filter(|p| p.pgid == pgid && !is_tier0(p, self.supervisor) && !harness_core.contains(&p.pid))
                         .map(|p| p.rss)
                         .sum::<u64>()
                         .max(victim.rss),
@@ -329,7 +424,7 @@ impl Guard {
                     KillTarget::Group { pid, pgid } => host.kill_group(pid, pgid),
                 }
                 let kill = Kill {
-                    claude: Some(victim.pid) == claude,
+                    claude: harness_core.contains(&victim.pid),
                     victim,
                     used: u,
                     limit: l,
@@ -441,10 +536,17 @@ mod tests {
             std::fs::write(d.join("statm"), format!("100000 {} 10 1 0 5 0\n", rss / page_size())).unwrap();
             std::fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
         }
-        fn process_in_group(&self, pid: i32, group: i32, comm: &str, rss: u64) {
+        fn process_with_parent(&self, pid: i32, parent: i32, group: i32, comm: &str, rss: u64) {
             self.process(pid, comm, rss);
             let d = self.root.join(pid.to_string());
-            std::fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 {group} {group} 0 -1 0\n")).unwrap();
+            std::fs::write(
+                d.join("stat"),
+                format!("{pid} ({comm}) S {parent} {group} {group} 0 -1 0\n"),
+            )
+            .unwrap();
+        }
+        fn process_in_group(&self, pid: i32, group: i32, comm: &str, rss: u64) {
+            self.process_with_parent(pid, 1, group, comm, rss);
         }
     }
 
@@ -530,15 +632,24 @@ mod tests {
         let procs = vec![
             ProcInfo {
                 pid: 1,
+                ppid: 0,
                 pgid: 1,
                 comm: "k".into(),
                 rss: 900 * MIB,
             },
             ProcInfo {
                 pid: 40,
+                ppid: 1,
                 pgid: 40,
                 comm: "s".into(),
                 rss: 800 * MIB,
+            },
+            ProcInfo {
+                pid: 41,
+                ppid: 40,
+                pgid: 40,
+                comm: "fusermount3".into(),
+                rss: 500 * MIB,
             },
         ];
         assert_eq!(choose_victim(&procs, 40, None), None);
@@ -712,5 +823,73 @@ mod tests {
         assert_eq!(kill2.unwrap().victim.pid, 905);
         assert_eq!(*host2.killed.lock().unwrap(), vec![905]);
         assert!(host2.killed_groups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tiered_memguard_kills_fork_heavy_tool_group_before_multiprocess_harness_daemon() {
+        struct AgyHost {
+            killed: Mutex<Vec<i32>>,
+            killed_groups: Mutex<Vec<(i32, i32)>>,
+        }
+        impl GuardHost for AgyHost {
+            fn claude_pid(&self) -> Option<i32> {
+                Some(800)
+            }
+            fn harness_core_pids(&self, procs: &[ProcInfo]) -> Vec<i32> {
+                crate::harness::adapter(crate::harness::Harness::Antigravity).collect_core_pids(800, procs)
+            }
+            fn kill(&self, pid: i32) {
+                self.killed.lock().unwrap().push(pid);
+            }
+            fn kill_group(&self, pid: i32, group: i32) {
+                self.killed_groups.lock().unwrap().push((pid, group));
+            }
+            fn killed(&self, _kill: &Kill) {}
+        }
+
+        let p = FakeProc::new();
+        p.process_with_parent(1, 0, 1, "supervisor-keep", 2 * MIB);
+        p.process_with_parent(40, 1, 40, "supervisor", 30 * MIB);
+        // Multi-process Antigravity harness: wrapper (800) + daemon (801, 450 MiB!)
+        p.process_with_parent(800, 40, 800, "agy", 90 * MIB);
+        p.process_with_parent(801, 800, 800, "antigravity", 450 * MIB);
+        // Fork-heavy cargo tool call: 8 x 30 MiB = 240 MiB total in pgid 950 (each worker < 32 MiB!)
+        for i in 0..8 {
+            p.process_with_parent(950 + i, 801, 950, "rustc", 30 * MIB);
+        }
+        let seven_gib = 7 * 1024 * MIB;
+        p.meminfo(seven_gib, 400 * MIB);
+
+        let host = AgyHost {
+            killed: Mutex::new(Vec::new()),
+            killed_groups: Mutex::new(Vec::new()),
+        };
+        let (kill, _) = Guard::new(Proc::new(&p.root), seven_gib, 40).tick(&host);
+        let kill = kill.expect("should kill Tier-1 cargo group");
+        assert!(
+            !kill.claude,
+            "must NOT kill Tier-2 harness while Tier-1 tool group exists"
+        );
+        assert_eq!(kill.victim.pgid, 950);
+        assert_eq!(host.killed_groups.lock().unwrap().len(), 1);
+        assert_eq!(host.killed_groups.lock().unwrap()[0].1, 950);
+        assert!(host.killed.lock().unwrap().is_empty());
+
+        // With zero Tier-1 tool processes left, Tier-2 kills the harness root PID (800) with run.oom.
+        let p2 = FakeProc::new();
+        p2.process_with_parent(1, 0, 1, "supervisor-keep", 2 * MIB);
+        p2.process_with_parent(40, 1, 40, "supervisor", 30 * MIB);
+        p2.process_with_parent(800, 40, 800, "agy", 90 * MIB);
+        p2.process_with_parent(801, 800, 800, "antigravity", 600 * MIB);
+        p2.meminfo(seven_gib, 400 * MIB);
+        let host2 = AgyHost {
+            killed: Mutex::new(Vec::new()),
+            killed_groups: Mutex::new(Vec::new()),
+        };
+        let (kill2, _) = Guard::new(Proc::new(&p2.root), seven_gib, 40).tick(&host2);
+        let kill2 = kill2.expect("Tier-2 fallback should kill harness");
+        assert!(kill2.claude, "Tier-2 kill must trigger run.oom");
+        assert_eq!(kill2.victim.pid, 800);
+        assert_eq!(*host2.killed.lock().unwrap(), vec![800]);
     }
 }

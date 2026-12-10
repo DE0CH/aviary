@@ -39,6 +39,21 @@ pub fn scratch_img(name: &str) -> P {
 pub fn scratch_dir(name: &str) -> P {
     path!("/var/lib/sbx/scratch/{name}")
 }
+/// Total and available bytes on the host's `/var/lib/sbx/scratch` filesystem (`None` if absent or unreadable).
+/// Zero heap allocations (safe under sandboxd's post-boot memory discipline).
+pub fn scratch_disk_usage() -> Option<(u64, u64)> {
+    // SAFETY: NUL-terminated static path and valid zeroed statvfs out-parameter.
+    unsafe {
+        let mut st: libc::statvfs = core::mem::zeroed();
+        if libc::statvfs(c"/var/lib/sbx/scratch".as_ptr(), &raw mut st) != 0 {
+            return None;
+        }
+        let bsize = if st.f_frsize > 0 { st.f_frsize } else { st.f_bsize };
+        let total = bsize.saturating_mul(st.f_blocks);
+        let free = bsize.saturating_mul(st.f_bavail);
+        (total > 0).then_some((total, free))
+    }
+}
 pub fn root_dir(name: &str) -> P {
     path!("/var/lib/sbx/root/{name}")
 }
