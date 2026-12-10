@@ -305,7 +305,9 @@ async function main() {
         const b = parseBounds(attrs.bounds);
         if (b && Object.values(attrs).includes("agent-chat-scroll")) scrollBounds = b;
         if (b && Object.values(attrs).includes("chat-row-list")) rowListBounds = b;
-        if (b && String(attrs.text ?? "").includes("BOTTOM_SENTINEL_REACHABLE")) sentinelBounds = b;
+        if (b && Object.values(attrs).some((v) => String(v).includes("BOTTOM_SENTINEL_REACHABLE"))) {
+          sentinelBounds = b;
+        }
         stack.push(...(node.children ?? []));
       }
       check("long conversation bottom sentinel rests inside the scroll viewport after bounce settles",
