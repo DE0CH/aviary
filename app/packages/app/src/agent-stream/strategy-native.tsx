@@ -1,6 +1,5 @@
 import {
   Fragment,
-  type ReactElement,
   type ReactNode,
   useCallback,
   useEffect,
@@ -8,32 +7,23 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  FlatList,
-  Platform,
-  View,
-  type LayoutChangeEvent,
-  type ListRenderItemInfo,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  type ViewStyle,
-} from "react-native";
+import { Platform, View, type ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
+import {
+  ChatScrollView,
+  type ChatScrollEvent,
+  type ChatScrollViewHandle,
+} from "@getpaseo/chat-scroll-view";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useKeyboardStreamInset } from "@/keyboard/shift";
-import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
+import { siteOrigin } from "@/yyc/site";
 import { useRevisedHistoryRows } from "./history-row-revision";
-import { useBottomAnchorController } from "./bottom-anchor-controller";
 import { useScrollKeyboardDismiss } from "./scroll-keyboard-dismiss/use-scroll-keyboard-dismiss";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
-import {
-  createStreamStrategy,
-  isNearBottomForStreamRenderStrategy,
-  resolveBottomAnchorTransportBehavior,
-} from "./strategy";
+import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
   abandonHistoryStartPaginationRequest,
   createHistoryStartPaginationState,
@@ -46,23 +36,10 @@ import {
 } from "./history-start-pagination";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import { EaseHeight } from "@/components/ui/ease-height";
-import { nextAnchoredScrollOffset } from "@/components/ui/ease-height-motion";
-import Animated, {
-  scrollTo,
-  useAnimatedRef,
-  useScrollViewOffset,
-  useSharedValue,
-} from "react-native-reanimated";
-import { RowAnchorContext, type RowAnchor } from "./row-anchor";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
-
-const DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION = Object.freeze({
-  minIndexForVisible: 0,
-  autoscrollToTopThreshold: 0,
-});
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -75,10 +52,12 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
-const NATIVE_STREAM_WINDOW_SIZE = 7;
+const NEAR_BOTTOM_THRESHOLD = 32;
+const TOP_PADDING_BASE = 16;
+const WALK_JITTER_PROBE_DURATION_MS = 650;
 
-function keyExtractor(item: { id: string }): string {
-  return item.id;
+function isLoopbackWalkSite(origin: string | null): origin is string {
+  return Boolean(origin && origin.startsWith("http://127.0.0.1:"));
 }
 
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
@@ -92,7 +71,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     listEmptyComponent,
     viewportRef,
     routeBottomAnchorRequest,
-    isAuthoritativeHistoryReady,
     onNearBottomChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -101,51 +79,37 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     scrollEnabled,
     listStyle,
     baseListContentContainerStyle,
+    forwardListContentContainerStyle,
     strategy,
   } = props;
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
-  const flatListRef = useRef<FlatList<StreamItem>>(null);
-  // the same list for the UI thread: a row that grows keeps its top still (row-anchor.tsx)
-  const animatedListRef = useAnimatedRef<FlatList<StreamItem>>();
-  const scrollOffset = useScrollViewOffset(animatedListRef);
-  const anchorOffset = useSharedValue<number | null>(null);
-  const scrollGenSV = useSharedValue(0);
-  const isUserDraggingSV = useSharedValue(false);
-  const contentHeightSV = useSharedValue(0);
-  const viewportHeightSV = useSharedValue(0);
-  const activeAnchorsRef = useRef(0);
-  const pendingNearBottomRef = useRef<boolean | null>(null);
-  const [isRowAnchoring, setIsRowAnchoring] = useState(false);
-  const setListRef = useCallback(
-    (list: FlatList<StreamItem> | null) => {
-      flatListRef.current = list;
-      animatedListRef(list);
-    },
-    [animatedListRef],
-  );
-  const streamViewportMetricsRef = useRef({
-    containerKey: "native-virtualized",
+
+  const chatScrollRef = useRef<ChatScrollViewHandle | null>(null);
+  const scrollKeyboardDismiss = useScrollKeyboardDismiss();
+  const streamKeyboardInset = useKeyboardStreamInset();
+  const topOverlayInset = useStreamTopOverlayInset();
+
+  const [followCommand, setFollowCommand] = useState({ epoch: 0, animated: false });
+  const [detachEpoch, setDetachEpoch] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+
+  const metricsRef = useRef({
     contentHeight: 0,
     viewportWidth: 0,
     viewportHeight: 0,
     offsetY: 0,
-    viewportMeasuredForKey: null as string | null,
-    contentMeasuredForKey: null as string | null,
+    viewportMeasured: false,
+    contentMeasured: false,
   });
-  const scrollOffsetYRef = useRef(0);
-  const isUserScrollActiveRef = useRef(false);
-  const scrollKeyboardDismiss = useScrollKeyboardDismiss();
-  const streamKeyboardInset = useKeyboardStreamInset();
-  const userScrollEndFrameIdRef = useRef<number | null>(null);
-  const programmaticScrollEventBudgetRef = useRef(0);
-  const isNativeViewportSettlingRef = useRef(false);
-  const nativeViewportSettlingFrameIdRef = useRef<number | null>(null);
+  const lastReportedNearBottomRef = useRef<boolean | null>(null);
+  const lastRouteRequestKeyRef = useRef<string | null>(null);
   const historyStartReadyRef = useRef(false);
   const [historyStartPaginationState, setHistoryStartPaginationState] = useState(
     createHistoryStartPaginationState,
   );
   const historyStartPaginationStateRef = useRef(historyStartPaginationState);
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
+  const walkProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const historyItems = useMemo(() => {
     if (segments.historyVirtualized.length === 0) {
@@ -154,19 +118,30 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     return [...segments.historyVirtualized, ...segments.historyMounted];
   }, [segments.historyMounted, segments.historyVirtualized]);
   const historyRows = useRevisedHistoryRows(historyItems, historyRowRevision);
+
+  const reportNearBottomChange = useCallback(
+    (nextNearBottom: boolean) => {
+      if (lastReportedNearBottomRef.current === nextNearBottom) {
+        return;
+      }
+      lastReportedNearBottomRef.current = nextNearBottom;
+      onNearBottomChange(nextNearBottom);
+    },
+    [onNearBottomChange],
+  );
+
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
-    const metrics = streamViewportMetricsRef.current;
-    const hasMeasuredViewport =
-      metrics.viewportMeasuredForKey === metrics.containerKey &&
-      metrics.contentMeasuredForKey === metrics.containerKey;
+    const metrics = metricsRef.current;
+    const minOffsetY = Platform.OS === "ios" ? -streamKeyboardInset.topInset : 0;
     return {
-      distanceFromHistoryStart: metrics.contentHeight - metrics.viewportHeight - metrics.offsetY,
+      distanceFromHistoryStart: Math.max(0, metrics.offsetY - minOffsetY),
       hasOlderHistory,
       isLoadingOlderHistory,
-      isReady: historyStartReadyRef.current && hasMeasuredViewport,
+      isReady: historyStartReadyRef.current && metrics.viewportMeasured && metrics.contentMeasured,
       progressKey: olderHistoryProgressKey,
     };
   });
+
   const applyHistoryStartPaginationTransition = useStableEvent(
     (transition: HistoryStartPaginationTransition) => {
       const previousState = historyStartPaginationStateRef.current;
@@ -195,6 +170,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       }
     },
   );
+
   const evaluateHistoryStart = useStableEvent(() => {
     const transition = evaluateHistoryStartPagination(
       historyStartPaginationStateRef.current,
@@ -202,6 +178,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     );
     applyHistoryStartPaginationTransition(transition);
   });
+
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
@@ -224,217 +201,104 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     scheduler.schedule();
   });
 
-  const clearNativeViewportSettling = useCallback(() => {
-    if (nativeViewportSettlingFrameIdRef.current !== null) {
-      cancelAnimationFrame(nativeViewportSettlingFrameIdRef.current);
-      nativeViewportSettlingFrameIdRef.current = null;
-    }
-  }, []);
-
-  const clearPendingUserScrollEnd = useCallback(() => {
-    if (userScrollEndFrameIdRef.current !== null) {
-      cancelAnimationFrame(userScrollEndFrameIdRef.current);
-      userScrollEndFrameIdRef.current = null;
-    }
-  }, []);
-
-  const markNativeViewportSettling = useCallback(() => {
-    clearNativeViewportSettling();
-    isNativeViewportSettlingRef.current = true;
-    let remainingFrames = 4;
-    const tick = () => {
-      if (remainingFrames <= 0) {
-        nativeViewportSettlingFrameIdRef.current = null;
-        isNativeViewportSettlingRef.current = false;
-        return;
-      }
-      remainingFrames -= 1;
-      nativeViewportSettlingFrameIdRef.current = requestAnimationFrame(tick);
-    };
-    nativeViewportSettlingFrameIdRef.current = requestAnimationFrame(tick);
-  }, [clearNativeViewportSettling]);
-
-  const getBottomAnchorTransportBehavior = useCallback(
-    () =>
-      resolveBottomAnchorTransportBehavior({
-        strategy,
-        isViewportSettling: isNativeViewportSettlingRef.current,
-      }),
-    [strategy],
-  );
-
-  const lastReportedNearBottomRef = useRef<boolean | null>(null);
-  const reportNearBottomChange = useCallback(
-    (nextNearBottom: boolean) => {
-      if (lastReportedNearBottomRef.current === nextNearBottom) {
-        return;
-      }
-      lastReportedNearBottomRef.current = nextNearBottom;
-      onNearBottomChange(nextNearBottom);
-    },
-    [onNearBottomChange],
-  );
-
-  const scrollToBottom = useCallback(
-    (animated: boolean) => {
-      anchorOffset.value = null;
-      scrollGenSV.value += 1;
-      pendingNearBottomRef.current = null;
-      programmaticScrollEventBudgetRef.current = 3;
-      flatListRef.current?.scrollToOffset({
-        offset: 0,
-        animated:
-          animated &&
-          shouldAnimateNativeScrollToBottom({
-            offsetY: scrollOffsetYRef.current,
-            viewportHeight: streamViewportMetricsRef.current.viewportHeight,
-            windowSize: NATIVE_STREAM_WINDOW_SIZE,
-          }),
-      });
-      scrollOffsetYRef.current = 0;
-      streamViewportMetricsRef.current = {
-        ...streamViewportMetricsRef.current,
-        offsetY: 0,
-      };
-      reportNearBottomChange(true);
-    },
-    [anchorOffset, reportNearBottomChange, scrollGenSV],
-  );
-
-  const bottomAnchorController = useBottomAnchorController({
-    agentId,
-    routeRequest: routeBottomAnchorRequest,
-    isAuthoritativeHistoryReady,
-    renderStrategy: "inverted-stream",
-    getTransportBehavior: getBottomAnchorTransportBehavior,
-    getMeasurementState: () => streamViewportMetricsRef.current,
-    isNearBottom: () => {
-      const metrics = streamViewportMetricsRef.current;
-      return isNearBottomForStreamRenderStrategy({
-        strategy,
-        offsetY: metrics.offsetY,
-        threshold: 32,
-        contentHeight: metrics.contentHeight,
-        viewportHeight: metrics.viewportHeight,
-      });
-    },
-    scrollToBottom,
-  });
-  const {
-    prepareForStickyContentChange,
-    prepareForStickyViewportChange,
-    requestLocalAnchor,
-    stopFollowing,
-  } = bottomAnchorController;
-  // Android's maintainVisibleContentPosition ignores the list inversion transform and
-  // fights the controller's offset-zero correction while the live header grows.
-  // Also pause it on iOS while a row is actively animating open/closed under rowAnchor.keepTop:
-  // otherwise iOS's RCTScrollViewComponentView double-adjusts contentOffset.y for rows in
-  // ListHeaderComponent (segments.liveHead) or partially below the fold.
-  const maintainVisibleContentPosition =
-    isRowAnchoring || (Platform.OS === "android" && bottomAnchorController.mode === "sticky-bottom")
-      ? undefined
-      : DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION;
-  const topOverlayInset = useStreamTopOverlayInset();
-  // The list is inverted, so its content's bottom padding is the visual top.
-  const listContentContainerStyle = useMemo(
-    () => [
-      baseListContentContainerStyle,
-      {
-        paddingBottom: streamKeyboardInset.contentContainerPaddingBottom + topOverlayInset,
-      },
-    ],
-    [
-      baseListContentContainerStyle,
-      streamKeyboardInset.contentContainerPaddingBottom,
-      topOverlayInset,
-    ],
-  );
-  const listInsetProps = useMemo(
-    () =>
-      streamKeyboardInset.contentInset
-        ? {
-            automaticallyAdjustContentInsets: false,
-            automaticallyAdjustsScrollIndicatorInsets: false,
-            contentInsetAdjustmentBehavior: "never" as const,
-            contentInset: streamKeyboardInset.contentInset,
-            scrollIndicatorInsets: streamKeyboardInset.contentInset,
-          }
-        : {},
-    [streamKeyboardInset.contentInset],
-  );
-
+  // Reset per-conversation tracking on conversation switch. Native ChatScrollView resets
+  // pinnedToBottom=true synchronously when sessionKey changes.
   useEffect(() => {
-    streamViewportMetricsRef.current = {
-      containerKey: "native-virtualized",
+    metricsRef.current = {
       contentHeight: 0,
       viewportWidth: 0,
       viewportHeight: 0,
       offsetY: 0,
-      viewportMeasuredForKey: null,
-      contentMeasuredForKey: null,
+      viewportMeasured: false,
+      contentMeasured: false,
     };
-    scrollOffsetYRef.current = 0;
     lastReportedNearBottomRef.current = null;
-    pendingNearBottomRef.current = null;
-    isUserScrollActiveRef.current = false;
-    isUserDraggingSV.value = false;
-    anchorOffset.value = null;
-    scrollGenSV.value += 1;
-    contentHeightSV.value = 0;
-    viewportHeightSV.value = 0;
-    activeAnchorsRef.current = 0;
-    setIsRowAnchoring(false);
-    clearPendingUserScrollEnd();
-    clearNativeViewportSettling();
-    isNativeViewportSettlingRef.current = false;
+    lastRouteRequestKeyRef.current = null;
     historyStartReadyRef.current = false;
+    reportNearBottomChange(true);
+
     if (historyStartPaginationStateRef.current.status !== "dormant") {
       const initialHistoryStartState = createHistoryStartPaginationState();
       historyStartPaginationStateRef.current = initialHistoryStartState;
       setHistoryStartPaginationState(initialHistoryStartState);
     }
+
     const frame = requestAnimationFrame(() => {
       historyStartReadyRef.current = true;
       evaluateHistoryStart();
     });
     return () => {
       cancelAnimationFrame(frame);
-      clearPendingUserScrollEnd();
       historyStartSettleSchedulerRef.current?.cancel();
       historyStartSettleSchedulerRef.current = null;
+      if (walkProbeTimerRef.current !== null) {
+        clearTimeout(walkProbeTimerRef.current);
+        walkProbeTimerRef.current = null;
+      }
     };
-  }, [
-    agentId,
-    anchorOffset,
-    clearNativeViewportSettling,
-    clearPendingUserScrollEnd,
-    contentHeightSV,
-    evaluateHistoryStart,
-    isUserDraggingSV,
-    scrollGenSV,
-    viewportHeightSV,
-  ]);
+  }, [agentId, evaluateHistoryStart, reportNearBottomChange]);
 
-  useEffect(() => () => clearNativeViewportSettling(), [clearNativeViewportSettling]);
-
+  // Honor route-level initial-entry / resume requests by arming native bottom-pinning.
   useEffect(() => {
-    prepareForStickyContentChange();
-  }, [historyRows, prepareForStickyContentChange, segments.liveHead]);
+    if (!routeBottomAnchorRequest || routeBottomAnchorRequest.agentId !== agentId) {
+      return;
+    }
+    if (lastRouteRequestKeyRef.current === routeBottomAnchorRequest.requestKey) {
+      return;
+    }
+    lastRouteRequestKeyRef.current = routeBottomAnchorRequest.requestKey;
+    setFollowCommand((prev) => ({ epoch: prev.epoch + 1, animated: false }));
+    chatScrollRef.current?.scrollToBottom(false);
+    reportNearBottomChange(true);
+  }, [agentId, reportNearBottomChange, routeBottomAnchorRequest]);
+
+  // In CI simulator walk builds (YYC_SITE=http://127.0.0.1:*), sample native CADisplayLink /
+  // Choreographer frames while a tool call opens/closes so the walk asserts 0 pt mid-animation jitter.
+  const triggerWalkJitterProbeIfLoopback = useCallback(() => {
+    const origin = siteOrigin();
+    if (!isLoopbackWalkSite(origin)) {
+      return;
+    }
+    const handle = chatScrollRef.current;
+    if (!handle) {
+      return;
+    }
+    if (walkProbeTimerRef.current !== null) {
+      clearTimeout(walkProbeTimerRef.current);
+      walkProbeTimerRef.current = null;
+    }
+    void handle.startJitterProbe("tool-call-badge");
+    walkProbeTimerRef.current = setTimeout(() => {
+      walkProbeTimerRef.current = null;
+      void handle.stopJitterProbe().then((report) => {
+        void fetch(`${origin}/__walk/jitter`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(report),
+        }).catch(() => {});
+      });
+    }, WALK_JITTER_PROBE_DURATION_MS);
+  }, []);
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
-        requestLocalAnchor({
-          agentId,
-          reason,
-        });
+        const animated = reason === "jump-to-bottom";
+        setFollowCommand((prev) => ({ epoch: prev.epoch + 1, animated }));
+        chatScrollRef.current?.scrollToBottom(animated);
+        reportNearBottomChange(true);
       },
       prepareForViewportChange: () => {
-        prepareForStickyViewportChange();
-        markNativeViewportSettling();
+        // Native ChatScrollView reconciles viewport and keyboard changes synchronously in
+        // layoutSubviews() / onLayout.
       },
-      stopFollowing: (hint) => stopFollowing(hint),
+      stopFollowing: (hint) => {
+        setDetachEpoch((prev) => prev + 1);
+        chatScrollRef.current?.stopFollowing();
+        if (hint === "opened-details") {
+          triggerWalkJitterProbeIfLoopback();
+        }
+      },
     };
     viewportRef.current = handle;
     return () => {
@@ -442,79 +306,41 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [
-    agentId,
-    markNativeViewportSettling,
-    prepareForStickyViewportChange,
-    requestLocalAnchor,
-    stopFollowing,
-    viewportRef,
-  ]);
+  }, [reportNearBottomChange, triggerWalkJitterProbeIfLoopback, viewportRef]);
 
-  const isScrollEventNearBottom = useStableEvent(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      return isNearBottomForStreamRenderStrategy({
-        strategy,
-        offsetY: contentOffset.y,
-        threshold: 32,
-        contentHeight: contentSize.height,
-        viewportHeight: layoutMeasurement.height,
-      });
-    },
-  );
+  const handlePinnedToBottomChange = useStableEvent((pinned: boolean) => {
+    reportNearBottomChange(pinned);
+  });
 
-  const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleScroll = useStableEvent((event: ChatScrollEvent) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const previousOffsetY = scrollOffsetYRef.current;
-    scrollOffsetYRef.current = contentOffset.y;
     scrollKeyboardDismiss.onScroll(event);
-
-    streamViewportMetricsRef.current = {
+    metricsRef.current = {
       contentHeight: Math.max(0, contentSize.height),
       viewportWidth: Math.max(0, layoutMeasurement.width),
       viewportHeight: Math.max(0, layoutMeasurement.height),
-      containerKey: "native-virtualized",
       offsetY: contentOffset.y,
-      viewportMeasuredForKey: "native-virtualized",
-      contentMeasuredForKey: "native-virtualized",
+      viewportMeasured: true,
+      contentMeasured: true,
     };
 
-    const nearBottom = isScrollEventNearBottom(event);
-    if (activeAnchorsRef.current > 0) {
-      pendingNearBottomRef.current = nearBottom;
-    } else {
-      pendingNearBottomRef.current = null;
-      reportNearBottomChange(nearBottom);
-    }
-
+    const effectiveContentHeight =
+      Platform.OS === "android"
+        ? contentSize.height + streamKeyboardInset.topInset
+        : contentSize.height;
+    const nearBottom = isNearBottomForStreamRenderStrategy({
+      strategy,
+      offsetY: contentOffset.y,
+      threshold: NEAR_BOTTOM_THRESHOLD,
+      contentHeight: effectiveContentHeight,
+      viewportHeight: layoutMeasurement.height,
+    });
+    reportNearBottomChange(nearBottom);
     evaluateHistoryStart();
-
-    if (
-      !isUserScrollActiveRef.current &&
-      (activeAnchorsRef.current > 0 ||
-        (programmaticScrollEventBudgetRef.current > 0 && contentOffset.y <= 8))
-    ) {
-      if (programmaticScrollEventBudgetRef.current > 0) {
-        programmaticScrollEventBudgetRef.current -= 1;
-      }
-    } else {
-      programmaticScrollEventBudgetRef.current = 0;
-      bottomAnchorController.handleScrollNearBottomChange({
-        nextIsNearBottom: nearBottom,
-        scrollDelta: contentOffset.y - previousOffsetY,
-      });
-    }
   });
 
-  const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    clearPendingUserScrollEnd();
-    isUserScrollActiveRef.current = true;
-    isUserDraggingSV.value = true;
-    anchorOffset.value = null;
-    scrollGenSV.value += 1;
+  const handleScrollBeginDrag = useStableEvent((event: ChatScrollEvent) => {
     scrollKeyboardDismiss.onScrollBeginDrag(event);
-    bottomAnchorController.beginUserScroll();
     const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
     if (rearmed !== historyStartPaginationStateRef.current) {
       historyStartPaginationStateRef.current = rearmed;
@@ -523,90 +349,31 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     }
   });
 
-  // Defer drag end so momentum can take ownership, but capture the terminal
-  // gesture position now because layout may move the viewport in the meantime.
-  const handleScrollEndDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const isNearBottom = isScrollEventNearBottom(event);
+  const handleScrollEndDrag = useStableEvent((event: ChatScrollEvent) => {
     scrollKeyboardDismiss.onScrollEndDrag(event);
-
-    clearPendingUserScrollEnd();
-    userScrollEndFrameIdRef.current = requestAnimationFrame(() => {
-      userScrollEndFrameIdRef.current = null;
-      isUserScrollActiveRef.current = false;
-      isUserDraggingSV.value = false;
-      bottomAnchorController.endUserScroll({ isNearBottom });
-    });
   });
 
-  const handleMomentumScrollBegin = useStableEvent(() => {
-    clearPendingUserScrollEnd();
-  });
-
-  const handleMomentumScrollEnd = useStableEvent(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      // Android can emit momentum-end after a programmatic anchor correction.
-      // Only momentum that still owns the user gesture may settle scroll intent.
-      if (!isUserScrollActiveRef.current) {
-        return;
-      }
-      const isNearBottom = isScrollEventNearBottom(event);
-      clearPendingUserScrollEnd();
-      isUserScrollActiveRef.current = false;
-      isUserDraggingSV.value = false;
-      bottomAnchorController.endUserScroll({ isNearBottom });
+  const handleLayout = useStableEvent(
+    (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
+      const nextW = Math.max(0, event.nativeEvent.layout.width);
+      const nextH = Math.max(0, event.nativeEvent.layout.height);
+      metricsRef.current = {
+        ...metricsRef.current,
+        viewportWidth: nextW,
+        viewportHeight: nextH,
+        viewportMeasured: true,
+      };
+      setViewportHeight((prev) => (Math.abs(prev - nextH) > 0.5 ? nextH : prev));
+      evaluateHistoryStart();
     },
   );
 
-  const handleListLayout = useStableEvent((event: LayoutChangeEvent) => {
-    const previousViewportWidth = streamViewportMetricsRef.current.viewportWidth;
-    const previousViewportHeight = streamViewportMetricsRef.current.viewportHeight;
-    const viewportWidth = Math.max(0, event.nativeEvent.layout.width);
-    const viewportHeight = Math.max(0, event.nativeEvent.layout.height);
-    viewportHeightSV.value = viewportHeight;
-    const viewportChanged =
-      (previousViewportWidth > 0 && previousViewportWidth !== viewportWidth) ||
-      (previousViewportHeight > 0 && previousViewportHeight !== viewportHeight);
-    streamViewportMetricsRef.current = {
-      ...streamViewportMetricsRef.current,
-      containerKey: "native-virtualized",
-      viewportWidth,
-      viewportHeight,
-      viewportMeasuredForKey: "native-virtualized",
-    };
-    if (viewportChanged) {
-      markNativeViewportSettling();
-    }
-    bottomAnchorController.handleViewportMetricsChange({
-      previousViewportWidth,
-      viewportWidth,
-      previousViewportHeight,
-      viewportHeight,
-    });
-    evaluateHistoryStart();
-  });
-
   const handleContentSizeChange = useStableEvent((_width: number, height: number) => {
-    const previousContentHeight = streamViewportMetricsRef.current.contentHeight;
-    const nextContentHeight = Math.max(0, height);
-    if (
-      activeAnchorsRef.current === 0 ||
-      (contentHeightSV.value <= viewportHeightSV.value + 1 &&
-        nextContentHeight > viewportHeightSV.value + 1)
-    ) {
-      contentHeightSV.value = nextContentHeight;
-    }
-    streamViewportMetricsRef.current = {
-      ...streamViewportMetricsRef.current,
-      containerKey: "native-virtualized",
-      contentHeight: nextContentHeight,
-      contentMeasuredForKey: "native-virtualized",
+    metricsRef.current = {
+      ...metricsRef.current,
+      contentHeight: Math.max(0, height),
+      contentMeasured: true,
     };
-    if (activeAnchorsRef.current === 0) {
-      bottomAnchorController.handleContentSizeChange({
-        previousContentHeight,
-        contentHeight: nextContentHeight,
-      });
-    }
     evaluateHistoryStart();
     if (historyStartPaginationStateRef.current.status === "settling") {
       scheduleHistoryStartSettle();
@@ -626,15 +393,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     scheduleHistoryStartSettle,
   ]);
 
-  const renderItem = useStableEvent(
-    ({ item, index }: ListRenderItemInfo<StreamItem>): ReactElement | null => {
-      const rendered = renderHistoryMountedRow(item, index, historyItems);
-      return (rendered ?? null) as ReactElement | null;
-    },
-  );
-
-  // Rows the list draws in its first commit for this conversation were already there; later ones arrive while the
-  // person watches, and rise in (LiveRow).
+  // Rows mounted in the first commit for this conversation were already there; later rows
+  // arrive while the person watches and ease in from zero (LiveRow).
   const watchingRef = useRef(false);
   useEffect(() => {
     watchingRef.current = true;
@@ -643,170 +403,64 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
   }, [agentId]);
 
-  const rowAnchor = useMemo<RowAnchor>(
-    () => ({
-      beginAnchor: (options) => {
-        activeAnchorsRef.current += 1;
-        if (activeAnchorsRef.current === 1) {
-          if (options?.userTap) {
-            // An explicit tap on an expandable row proves the user is not dragging, even if iOS
-            // skipped onMomentumScrollEnd after an interrupted fling. Non-tap mounts/relayouts
-            // (e.g. FlatList remounting an already-expanded cell during scroll) must NEVER clear
-            // the drag guard or hijack scroll position.
-            clearPendingUserScrollEnd();
-            isUserScrollActiveRef.current = false;
-            isUserDraggingSV.value = false;
-          } else if (isUserScrollActiveRef.current) {
-            return;
-          }
-          const metrics = streamViewportMetricsRef.current;
-          if (metrics.contentHeight > 0) {
-            contentHeightSV.value = metrics.contentHeight;
-          }
-          if (metrics.viewportHeight > 0) {
-            viewportHeightSV.value = metrics.viewportHeight;
-          }
-          // Leave anchorOffset null so the UI thread seeds it from live scrollOffset.value on the
-          // first keepTop/keepTopUnlessAtBottom tick rather than a stale JS scrollOffsetYRef.
-          anchorOffset.value = null;
-          setIsRowAnchoring(true);
-        }
+  const liveAuxiliary = useMemo(() => {
+    void liveHeadRowRevision;
+    return renderLiveAuxiliary();
+  }, [liveHeadRowRevision, renderLiveAuxiliary]);
+
+  const liveHeadRows = useMemo(() => {
+    void liveHeadRowRevision;
+    return segments.liveHead.map((item, index) => (
+      <View key={item.id} collapsable={false}>
+        <LiveRow kind={item.kind} watching={watchingRef}>
+          {renderLiveHeadRow(item, index, segments.liveHead)}
+        </LiveRow>
+      </View>
+    ));
+  }, [liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
+
+  const renderedHistoryRows = useMemo(
+    () =>
+      historyRows.map((item, index) => (
+        <View key={item.id} collapsable={false}>
+          {renderHistoryMountedRow(item, index, historyItems)}
+        </View>
+      )),
+    [historyItems, historyRows, renderHistoryMountedRow],
+  );
+
+  const allRows = useMemo(
+    () => [...renderedHistoryRows, ...liveHeadRows],
+    [liveHeadRows, renderedHistoryRows],
+  );
+
+  const shouldRenderEmpty =
+    segments.liveHead.length === 0 &&
+    !liveAuxiliary &&
+    !boundary.hasMountedHistory &&
+    !boundary.hasVirtualizedHistory &&
+    Boolean(listEmptyComponent);
+
+  const contentContainerStyle = useMemo(
+    () => [
+      baseListContentContainerStyle,
+      forwardListContentContainerStyle,
+      {
+        paddingTop: topOverlayInset + TOP_PADDING_BASE,
+        flexGrow: shouldRenderEmpty ? 1 : 0,
+        minHeight: shouldRenderEmpty && viewportHeight > 0 ? viewportHeight : undefined,
       },
-      endAnchor: () => {
-        activeAnchorsRef.current = Math.max(0, activeAnchorsRef.current - 1);
-        if (activeAnchorsRef.current === 0) {
-          anchorOffset.value = null;
-          setIsRowAnchoring(false);
-          if (pendingNearBottomRef.current !== null) {
-            const deferredNearBottom = pendingNearBottomRef.current;
-            pendingNearBottomRef.current = null;
-            reportNearBottomChange(deferredNearBottom);
-          }
-        }
-      },
-      keepTop: (delta: number) => {
-        "worklet";
-        if (isUserDraggingSV.value) {
-          anchorOffset.value = null;
-          return;
-        }
-        const base =
-          anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
-        // Only track UI-thread height growth when the list already overflows the viewport.
-        // On short conversations, contentContainerStyle.flexGrow:1 inflates contentHeight to
-        // viewportHeight even while real content is shorter; blindly adding delta would push
-        // scrollTo into rubber-band overscroll.
-        if (contentHeightSV.value > viewportHeightSV.value + 1) {
-          contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
-        }
-        const next = nextAnchoredScrollOffset({
-          current: base,
-          delta,
-          contentHeight: contentHeightSV.value,
-          viewportHeight: viewportHeightSV.value,
-        });
-        anchorOffset.value = next;
-        if (next !== base) {
-          // Reanimated commits height updates to Fabric's ShadowTree on frame T, which mounts on
-          // frame T+1. Deferring scrollTo by 1 UI-thread frame keeps contentOffset and row height
-          // in lockstep instead of 1 frame out of phase.
-          const gen = scrollGenSV.value;
-          const target = next;
-          requestAnimationFrame(() => {
-            "worklet";
-            if (isUserDraggingSV.value || scrollGenSV.value !== gen) {
-              return;
-            }
-            scrollTo(animatedListRef, 0, target, false);
-          });
-        }
-      },
-      keepTopUnlessAtBottom: (delta: number) => {
-        "worklet";
-        if (isUserDraggingSV.value) {
-          anchorOffset.value = null;
-          return;
-        }
-        const base =
-          anchorOffset.value === null ? Math.max(0, scrollOffset.value) : anchorOffset.value;
-        if (contentHeightSV.value > viewportHeightSV.value + 1) {
-          contentHeightSV.value = Math.max(0, contentHeightSV.value + delta);
-        }
-        if (base <= 8 && delta > 0) {
-          anchorOffset.value = 0;
-          return;
-        }
-        if (base === 0 && delta < 0) {
-          anchorOffset.value = 0;
-          return;
-        }
-        const next = nextAnchoredScrollOffset({
-          current: base,
-          delta,
-          contentHeight: contentHeightSV.value,
-          viewportHeight: viewportHeightSV.value,
-        });
-        anchorOffset.value = next;
-        if (next !== base) {
-          const gen = scrollGenSV.value;
-          const target = next;
-          requestAnimationFrame(() => {
-            "worklet";
-            if (isUserDraggingSV.value || scrollGenSV.value !== gen) {
-              return;
-            }
-            scrollTo(animatedListRef, 0, target, false);
-          });
-        }
-      },
-    }),
+    ],
     [
-      anchorOffset,
-      animatedListRef,
-      clearPendingUserScrollEnd,
-      contentHeightSV,
-      isUserDraggingSV,
-      reportNearBottomChange,
-      scrollGenSV,
-      scrollOffset,
-      viewportHeightSV,
+      baseListContentContainerStyle,
+      forwardListContentContainerStyle,
+      shouldRenderEmpty,
+      topOverlayInset,
+      viewportHeight,
     ],
   );
 
-  const liveHeaderContent = useMemo(() => {
-    // Stable render events read the latest expansion state; this revision makes
-    // the memo invoke them again when that state changes.
-    void liveHeadRowRevision;
-    const liveHeadRows = segments.liveHead.map((item, index) => (
-      <LiveRow key={item.id} kind={item.kind} watching={watchingRef}>
-        {renderLiveHeadRow(item, index, segments.liveHead)}
-      </LiveRow>
-    ));
-    const liveAuxiliary = renderLiveAuxiliary();
-    if (
-      liveHeadRows.length === 0 &&
-      !liveAuxiliary &&
-      !boundary.hasMountedHistory &&
-      !boundary.hasVirtualizedHistory
-    ) {
-      return (listEmptyComponent ?? null) as ReactElement | null;
-    }
-    return (
-      <Fragment>
-        {liveHeadRows}
-        {liveAuxiliary}
-      </Fragment>
-    );
-  }, [
-    boundary,
-    listEmptyComponent,
-    liveHeadRowRevision,
-    renderLiveAuxiliary,
-    renderLiveHeadRow,
-    segments.liveHead,
-  ]);
-
-  const historyFooterContent = useMemo(() => {
+  const historyHeaderContent = useMemo(() => {
     const isLoadingOperation = isHistoryStartLoadingOperation(historyStartPaginationState);
     return (
       <View style={historyStartSlotStyle} testID="older-history-slot">
@@ -819,70 +473,68 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     );
   }, [historyStartPaginationState]);
 
-  // RN's FlatList strictMode keeps its internal renderItem wrapper stable when
-  // data or the live header changes, preserving the row identities above.
   return (
-    <RowAnchorContext.Provider value={rowAnchor}>
-    <Animated.FlatList
-      {...listInsetProps}
-      ref={setListRef}
-      data={historyRows}
-      renderItem={renderItem}
-      keyExtractor={keyExtractor}
-      strictMode
+    <ChatScrollView
+      ref={chatScrollRef}
+      sessionKey={agentId}
+      followEpoch={followCommand.epoch}
+      followAnimated={followCommand.animated}
+      detachEpoch={detachEpoch}
+      topInset={streamKeyboardInset.topInset}
+      bottomInset={0}
+      nearBottomThreshold={NEAR_BOTTOM_THRESHOLD}
+      scrollEnabled={scrollEnabled}
+      showsVerticalScrollIndicator
       testID="agent-chat-scroll"
-      nativeID="agent-chat-scroll-native-virtualized"
-      ListHeaderComponent={liveHeaderContent ?? undefined}
-      ListFooterComponent={historyFooterContent ?? undefined}
-      contentContainerStyle={listContentContainerStyle}
+      nativeID="agent-chat-scroll-native"
       style={listStyle}
-      onLayout={handleListLayout}
+      contentContainerStyle={contentContainerStyle}
+      onLayout={handleLayout}
       onScroll={handleScroll}
       onScrollBeginDrag={handleScrollBeginDrag}
       onScrollEndDrag={handleScrollEndDrag}
-      onMomentumScrollBegin={handleMomentumScrollBegin}
-      onMomentumScrollEnd={handleMomentumScrollEnd}
-      scrollEventThrottle={1}
+      onPinnedToBottomChange={handlePinnedToBottomChange}
       onContentSizeChange={handleContentSizeChange}
-      maintainVisibleContentPosition={maintainVisibleContentPosition}
-      // Tall Markdown rows exhaust a shallow window during flings. Keep the initial
-      // render small and batch size modest so cold conversation switches don't mount
-      // a tall burst of Markdown rows in a single frame during the drawer slide.
-      initialNumToRender={2}
-      maxToRenderPerBatch={4}
-      windowSize={NATIVE_STREAM_WINDOW_SIZE}
-      removeClippedSubviews={false}
-      scrollEnabled={scrollEnabled}
-      showsVerticalScrollIndicator
-      inverted
-    />
-    </RowAnchorContext.Provider>
+    >
+      {historyHeaderContent}
+      <View testID="chat-row-list" collapsable={false}>
+        {allRows}
+      </View>
+      {liveAuxiliary}
+      {shouldRenderEmpty ? listEmptyComponent : null}
+    </ChatScrollView>
   );
 }
 
 export function createNativeStreamStrategy(): StreamStrategy {
   const strategy = createStreamStrategy({
     render: (renderInput) => <NativeStreamViewport {...renderInput} strategy={strategy} />,
-    orderTailReverse: true,
-    orderHeadReverse: true,
-    assistantTurnTraversalStep: 1,
-    edgeSlot: "header",
-    historyLiveBoundaryEdge: "first",
-    liveHeadHistoryBoundaryEdge: "last",
-    frameChildOrder: "footer-then-content",
-    flatListInverted: true,
-    overlayScrollbarInverted: true,
-    maintainVisibleContentPosition: DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION,
+    orderTailReverse: false,
+    orderHeadReverse: false,
+    assistantTurnTraversalStep: -1,
+    edgeSlot: "footer",
+    historyLiveBoundaryEdge: "last",
+    liveHeadHistoryBoundaryEdge: "first",
+    frameChildOrder: "content-then-footer",
+    flatListInverted: false,
+    overlayScrollbarInverted: false,
+    maintainVisibleContentPosition: undefined,
     bottomAnchorTransportBehavior: {
-      verificationDelayFrames: 2,
-      verificationRetryMode: "recheck",
+      verificationDelayFrames: 0,
+      verificationRetryMode: "rescroll",
     },
     disableParentScrollOnInlineDetailsExpansion: false,
     anchorBottomOnContentSizeChange: false,
     animateManualScrollToBottom: true,
-    useVirtualizedList: true,
-    isNearBottom: (input) => input.offsetY <= input.threshold,
-    getBottomOffset: () => 0,
+    useVirtualizedList: false,
+    isNearBottom: (input) => {
+      const distanceFromBottom = Math.max(
+        0,
+        input.contentHeight - (input.offsetY + input.viewportHeight),
+      );
+      return distanceFromBottom <= input.threshold;
+    },
+    getBottomOffset: (metrics) => Math.max(0, metrics.contentHeight - metrics.viewportHeight),
   });
   return strategy;
 }
@@ -904,8 +556,7 @@ function LiveRow({
 }) {
   const [arrived] = useState(() => watching.current);
   // Tool calls, thoughts and todo lists animate their own details with EaseHeight; wrapping
-  // them in an outer EaseHeight keeps position:"absolute" heightManaged on Fabric so closing a
-  // live thinking block at the bottom of the list lags on JS onLayout ticks and jumps.
+  // them in an outer EaseHeight would layer two springs on the same item.
   const selfAnimated = kind === "tool_call" || kind === "thought" || kind === "todo_list";
   if (selfAnimated) {
     return <Fragment>{children}</Fragment>;

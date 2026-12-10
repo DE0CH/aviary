@@ -73,23 +73,23 @@ describe("resolveStreamRenderStrategy", () => {
     });
   });
 
-  it("uses inverted_stream on native", () => {
+  it("uses top-down native ChatScrollView strategy on native", () => {
     const strategy = resolveStreamRenderStrategy({
       platform: "ios",
       isMobileBreakpoint: false,
     });
 
-    expect(strategy.shouldUseVirtualizedList()).toBe(true);
-    expect(strategy.getFlatListInverted()).toBe(true);
-    expect(strategy.getOverlayScrollbarInverted()).toBe(true);
+    expect(strategy.shouldUseVirtualizedList()).toBe(false);
+    expect(strategy.getFlatListInverted()).toBe(false);
+    expect(strategy.getOverlayScrollbarInverted()).toBe(false);
     expect(strategy.shouldAnchorBottomOnContentSizeChange()).toBe(false);
     expect(strategy.getBottomAnchorTransportBehavior()).toEqual({
-      verificationDelayFrames: 2,
-      verificationRetryMode: "recheck",
+      verificationDelayFrames: 0,
+      verificationRetryMode: "rescroll",
     });
   });
 
-  it("delays native verification while viewport settling is in flight", () => {
+  it("does not inflate verification delays while viewport settling on native top-down ChatScrollView", () => {
     const strategy = resolveStreamRenderStrategy({
       platform: "ios",
       isMobileBreakpoint: false,
@@ -101,8 +101,8 @@ describe("resolveStreamRenderStrategy", () => {
         isViewportSettling: true,
       }),
     ).toEqual({
-      verificationDelayFrames: 4,
-      verificationRetryMode: "recheck",
+      verificationDelayFrames: 0,
+      verificationRetryMode: "rescroll",
     });
   });
 
@@ -144,7 +144,7 @@ describe("stream ordering", () => {
     expect(head.map((item) => item.id)).toEqual(["u1", "a1", "a2"]);
   });
 
-  it("reverses inverted_stream order for tail and head", () => {
+  it("keeps native top-down order chronological for tail and head", () => {
     const strategy = resolveStreamRenderStrategy({
       platform: "android",
       isMobileBreakpoint: false,
@@ -153,26 +153,26 @@ describe("stream ordering", () => {
     const tail = orderTailForStreamRenderStrategy({ strategy, streamItems });
     const head = orderHeadForStreamRenderStrategy({ strategy, streamHead: streamItems });
 
-    expect(tail.map((item) => item.id)).toEqual(["a2", "a1", "u1"]);
-    expect(head.map((item) => item.id)).toEqual(["a2", "a1", "u1"]);
+    expect(tail.map((item) => item.id)).toEqual(["u1", "a1", "a2"]);
+    expect(head.map((item) => item.id)).toEqual(["u1", "a1", "a2"]);
   });
 });
 
 describe("neighbor and traversal semantics", () => {
-  it("maps above/below indices for forward and inverted streams", () => {
-    const forward = resolveStreamRenderStrategy({
+  it("maps above/below indices chronologically for web and native streams", () => {
+    const web = resolveStreamRenderStrategy({
       platform: "web",
       isMobileBreakpoint: false,
     });
-    const inverted = resolveStreamRenderStrategy({
+    const native = resolveStreamRenderStrategy({
       platform: "ios",
       isMobileBreakpoint: false,
     });
 
-    expect(getStreamNeighborIndex({ strategy: forward, index: 3, relation: "above" })).toBe(2);
-    expect(getStreamNeighborIndex({ strategy: forward, index: 3, relation: "below" })).toBe(4);
-    expect(getStreamNeighborIndex({ strategy: inverted, index: 3, relation: "above" })).toBe(4);
-    expect(getStreamNeighborIndex({ strategy: inverted, index: 3, relation: "below" })).toBe(2);
+    expect(getStreamNeighborIndex({ strategy: web, index: 3, relation: "above" })).toBe(2);
+    expect(getStreamNeighborIndex({ strategy: web, index: 3, relation: "below" })).toBe(4);
+    expect(getStreamNeighborIndex({ strategy: native, index: 3, relation: "above" })).toBe(2);
+    expect(getStreamNeighborIndex({ strategy: native, index: 3, relation: "below" })).toBe(4);
   });
 
   it("collects assistant response content with strategy traversal direction", () => {
@@ -284,7 +284,7 @@ describe("scroll/bottom calculations", () => {
     ).toBe(false);
   });
 
-  it("computes near-bottom and scroll-to-bottom offset for inverted_stream", () => {
+  it("computes near-bottom and scroll-to-bottom offset for native top-down stream", () => {
     const strategy = resolveStreamRenderStrategy({
       platform: "ios",
       isMobileBreakpoint: false,
@@ -293,7 +293,7 @@ describe("scroll/bottom calculations", () => {
     expect(
       isNearBottomForStreamRenderStrategy({
         strategy,
-        offsetY: 12,
+        offsetY: 688,
         viewportHeight: 300,
         contentHeight: 1000,
         threshold: 24,
@@ -302,7 +302,7 @@ describe("scroll/bottom calculations", () => {
     expect(
       isNearBottomForStreamRenderStrategy({
         strategy,
-        offsetY: 40,
+        offsetY: 600,
         viewportHeight: 300,
         contentHeight: 1000,
         threshold: 24,
@@ -314,7 +314,7 @@ describe("scroll/bottom calculations", () => {
         viewportHeight: 300,
         contentHeight: 1000,
       }),
-    ).toBe(0);
+    ).toBe(700);
   });
 
   it("maps scroll-to-bottom to max offset for forward_stream", () => {
@@ -334,35 +334,36 @@ describe("scroll/bottom calculations", () => {
 });
 
 describe("edge slot semantics", () => {
-  it("uses footer slot for forward_stream and header slot for inverted_stream", () => {
+  it("uses footer slot for both web and native top-down streams", () => {
     const EdgeSlot = () => null;
-    const forward = resolveStreamRenderStrategy({
+    const web = resolveStreamRenderStrategy({
       platform: "web",
       isMobileBreakpoint: false,
     });
-    const inverted = resolveStreamRenderStrategy({
+    const native = resolveStreamRenderStrategy({
       platform: "android",
       isMobileBreakpoint: false,
     });
 
-    const forwardProps = getStreamEdgeSlotProps({
-      strategy: forward,
-      component: EdgeSlot,
-      gapSize: 4,
-    });
-    const invertedProps = getStreamEdgeSlotProps({
-      strategy: inverted,
-      component: EdgeSlot,
-      gapSize: 4,
-    });
-
-    expect(forwardProps).toEqual({
+    expect(
+      getStreamEdgeSlotProps({
+        strategy: web,
+        component: EdgeSlot,
+        gapSize: 4,
+      }),
+    ).toEqual({
       ListFooterComponent: EdgeSlot,
       ListFooterComponentStyle: { marginTop: 4 },
     });
-    expect(invertedProps).toEqual({
-      ListHeaderComponent: EdgeSlot,
-      ListHeaderComponentStyle: { marginBottom: 4 },
+    expect(
+      getStreamEdgeSlotProps({
+        strategy: native,
+        component: EdgeSlot,
+        gapSize: 4,
+      }),
+    ).toEqual({
+      ListFooterComponent: EdgeSlot,
+      ListFooterComponentStyle: { marginTop: 4 },
     });
   });
 });
@@ -374,80 +375,80 @@ describe("layout strategy edges", () => {
   ];
 
   it("uses the newest history edge as the history/live boundary", () => {
-    const forward = resolveStreamRenderStrategy({
+    const web = resolveStreamRenderStrategy({
       platform: "web",
       isMobileBreakpoint: false,
     });
-    const inverted = resolveStreamRenderStrategy({
+    const native = resolveStreamRenderStrategy({
       platform: "android",
       isMobileBreakpoint: false,
     });
 
-    const forwardHistory = orderTailForStreamRenderStrategy({ strategy: forward, streamItems });
-    const invertedHistory = orderTailForStreamRenderStrategy({ strategy: inverted, streamItems });
+    const webHistory = orderTailForStreamRenderStrategy({ strategy: web, streamItems });
+    const nativeHistory = orderTailForStreamRenderStrategy({ strategy: native, streamItems });
 
     expect(
       getHistoryLiveBoundaryIndexForStreamRenderStrategy({
-        strategy: forward,
-        history: forwardHistory,
+        strategy: web,
+        history: webHistory,
       }),
     ).toBe(1);
     expect(
       getHistoryLiveBoundaryIndexForStreamRenderStrategy({
-        strategy: inverted,
-        history: invertedHistory,
+        strategy: native,
+        history: nativeHistory,
       }),
-    ).toBe(0);
+    ).toBe(1);
   });
 
   it("uses the oldest live-head edge as the live-head/history boundary", () => {
-    const forward = resolveStreamRenderStrategy({
+    const web = resolveStreamRenderStrategy({
       platform: "web",
       isMobileBreakpoint: false,
     });
-    const inverted = resolveStreamRenderStrategy({
+    const native = resolveStreamRenderStrategy({
       platform: "ios",
       isMobileBreakpoint: false,
     });
 
-    const forwardHead = orderHeadForStreamRenderStrategy({
-      strategy: forward,
+    const webHead = orderHeadForStreamRenderStrategy({
+      strategy: web,
       streamHead: streamItems,
     });
-    const invertedHead = orderHeadForStreamRenderStrategy({
-      strategy: inverted,
+    const nativeHead = orderHeadForStreamRenderStrategy({
+      strategy: native,
       streamHead: streamItems,
     });
 
     expect(
       getLiveHeadHistoryBoundaryIndexForStreamRenderStrategy({
-        strategy: forward,
-        liveHead: forwardHead,
+        strategy: web,
+        liveHead: webHead,
       }),
     ).toBe(0);
     expect(
       getLiveHeadHistoryBoundaryIndexForStreamRenderStrategy({
-        strategy: inverted,
-        liveHead: invertedHead,
+        strategy: native,
+        liveHead: nativeHead,
       }),
-    ).toBe(1);
+    ).toBe(0);
   });
 
-  it("names the frame child order needed by native inverted cells", () => {
-    const forward = resolveStreamRenderStrategy({
+  it("uses content-then-footer child order for both web and native top-down cells", () => {
+    const web = resolveStreamRenderStrategy({
       platform: "web",
       isMobileBreakpoint: false,
     });
-    const inverted = resolveStreamRenderStrategy({
+    const native = resolveStreamRenderStrategy({
       platform: "android",
       isMobileBreakpoint: false,
     });
 
-    expect(getFrameChildOrderForStreamRenderStrategy({ strategy: forward })).toBe(
+    expect(getFrameChildOrderForStreamRenderStrategy({ strategy: web })).toBe(
       "content-then-footer",
     );
-    expect(getFrameChildOrderForStreamRenderStrategy({ strategy: inverted })).toBe(
-      "footer-then-content",
+    expect(getFrameChildOrderForStreamRenderStrategy({ strategy: native })).toBe(
+      "content-then-footer",
     );
   });
 });

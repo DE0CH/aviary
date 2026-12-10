@@ -38,9 +38,22 @@ const MIME = {
 export function startStandIn({ appDir, port = 0, host = "127.0.0.1", appScheme = null, quiet = false, onRequest = null }) {
   const root = path.resolve(appDir);
   if (quiet) content.quiet();
+  const jitterReports = [];
   const server = http.createServer((req, res) => {
     onRequest?.(req.method, req.url);
     const url = new URL(req.url, "http://stand-in");
+    if (req.method === "POST" && url.pathname === "/__walk/jitter") {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        try {
+          jitterReports.push(JSON.parse(body));
+        } catch {}
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"ok":true}');
+      });
+      return;
+    }
     if (appScheme && url.pathname === "/api/jarvis/app-signin") {
       const state = encodeURIComponent(url.searchParams.get("state") ?? "");
       res.writeHead(302, { location: `${appScheme}://signed-in?state=${state}#token=stand-in` });
@@ -92,7 +105,7 @@ export function startStandIn({ appDir, port = 0, host = "127.0.0.1", appScheme =
   return new Promise((resolve) => {
     server.listen(port, host, () => {
       const { port: bound } = server.address();
-      resolve({ url: `http://127.0.0.1:${bound}`, close: () => new Promise((done) => {
+      resolve({ url: `http://127.0.0.1:${bound}`, jitterReports, close: () => new Promise((done) => {
         // a client still connected (the app) would hold the server open: end it
         for (const client of sockets.clients) client.terminate();
         sockets.close();

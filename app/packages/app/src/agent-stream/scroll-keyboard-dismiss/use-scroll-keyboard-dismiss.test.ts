@@ -26,11 +26,12 @@ function at(timestamp: number, y: number) {
   return { timeStamp: timestamp, nativeEvent: { contentOffset: { y }, timestamp } } as never;
 }
 
-/** A drag from y 0 at t 0 to `y` at `ms`, sampled every 10 ms, then released there. */
-function drag(hook: ReturnType<typeof useScrollKeyboardDismiss>, y: number, ms: number) {
-  hook.onScrollBeginDrag(at(1000, 0));
-  for (let t = 10; t < ms; t += 10) hook.onScroll(at(1000 + t, (y * t) / ms));
-  hook.onScrollEndDrag(at(1000 + ms, y));
+/** An upward drag (scrolling toward older messages in a top-down list) of `distance` pt over `ms`, sampled every 10 ms. */
+function drag(hook: ReturnType<typeof useScrollKeyboardDismiss>, distance: number, ms: number) {
+  const startY = 600;
+  hook.onScrollBeginDrag(at(1000, startY));
+  for (let t = 10; t < ms; t += 10) hook.onScroll(at(1000 + t, startY - (distance * t) / ms));
+  hook.onScrollEndDrag(at(1000 + ms, startY - distance));
 }
 
 describe("useScrollKeyboardDismiss", () => {

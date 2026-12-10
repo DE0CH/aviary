@@ -1,0 +1,22 @@
+{
+  "name": "@getpaseo/chat-scroll-view",
+  "version": "0.1.0",
+  "description": "Native top-down chat scroll container with synchronous CATransaction/onLayout bottom-pinning and prepend anchoring",
+  "license": "Apache-2.0",
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsgo --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "expo-modules-core": "*",
+    "vitest": "^4.1.6"
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}

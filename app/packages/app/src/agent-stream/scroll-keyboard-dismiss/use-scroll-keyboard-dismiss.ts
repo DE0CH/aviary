@@ -1,10 +1,5 @@
 import { useRef } from "react";
-import {
-  Keyboard,
-  TextInput,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from "react-native";
+import { Keyboard, TextInput } from "react-native";
 import { useKeyboardShift } from "@/keyboard/shift";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
@@ -12,9 +7,10 @@ import {
   IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE,
   recordScroll,
   releaseDrag,
+  type ScrollKeyboardDismissEvent,
 } from "./model";
 
-type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
+type ScrollEvent = ScrollKeyboardDismissEvent;
 
 /**
  * Owns the chat history's flick-to-dismiss behavior. The native stream only

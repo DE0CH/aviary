@@ -334,7 +334,15 @@ async function main() {
     screenshot("cover-sign-in");
     if (!check("the app starts on its sign-in screen", signIn)) return;
     tap(signIn);
-    const signedIn = await waitFor((n) => composer(n) || byId(n, "menu-button"), 90_000, "signed-in");
+    const signedIn = await waitFor((n) => {
+      const ready = composer(n) || byId(n, "menu-button");
+      if (ready) return ready;
+      // On a slow emulator, the first WebSocket connect after returning from the Custom Tab
+      // can briefly land on the offline retry screen; tap "Try again" so the check doesn't flake.
+      const retry = byText(n, "Try again");
+      if (retry) tap(retry);
+      return null;
+    }, 90_000, "signed-in");
     screenshot("cover-signed-in");
     if (!check("sign-in returns to the app, signed in", signedIn)) return;
     const pid = appPid();

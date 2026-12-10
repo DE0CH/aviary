@@ -142,9 +142,9 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       hostIdByFoldedMessageId.set(getStreamItemMessageId(item), host.id);
       if (expanded) nestedItemIds.add(item.id);
     }
-    // Folded steps render inside TurnSummaryLine's ExpandableBadge details (EaseHeight + RowAnchor)
-    // rather than splicing directly into the FlatList array, so opening/closing animates smoothly
-    // with the same component as tool-call groups and individual tool calls.
+    // Folded steps render inside TurnSummaryLine's ExpandableBadge details (EaseHeight inside
+    // top-down ChatScrollView) rather than splicing directly into the row array, so opening/closing
+    // animates smoothly downward with the same component as tool-call groups and individual tool calls.
     // a question or wait card stays where it was asked or read, above the reply; files and schedules go under it
     const cards = pinned.filter(isPersonCardItem);
     output.push(...cards);

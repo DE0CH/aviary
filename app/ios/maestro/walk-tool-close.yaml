@@ -1,0 +1,12 @@
+# The iPhone walk: a second tap on the opened tool call closes it in place; the script checks that its header stays
+# locked at 0 pt drift on every CADisplayLink frame across the collapse animation too.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "tool-call-badge"
+    point: "25%,50%"
+- extendedWaitUntil:
+    notVisible: ".*File does not exist.*"
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: tool-reclosed

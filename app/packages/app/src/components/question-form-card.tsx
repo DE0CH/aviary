@@ -20,7 +20,6 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import type { EditingTextInputHandle } from "@/components/ui/text-input/types";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
-import { useRowAnchor } from "@/agent-stream/row-anchor";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
@@ -475,45 +474,6 @@ export function QuestionFormCard({
   const otherInputRef = useRef<EditingTextInputHandle | null>(null);
   const [respondingAction, setRespondingAction] = useState<"submit" | "dismiss" | null>(null);
   const [activeQuestionIndex, setActiveQuestionIndex] = useState(0);
-  const rowAnchor = useRowAnchor();
-  const tapAnchorHeldRef = useRef(false);
-  const tapAnchorReleaseRafRef = useRef<number | null>(null);
-
-  const releaseTapAnchorNow = useCallback(() => {
-    if (tapAnchorReleaseRafRef.current !== null) {
-      cancelAnimationFrame(tapAnchorReleaseRafRef.current);
-      tapAnchorReleaseRafRef.current = null;
-    }
-    if (tapAnchorHeldRef.current) {
-      tapAnchorHeldRef.current = false;
-      rowAnchor?.endAnchor();
-    }
-  }, [rowAnchor]);
-
-  const beginTapAnchorForStepChange = useCallback(() => {
-    if (!rowAnchor) return;
-    if (tapAnchorReleaseRafRef.current !== null) {
-      cancelAnimationFrame(tapAnchorReleaseRafRef.current);
-      tapAnchorReleaseRafRef.current = null;
-    }
-    if (!tapAnchorHeldRef.current) {
-      tapAnchorHeldRef.current = true;
-      rowAnchor.beginAnchor({ userTap: true });
-    }
-    // Hold across two frames so EaseHeight's coalesced onLayout resize can take over the anchor
-    // when the next question's height differs, or cleanly release when the height is unchanged.
-    tapAnchorReleaseRafRef.current = requestAnimationFrame(() => {
-      tapAnchorReleaseRafRef.current = requestAnimationFrame(() => {
-        tapAnchorReleaseRafRef.current = null;
-        if (tapAnchorHeldRef.current) {
-          tapAnchorHeldRef.current = false;
-          rowAnchor.endAnchor();
-        }
-      });
-    });
-  }, [rowAnchor]);
-
-  useEffect(() => () => releaseTapAnchorNow(), [releaseTapAnchorNow]);
 
   const toggleOption = useCallback(
     (qIndex: number, optIndex: number, multiSelect: boolean) => {
@@ -547,12 +507,11 @@ export function QuestionFormCard({
       if (!isMobile && !multiSelect && next.size > 0 && qIndex === activeQuestionIndex && questions) {
         const nextIndex = Math.min(qIndex + 1, questions.length - 1);
         if (nextIndex !== activeQuestionIndex) {
-          beginTapAnchorForStepChange();
           setActiveQuestionIndex(nextIndex);
         }
       }
     },
-    [activeQuestionIndex, beginTapAnchorForStepChange, isMobile, questions, selections],
+    [activeQuestionIndex, isMobile, questions, selections],
   );
 
   const setOtherText = useCallback(
@@ -626,10 +585,9 @@ export function QuestionFormCard({
   const handleSelectQuestion = useCallback(
     (index: number) => {
       if (index === resolvedActiveQuestionIndex) return;
-      beginTapAnchorForStepChange();
       setActiveQuestionIndex(index);
     },
-    [beginTapAnchorForStepChange, resolvedActiveQuestionIndex],
+    [resolvedActiveQuestionIndex],
   );
 
   const navIsAnswered = useCallback(
@@ -641,14 +599,12 @@ export function QuestionFormCard({
   const handlePrimaryAction = useCallback(() => {
     if (!isLastQuestion) {
       if (!activeQuestionAnswered || isResponding) return;
-      beginTapAnchorForStepChange();
       setActiveQuestionIndex((index) => Math.min(index + 1, (questions?.length ?? 1) - 1));
       return;
     }
     handleSubmit();
   }, [
     activeQuestionAnswered,
-    beginTapAnchorForStepChange,
     handleSubmit,
     isLastQuestion,
     isResponding,

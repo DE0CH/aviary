@@ -6,32 +6,59 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamItem } from "@/types/stream";
 import type { StreamRenderInput, StreamSegmentRenderers, StreamViewportHandle } from "./strategy";
-import { useRowAnchor, type RowAnchor } from "./row-anchor";
 
 const nativeState = vi.hoisted(() => ({
-  scrollToOffsetCalls: [] as { offset: number; animated?: boolean }[],
-  lastFlatListProps: null as Record<string, unknown> | null,
-  lastRowAnchor: null as RowAnchor | null,
-  sharedValues: [] as { value: unknown }[],
-  scrollOffsetSV: { value: 0 },
+  scrollToBottomCalls: [] as boolean[],
+  stopFollowingCalls: 0,
+  startJitterProbeCalls: [] as string[],
+  stopJitterProbeCalls: 0,
+  lastProps: null as Record<string, unknown> | null,
+  siteOrigin: "https://ai.yyc-internal.com" as string | null,
 }));
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children, testID }: React.PropsWithChildren<{ testID?: string }>) =>
     React.createElement("div", { "data-testid": testID }, children),
-  FlatList: React.forwardRef(function MockFlatList(
-    props: Record<string, unknown>,
+}));
+
+vi.mock("@getpaseo/chat-scroll-view", () => ({
+  ChatScrollView: React.forwardRef(function MockChatScrollView(
+    props: Record<string, unknown> & { children?: React.ReactNode },
     ref: React.ForwardedRef<unknown>,
   ) {
-    nativeState.lastFlatListProps = props;
+    nativeState.lastProps = props;
     React.useImperativeHandle(ref, () => ({
-      scrollToOffset(params: { offset: number; animated?: boolean }) {
-        nativeState.scrollToOffsetCalls.push(params);
+      scrollToBottom(animated = false) {
+        nativeState.scrollToBottomCalls.push(animated);
+      },
+      stopFollowing() {
+        nativeState.stopFollowingCalls += 1;
+      },
+      scrollToOffset() {},
+      async startJitterProbe(targetTestId: string) {
+        nativeState.startJitterProbeCalls.push(targetTestId);
+      },
+      async stopJitterProbe() {
+        nativeState.stopJitterProbeCalls += 1;
+        return {
+          targetId: "tool-call-badge",
+          found: true,
+          frameCount: 30,
+          initialY: 320,
+          minY: 320,
+          maxY: 320,
+          maxFrameToFrameDriftPt: 0,
+          maxTotalDriftPt: 0,
+          maxOffsetDriftPt: 0,
+        };
       },
     }));
-    const header = props.ListHeaderComponent as React.ReactNode;
-    return React.createElement("div", { "data-testid": props.testID as string }, header);
+    return React.createElement(
+      "div",
+      { "data-testid": props.testID as string },
+      props.children,
+    );
   }),
 }));
 
@@ -45,64 +72,18 @@ vi.mock("@/components/ui/loading-spinner", () => ({
 }));
 
 vi.mock("@/keyboard/shift", () => ({
-  useKeyboardShift: () => ({ shift: 0 }),
-  useKeyboardStreamInset: () => ({
-    contentContainerPaddingBottom: 0,
-    contentInset: undefined,
-  }),
+  useKeyboardShift: () => ({ shift: { value: 0 } }),
+  useKeyboardStreamInset: () => ({ topInset: 0 }),
+}));
+
+vi.mock("@/yyc/site", () => ({
+  siteOrigin: () => nativeState.siteOrigin,
 }));
 
 vi.mock("@/components/ui/ease-height", () => ({
   EaseHeight: ({ children }: React.PropsWithChildren) =>
     React.createElement(React.Fragment, null, children),
 }));
-
-vi.mock("react-native-reanimated", () => {
-  const FlatList = React.forwardRef(function MockAnimatedFlatList(
-    props: Record<string, unknown>,
-    ref: React.ForwardedRef<unknown>,
-  ) {
-    nativeState.lastFlatListProps = props;
-    React.useImperativeHandle(ref, () => ({
-      scrollToOffset(params: { offset: number; animated?: boolean }) {
-        nativeState.scrollToOffsetCalls.push(params);
-      },
-    }));
-    const header = props.ListHeaderComponent as React.ReactNode;
-    return React.createElement("div", { "data-testid": props.testID as string }, header);
-  });
-
-  return {
-    default: { FlatList },
-    scrollTo: vi.fn(),
-    useAnimatedRef: () => {
-      const ref = React.useRef<((node: unknown) => void) & { current: unknown } | null>(null);
-      if (!ref.current) {
-        const fn = ((node: unknown) => {
-          fn.current = node;
-        }) as ((node: unknown) => void) & { current: unknown };
-        fn.current = null;
-        ref.current = fn;
-      }
-      return ref.current;
-    },
-    useScrollViewOffset: () => {
-      const [sv] = React.useState(() => {
-        nativeState.scrollOffsetSV = { value: 0 };
-        return nativeState.scrollOffsetSV;
-      });
-      return sv;
-    },
-    useSharedValue: <T,>(initial: T) => {
-      const [sv] = React.useState(() => {
-        const created = { value: initial };
-        nativeState.sharedValues.push(created);
-        return created;
-      });
-      return sv;
-    },
-  };
-});
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -118,23 +99,16 @@ function userMessage(index: number): Extract<StreamItem, { kind: "user_message" 
   };
 }
 
-function RowAnchorCapture() {
-  nativeState.lastRowAnchor = useRowAnchor();
-  return null;
-}
-
 function createRenderers(): StreamSegmentRenderers {
   return {
-    renderHistoryVirtualizedRow: (item) => React.createElement("div", null, item.id),
-    renderHistoryMountedRow: (item) => React.createElement("div", null, item.id),
-    renderLiveHeadRow: (item) => React.createElement("div", null, item.id),
-    renderLiveAuxiliary: () => React.createElement(RowAnchorCapture),
+    renderHistoryVirtualizedRow: (item) => React.createElement("div", { "data-row": item.id }, item.id),
+    renderHistoryMountedRow: (item) => React.createElement("div", { "data-row": item.id }, item.id),
+    renderLiveHeadRow: (item) => React.createElement("div", { "data-row": item.id }, item.id),
+    renderLiveAuxiliary: () => React.createElement("div", { "data-testid": "live-aux" }),
   };
 }
 
-function createBaseInput(
-  overrides?: Partial<StreamRenderInput>,
-): StreamRenderInput {
+function createBaseInput(overrides?: Partial<StreamRenderInput>): StreamRenderInput {
   const viewportRef = { current: null as StreamViewportHandle | null };
   return {
     agentId: "agent-1",
@@ -167,7 +141,7 @@ function createBaseInput(
   };
 }
 
-describe("createNativeStreamStrategy", () => {
+describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
   let container: HTMLElement;
   let root: Root;
 
@@ -175,11 +149,12 @@ describe("createNativeStreamStrategy", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    nativeState.scrollToOffsetCalls = [];
-    nativeState.lastFlatListProps = null;
-    nativeState.lastRowAnchor = null;
-    nativeState.sharedValues = [];
-    nativeState.scrollOffsetSV = { value: 0 };
+    nativeState.scrollToBottomCalls = [];
+    nativeState.stopFollowingCalls = 0;
+    nativeState.startJitterProbeCalls = [];
+    nativeState.stopJitterProbeCalls = 0;
+    nativeState.lastProps = null;
+    nativeState.siteOrigin = "https://ai.yyc-internal.com";
   });
 
   afterEach(() => {
@@ -198,7 +173,6 @@ describe("createNativeStreamStrategy", () => {
         const [, setNearBottomRecord] = useState<{ value: boolean }>(() => ({ value: true }));
         const onNearBottomChange = React.useCallback((next: boolean) => {
           nearBottomCalls.push(next);
-          // Cap updates so a regression fails fast instead of hanging act().
           if (nearBottomCalls.length <= 60) {
             setNearBottomRecord({ value: next });
           }
@@ -212,62 +186,96 @@ describe("createNativeStreamStrategy", () => {
       });
 
       expect(errorSpy).not.toHaveBeenCalled();
-      expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
       expect(nearBottomCalls).toEqual([true]);
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it("does not re-run prepareForStickyContentChange or churn viewportRef on unrelated re-renders", () => {
+  it("renders rows in natural chronological top-down order inside chat-row-list", () => {
     const strategy = createNativeStreamStrategy();
-    const viewportRef = { current: null as StreamViewportHandle | null };
-    const onNearBottomChange = vi.fn();
-    const baseInput = createBaseInput({ viewportRef, onNearBottomChange });
+    const baseInput = createBaseInput({
+      segments: {
+        historyVirtualized: [],
+        historyMounted: [userMessage(1), userMessage(2)],
+        liveHead: [userMessage(3)],
+      },
+    });
 
     act(() => {
       root.render(<>{strategy.render(baseInput)}</>);
     });
 
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
+    const rowList = container.querySelector('[data-testid="chat-row-list"]');
+    expect(rowList).not.toBeNull();
+    const rowIds = Array.from(rowList!.querySelectorAll("[data-row]")).map((el) =>
+      el.getAttribute("data-row"),
+    );
+    expect(rowIds).toEqual(["message-1", "message-2", "message-3"]);
+  });
+
+  it("synchronously bumps detachEpoch and calls native stopFollowing without replacing viewportRef", () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = { current: null as StreamViewportHandle | null };
+    const baseInput = createBaseInput({ viewportRef });
+
+    act(() => {
+      root.render(<>{strategy.render(baseInput)}</>);
+    });
+
     const initialHandle = viewportRef.current;
     expect(initialHandle).not.toBeNull();
-
-    // Toggling row anchoring re-renders NativeStreamViewport without changing historyRows/liveHead.
-    // It must NOT fire prepareForStickyContentChange -> scrollToBottom or replace viewportRef.
-    act(() => {
-      nativeState.lastRowAnchor?.beginAnchor();
-    });
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
-    expect(viewportRef.current).toBe(initialHandle);
+    expect(nativeState.lastProps?.detachEpoch).toBe(0);
 
     act(() => {
-      nativeState.lastRowAnchor?.endAnchor();
+      viewportRef.current?.stopFollowing("opened-details");
     });
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
-    expect(viewportRef.current).toBe(initialHandle);
 
-    // Re-rendering with a new liveHead item DOES trigger sticky bottom scroll,
-    // without emitting redundant onNearBottomChange(true) updates.
+    expect(viewportRef.current).toBe(initialHandle);
+    expect(nativeState.stopFollowingCalls).toBe(1);
+    expect(nativeState.lastProps?.detachEpoch).toBe(1);
+    // Does not start jitter probe on production sites
+    expect(nativeState.startJitterProbeCalls).toEqual([]);
+  });
+
+  it("bumps followEpoch and invokes native scrollToBottom for manual jumps and route entry", () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = { current: null as StreamViewportHandle | null };
+    const baseInput = createBaseInput({ viewportRef });
+
+    act(() => {
+      root.render(<>{strategy.render(baseInput)}</>);
+    });
+
+    expect(nativeState.lastProps?.followEpoch).toBe(0);
+
+    act(() => {
+      viewportRef.current?.scrollToBottom("jump-to-bottom");
+    });
+    expect(nativeState.lastProps?.followEpoch).toBe(1);
+    expect(nativeState.lastProps?.followAnimated).toBe(true);
+    expect(nativeState.scrollToBottomCalls).toEqual([true]);
+
     act(() => {
       root.render(
         <>
           {strategy.render({
             ...baseInput,
-            segments: {
-              ...baseInput.segments,
-              liveHead: [...baseInput.segments.liveHead, userMessage(3)],
+            routeBottomAnchorRequest: {
+              agentId: "agent-1",
+              reason: "resume",
+              requestKey: "resume-1",
             },
           })}
         </>,
       );
     });
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(2);
-    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
-    expect(onNearBottomChange).toHaveBeenCalledWith(true);
+    expect(nativeState.lastProps?.followEpoch).toBe(2);
+    expect(nativeState.lastProps?.followAnimated).toBe(false);
+    expect(nativeState.scrollToBottomCalls).toEqual([true, false]);
   });
 
-  it("deduplicates repeated near-bottom notifications but reports real transitions and agent switches", () => {
+  it("deduplicates near-bottom transitions from native top-down scroll events and resets on agent switch", () => {
     const strategy = createNativeStreamStrategy();
     const onNearBottomChange = vi.fn();
     const baseInput = createBaseInput({ onNearBottomChange });
@@ -278,47 +286,51 @@ describe("createNativeStreamStrategy", () => {
     expect(onNearBottomChange).toHaveBeenCalledTimes(1);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(true);
 
-    const onScroll = nativeState.lastFlatListProps?.onScroll as
+    const onScroll = nativeState.lastProps?.onScroll as
       | ((event: {
+          timeStamp: number;
           nativeEvent: {
             contentOffset: { x: number; y: number };
             contentSize: { width: number; height: number };
             layoutMeasurement: { width: number; height: number };
+            timestamp: number;
           };
         }) => void)
       | undefined;
 
     const scrollEvent = (y: number) => ({
+      timeStamp: 1000,
       nativeEvent: {
         contentOffset: { x: 0, y },
         contentSize: { width: 390, height: 1200 },
         layoutMeasurement: { width: 390, height: 700 },
+        timestamp: 1000,
       },
     });
 
-    // Repeated near-bottom scroll frames do not spam parent state updates
+    // At bottom (maxOffsetY = 500): stays near bottom without spamming
     act(() => {
-      onScroll?.(scrollEvent(0));
-      onScroll?.(scrollEvent(4));
+      onScroll?.(scrollEvent(500));
+      onScroll?.(scrollEvent(490));
     });
     expect(onNearBottomChange).toHaveBeenCalledTimes(1);
 
-    // Scrolling away notifies once with false
+    // Scrolled up away from bottom (offsetY = 300, distance = 200 > 32)
     act(() => {
-      onScroll?.(scrollEvent(120));
-      onScroll?.(scrollEvent(180));
+      onScroll?.(scrollEvent(300));
+      onScroll?.(scrollEvent(200));
     });
     expect(onNearBottomChange).toHaveBeenCalledTimes(2);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(false);
 
-    // Returning near bottom notifies once with true
+    // Back near bottom
     act(() => {
-      onScroll?.(scrollEvent(0));
+      onScroll?.(scrollEvent(495));
     });
     expect(onNearBottomChange).toHaveBeenCalledTimes(3);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(true);
 
-    // Switching agents resets the deduplication tracker
+    // Switching agents passes the new sessionKey and resets near-bottom tracking
     act(() => {
       root.render(
         <>
@@ -333,166 +345,49 @@ describe("createNativeStreamStrategy", () => {
         </>,
       );
     });
+    expect(nativeState.lastProps?.sessionKey).toBe("agent-2");
     expect(onNearBottomChange).toHaveBeenCalledTimes(4);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(true);
   });
 
-  it("keeps viewportRef stable and avoids spurious prepareForStickyContentChange across mode transitions", () => {
+  it("triggers older-history pagination when scrolled near the visual top (offsetY <= 96)", async () => {
+    const onNearHistoryStart = vi.fn(() => true);
     const strategy = createNativeStreamStrategy();
-    const viewportRef = { current: null as StreamViewportHandle | null };
-    const baseInput = createBaseInput({ viewportRef });
+    const baseInput = createBaseInput({
+      hasOlderHistory: true,
+      olderHistoryProgressKey: "page-1",
+      onNearHistoryStart,
+    });
 
     act(() => {
       root.render(<>{strategy.render(baseInput)}</>);
     });
-
-    const initialHandle = viewportRef.current;
-    expect(initialHandle).not.toBeNull();
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
-
-    // Detaching updates bottomAnchorController.mode, which must not churn viewportRef
-    // or spuriously invoke prepareForStickyContentChange.
-    act(() => {
-      viewportRef.current?.stopFollowing("opened-details");
-    });
-    expect(viewportRef.current).toBe(initialHandle);
-    expect(nativeState.scrollToOffsetCalls).toHaveLength(1);
-  });
-
-  it("clears stuck dragging state, seeds anchorOffset on UI thread, and aligns scrollTo by 1 frame", async () => {
-    const reanimated = await import("react-native-reanimated");
-    const scrollToSpy = vi.mocked(reanimated.scrollTo);
-    scrollToSpy.mockClear();
-    const flushRaf = () =>
-      act(async () => {
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-      });
-
-    const strategy = createNativeStreamStrategy();
-    const baseInput = createBaseInput();
-    act(() => {
-      root.render(<>{strategy.render(baseInput)}</>);
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
     });
 
-    const onScrollBeginDrag = nativeState.lastFlatListProps?.onScrollBeginDrag as (e: unknown) => void;
-    const onScroll = nativeState.lastFlatListProps?.onScroll as (e: unknown) => void;
-    const onMomentumScrollBegin = nativeState.lastFlatListProps?.onMomentumScrollBegin as () => void;
-    const onLayout = nativeState.lastFlatListProps?.onLayout as (e: unknown) => void;
-    const onContentSizeChange = nativeState.lastFlatListProps?.onContentSizeChange as (
-      w: number,
-      h: number,
-    ) => void;
+    const onScrollBeginDrag = nativeState.lastProps?.onScrollBeginDrag as (e: unknown) => void;
+    const onScroll = nativeState.lastProps?.onScroll as (e: unknown) => void;
 
-    act(() => {
-      onLayout({ nativeEvent: { layout: { width: 390, height: 700 } } });
-      onContentSizeChange(390, 2000);
-      // User drags to y=420 and enters momentum, then taps a thinking block before onMomentumScrollEnd fires.
-      onScrollBeginDrag({
-        timeStamp: 100,
-        nativeEvent: { contentOffset: { x: 0, y: 100 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
-      });
-      // UI thread scrollOffset tracks live at 420 even if JS scrollOffsetYRef lags at 380.
-      nativeState.scrollOffsetSV.value = 420;
-      onScroll({
-        timeStamp: 150,
-        nativeEvent: { contentOffset: { x: 0, y: 380 }, contentSize: { width: 390, height: 2000 }, layoutMeasurement: { width: 390, height: 700 } },
-      });
-      onMomentumScrollBegin();
+    const eventAt = (y: number) => ({
+      timeStamp: 1000,
+      nativeEvent: {
+        contentOffset: { x: 0, y },
+        contentSize: { width: 390, height: 2000 },
+        layoutMeasurement: { width: 390, height: 700 },
+        timestamp: 1000,
+      },
     });
 
-    // Non-tap beginAnchor (e.g. remount/relayout during active drag) must NOT clear the drag guard.
     act(() => {
-      nativeState.lastRowAnchor?.beginAnchor();
-      nativeState.lastRowAnchor?.keepTop(50);
-      nativeState.lastRowAnchor?.endAnchor();
+      onScrollBeginDrag(eventAt(400));
+      onScroll(eventAt(400));
     });
-    await flushRaf();
-    expect(scrollToSpy).not.toHaveBeenCalled();
-
-    // Explicit user tap clears stuck momentum and seeds anchorOffset from live UI-thread scrollOffset (420).
-    // scrollTo is deferred by 1 frame so it lands in lockstep with Fabric's ShadowTree height commit.
-    act(() => {
-      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
-      nativeState.lastRowAnchor?.keepTop(50);
-    });
-    expect(scrollToSpy).not.toHaveBeenCalled();
-    await flushRaf();
-    expect(scrollToSpy).toHaveBeenCalledTimes(1);
-    expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 470, false);
-
-    // keepTopUnlessAtBottom anchors when scrolled up (> 8), and stays at 0 when at the bottom (<= 8).
-    act(() => {
-      nativeState.lastRowAnchor?.keepTopUnlessAtBottom(30);
-    });
-    await flushRaf();
-    expect(scrollToSpy).toHaveBeenLastCalledWith(expect.anything(), 0, 500, false);
+    expect(onNearHistoryStart).not.toHaveBeenCalled();
 
     act(() => {
-      nativeState.lastRowAnchor?.endAnchor();
-      nativeState.scrollOffsetSV.value = 0;
-      onScroll({
-        timeStamp: 200,
-        nativeEvent: { contentOffset: { x: 0, y: 0 }, contentSize: { width: 390, height: 2080 }, layoutMeasurement: { width: 390, height: 700 } },
-      });
-      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
-      nativeState.lastRowAnchor?.keepTopUnlessAtBottom(40);
+      onScroll(eventAt(40));
     });
-    await flushRaf();
-    // No extra scrollTo when at offset 0 for revealInPlace
-    expect(scrollToSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it("avoids rubber-band overscroll on short flexGrow:1 lists and defers near-bottom updates while anchoring", async () => {
-    const reanimated = await import("react-native-reanimated");
-    const scrollToSpy = vi.mocked(reanimated.scrollTo);
-    scrollToSpy.mockClear();
-    const flushRaf = () =>
-      act(async () => {
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-      });
-
-    const onNearBottomChange = vi.fn();
-    const strategy = createNativeStreamStrategy();
-    const baseInput = createBaseInput({ onNearBottomChange });
-    act(() => {
-      root.render(<>{strategy.render(baseInput)}</>);
-    });
-    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
-    expect(onNearBottomChange).toHaveBeenLastCalledWith(true);
-
-    const onLayout = nativeState.lastFlatListProps?.onLayout as (e: unknown) => void;
-    const onContentSizeChange = nativeState.lastFlatListProps?.onContentSizeChange as (w: number, h: number) => void;
-    const onScroll = nativeState.lastFlatListProps?.onScroll as (e: unknown) => void;
-
-    // Short conversation: flexGrow:1 reports contentHeight === viewportHeight (700)
-    act(() => {
-      onLayout({ nativeEvent: { layout: { width: 390, height: 700 } } });
-      onContentSizeChange(390, 700);
-      nativeState.scrollOffsetSV.value = 0;
-      nativeState.lastRowAnchor?.beginAnchor({ userTap: true });
-      nativeState.lastRowAnchor?.keepTop(180);
-    });
-    await flushRaf();
-    // Must NOT blindly add +180 to flexGrow-inflated 700 and drive scrollTo(0, 180)
-    expect(scrollToSpy).not.toHaveBeenCalled();
-
-    // Mid-spring scroll events must defer onNearBottomChange until endAnchor() releases
-    act(() => {
-      onScroll({
-        timeStamp: 300,
-        nativeEvent: {
-          contentOffset: { x: 0, y: 120 },
-          contentSize: { width: 390, height: 1200 },
-          layoutMeasurement: { width: 390, height: 700 },
-        },
-      });
-    });
-    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      nativeState.lastRowAnchor?.endAnchor();
-    });
-    expect(onNearBottomChange).toHaveBeenCalledTimes(2);
-    expect(onNearBottomChange).toHaveBeenLastCalledWith(false);
+    expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
   });
 });
