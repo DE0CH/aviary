@@ -31,6 +31,17 @@ push() { # push <local image> <remote>: prints the pushed manifest's digest. The
   echo "publish-images: no digest for $2" >&2
   exit 1
 }
+create_index() { # create_index <remote> <ref>...: retries GHCR eventual-consistency `not found` right after push
+  local remote=$1 try
+  shift
+  for try in 1 2 3 4; do
+    if docker buildx imagetools create -t "$remote" "$@"; then return; fi
+    echo "publish-images: imagetools create $try of $remote failed" >&2
+    [ "$try" = 4 ] || sleep "${PUBLISH_PUSH_WAIT:-15}"
+  done
+  echo "publish-images: imagetools create failed for $remote" >&2
+  exit 1
+}
 for name in pigeon magpie hermit herald sandboxd aviary-testing hermit-sandbox; do
   remote=ghcr.io/de0ch/$name:$sha12
   if digest=$(docker buildx imagetools inspect "$remote" --format '{{json .Manifest.Digest}}' 2>/dev/null | jq -r .); then
@@ -50,7 +61,7 @@ for name in pigeon magpie hermit herald sandboxd aviary-testing hermit-sandbox; 
       docker rmi -f "$name:$sha12" "$remote-$a" >/dev/null
       refs+=("ghcr.io/de0ch/$name@$d")
     done
-    docker buildx imagetools create -t "$remote" "${refs[@]}"
+    create_index "$remote" "${refs[@]}"
     digest=$(docker buildx imagetools inspect "$remote" --format '{{json .Manifest.Digest}}' | jq -r .)
     docker buildx imagetools inspect "$remote"
   fi
