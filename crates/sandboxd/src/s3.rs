@@ -843,11 +843,7 @@ fn http_get_range(url: &str, start: u64, end: u64) -> Result<MmapBuf, String> {
         let copy_res = std::io::copy(&mut stdout, &mut buf);
         drop(stdout);
         let mut err_bytes = [0u8; 512];
-        let err_len = child
-            .stderr
-            .take()
-            .and_then(|mut s| s.read(&mut err_bytes).ok())
-            .unwrap_or(0);
+        let err_len = child.stderr.take().and_then(|mut s| s.read(&mut err_bytes).ok()).unwrap_or(0);
         let status = child.wait().map_err(|e| e.to_string())?;
         if copy_res.is_ok() && status.success() && buf.as_slice().len() == expected {
             return Ok(buf);
