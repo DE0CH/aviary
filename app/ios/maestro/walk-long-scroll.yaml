@@ -19,35 +19,40 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - takeScreenshot: long-initial-bottom
-# Scroll up away from the bottom of the multi-screen conversation
+# Scroll up away from the bottom of the multi-screen conversation (well inside agent-chat-scroll)
 - swipe:
-    start: 50%, 30%
-    end: 50%, 82%
-    duration: 350
+    start: 50%, 28%
+    end: 50%, 66%
+    duration: 320
 - swipe:
-    start: 50%, 30%
-    end: 50%, 82%
-    duration: 350
+    start: 50%, 28%
+    end: 50%, 66%
+    duration: 320
 - extendedWaitUntil:
     notVisible: ".*BOTTOM_SENTINEL_REACHABLE.*"
     timeout: 10000
-# Scroll all the way back down to the bottom and wait for any rubber-band bounce to settle
+# Scroll all the way back down to the bottom; start at y=62% (above the scroll-to-bottom button at y=668..716)
+# and x=25% so the swipe gesture always lands inside ChatScrollView, never on the floating chevron button.
 - swipe:
-    start: 50%, 80%
-    end: 50%, 20%
-    duration: 280
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
 - swipe:
-    start: 50%, 80%
-    end: 50%, 20%
-    duration: 280
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
 - swipe:
-    start: 50%, 80%
-    end: 50%, 20%
-    duration: 280
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
 - swipe:
-    start: 50%, 80%
-    end: 50%, 20%
-    duration: 280
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
 - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: ".*BOTTOM_SENTINEL_REACHABLE.*"

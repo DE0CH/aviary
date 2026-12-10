@@ -4,12 +4,15 @@ appId: ${APP_ID}
 ---
 # When expanded, tool-call-badge wraps both the ~40pt Pressable header and the details panel below it,
 # so tap near the top-left (15%,12%, directly on "Read") rather than the vertical midpoint (50%) or the
-# file-path link to hit the header toggle reliably.
-- tapOn:
-    id: "tool-call-badge"
-    point: "15%,12%"
-- extendedWaitUntil:
-    notVisible: ".*File does not exist.*"
-    timeout: 15000
+# file-path link; retry once in case the enclosing ScrollView consumes the first synthetic XCTest tap.
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          id: "tool-call-badge"
+          point: "15%,12%"
+      - extendedWaitUntil:
+          notVisible: ".*File does not exist.*"
+          timeout: 6000
 - waitForAnimationToEnd
 - takeScreenshot: tool-reclosed
