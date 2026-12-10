@@ -194,9 +194,37 @@ fn runs_of(v: &serde_json::Value) -> Vec<(String, decide::Run)> {
         .unwrap_or_default()
 }
 
+fn deployment_records(repo: &str, environment: &str) -> Result<Vec<decide::DeploymentRecord>> {
+    let v = retried(&format!("deployments/{environment}"), || {
+        gh(&format!(
+            "/repos/{repo}/deployments?environment={environment}&per_page=30"
+        ))
+    })?;
+    let mut out = Vec::new();
+    for d in v.as_array().into_iter().flatten() {
+        let Some(sha) = d["sha"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let payload = &d["payload"];
+        let rollback = payload["rollback"].as_bool().unwrap_or(false)
+            || d["description"].as_str().is_some_and(|s| s.contains("rollback"));
+        let blocked_sha = payload["blocked_sha"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        out.push(decide::DeploymentRecord {
+            sha: sha.to_owned(),
+            rollback,
+            blocked_sha,
+        });
+    }
+    Ok(out)
+}
+
 /// `ready HEAD WORKFLOWS [--again]` in a checkout of main at HEAD with its tags: the newest commit main has pointed at
 /// that is newer than every deploy (`deploy-<sha12>` tags) and whose parts are green; `--again` (the schedule's
-/// re-apply) lets the deployed commit itself count
+/// re-apply) lets the deployed commit itself count. Respects active rollbacks recorded in GitHub Deployments so a
+/// rolled-back SHA (and its ancestors) is never re-deployed automatically.
 fn ready(head: &str, workflows: &str, again: bool) -> Result<()> {
     let repo = env("GITHUB_REPOSITORY")?;
     let ws: Vec<String> = workflows
@@ -204,19 +232,39 @@ fn ready(head: &str, workflows: &str, again: bool) -> Result<()> {
         .map(|w| w.trim().to_string())
         .filter(|w| !w.is_empty())
         .collect();
-    // what runs: the deploy tags in HEAD's history; the commits newer than all of them (and the newest of them, again)
-    let deployed: Vec<String> = git(&["tag", "-l", "deploy-*", "--merged", head])?
+    // what runs: the deploy tags in HEAD's history, plus any blocked_sha from an active rollback on jarvis or yyc-ai
+    let mut stop_at: Vec<String> = git(&["tag", "-l", "deploy-*", "--merged", head])?
         .lines()
         .map(|t| git(&["rev-parse", &format!("{t}^{{commit}}")]))
         .collect::<Result<_>>()?;
-    let not: Vec<String> = deployed.iter().map(|d| format!("^{d}")).collect();
+    let mut rollback_pinned: Option<String> = None;
+    for env_name in ["yyc-ai", "jarvis"] {
+        if let Ok(recs) = deployment_records(&repo, env_name)
+            && let Some((pinned, blocked)) = decide::active_rollback(&recs)
+        {
+            if rollback_pinned.is_none() {
+                rollback_pinned = Some(pinned.to_owned());
+            }
+            if let Some(b) = blocked {
+                stop_at.push(b.to_owned());
+            }
+        }
+    }
+    let not: Vec<String> = stop_at.iter().map(|d| format!("^{d}")).collect();
     let mut range = vec!["rev-list", head];
     range.extend(not.iter().map(String::as_str));
     let mut newer: std::collections::HashSet<String> = git(&range)?.lines().map(String::from).collect();
-    if again && !deployed.is_empty() {
-        let mut tips = vec!["merge-base", "--independent"];
-        tips.extend(deployed.iter().map(String::as_str));
-        newer.extend(git(&tips)?.lines().map(String::from));
+    if again {
+        if let Some(pinned) = rollback_pinned {
+            // Re-apply the active rollback target (never clobber it with a newer blocked deploy-* tag).
+            println!("go {pinned}");
+            return Ok(());
+        }
+        if !stop_at.is_empty() {
+            let mut tips = vec!["merge-base", "--independent"];
+            tips.extend(stop_at.iter().map(String::as_str));
+            newer.extend(git(&tips)?.lines().map(String::from));
+        }
     }
     // the commits main has pointed at: those with main's own runs, newest push first
     let mut first_run: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
@@ -264,6 +312,21 @@ fn ready(head: &str, workflows: &str, again: bool) -> Result<()> {
     Ok(())
 }
 
+fn previous_good_cmd(environment: &str, rest: &[&str]) -> Result<()> {
+    let repo = env("GITHUB_REPOSITORY")?;
+    let exclude = match rest {
+        ["--exclude", sha] => Some(*sha),
+        [] => None,
+        _ => bail!("usage: aviary-deploy previous-good ENV [--exclude SHA]"),
+    };
+    let recs = deployment_records(&repo, environment)?;
+    let Some(sha) = decide::previous_good(&recs, exclude) else {
+        bail!("no previous known-good deployment found for environment {environment}");
+    };
+    println!("{sha}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -290,6 +353,7 @@ fn main() -> Result<()> {
         }
         ["ready", head, workflows] => ready(head, workflows, false)?,
         ["ready", head, workflows, "--again"] => ready(head, workflows, true)?,
+        ["previous-good", environment, rest @ ..] => previous_good_cmd(environment, rest)?,
         ["digests", tags] => {
             let mut out = BTreeMap::new();
             let mut missing = Vec::new();
