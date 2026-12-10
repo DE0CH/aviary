@@ -156,6 +156,38 @@ function cardPushes(agentId, send) {
     send({ type: "agent.timeline.replacement", payload: { subscriptionId: "00000000-0000-4000-8000-000000000000", agentId, epoch: "e2" } });
   }, 600 + frames.length * 250 + 500);
 }
+// A realistic multi-screen (~4000 pt) markdown conversation (n = 8) matching long incident reports with
+// headings, nested bullets, inline code, and fenced code blocks, ending with a unique bottom sentinel.
+function longMarkdownTimeline(c) {
+  seq = 0;
+  const section = (n) => `## Section ${n}: Egress & Storage Diagnostics
+
+- \`yyc-warp-check.service\` on \`yyc-nat2\` recorded **${20 + n} restarts** of \`wg-quick@warp0\` during the incident window, including consecutive minutes of packet loss while \`eth0\` answered in \`0.24 s\`.
+- Because \`yyc-talos-w1/w2/w3\` (\`10.0.0.31-33\`) routed non-tunnel egress through \`warp0\`:
+  - **File attachments failed:** \`magpie\` hit 5 s HTTP connect timeouts reaching the R2 bucket (\`503 unavailable: the bucket is unreachable\`), which \`pigeon\` surfaced as \`502\` on uploads and \`503\` on \`files_raw\` and \`blob\`.
+  - **Turns failed:** \`socks\` pods on \`w1-w3\` failed \`/readyz\` (\`ipv4 false\`), dropping out of \`10.211.87.58:1080\` (\`ECONNREFUSED\`), while \`egress\` hit \`socket hang up\`, \`ECONNRESET\`, and \`Vertex OAuth token timeout\`.
+
+\`\`\`bash
+# Check #${n}: verify nat2 routing table and upload health
+ip route show table warp0
+curl -fsS --max-time 5 https://ai.yyc-internal.com/api/health
+\`\`\``;
+  const longReport1 = [1, 2, 3].map(section).join("\n\n");
+  const longReport2 = `${[4, 5, 6].map(section).join("\n\n")}
+
+## Emergency Fix Applied
+
+1. Restored direct \`eth0\` fallback route on \`yyc-nat2\` so \`magpie\` R2 uploads and \`egress\` OAuth token refreshes bypass the degraded \`warp0\` tunnel.
+2. Verified \`/readyz\` green across \`w1\`, \`w2\`, and \`w3\` with 10/10 file uploads returning \`200 OK\`.
+3. Final verification marker: **BOTTOM_SENTINEL_REACHABLE**`;
+  return [
+    e({ clientMessageId: `cm-${c.n}-1`, messageId: `cm-${c.n}-1`, text: "Please diagnose the YYC AI file attachment outage and summarize all findings.", type: "user_message" }, null, c.min),
+    e({ messageId: `m-${c.n}-1`, text: longReport1, type: "assistant_message" }, `turn-${c.n}-1`, c.min + 0.5),
+    e({ clientMessageId: `cm-${c.n}-2`, messageId: `cm-${c.n}-2`, text: "Continue with the remaining diagnostics and apply the emergency fix.", type: "user_message" }, null, c.min + 1),
+    e({ messageId: `m-${c.n}-2`, text: longReport2, type: "assistant_message" }, `turn-${c.n}-2`, c.min + 1.5),
+  ];
+}
+
 // conversation 6's timeline after the reload: the same rows as pushed, the card's with no turn
 function reloadedTimeline(c) {
   seq = 0;
@@ -204,7 +236,7 @@ export function answer(m, send, tpl) {
     case "fetch_agent_request": { const c = CONVS.find((c) => aid(c.n) === m.agentId) ?? CONVS[0]; return p({ agent: agent(c), project: project(c.title), error: null }); }
     case "fetch_agent_timeline_request": {
       const c = CONVS.find((c) => aid(c.n) === m.agentId) ?? CONVS[0];
-      const entries = options.cardsLive && c.n === 6 && cards.reloaded ? reloadedTimeline(c) : c.n === 1 ? richTimeline() : (seq = 0, [e({ clientMessageId: `cm-${c.n}`, messageId: `cm-${c.n}`, text: `關於「${c.title}」，幫我整理一下。`, type: "user_message" }, null, c.min), ...(running(c) ? [e({ text: "整理緊…", type: "reasoning" }, `turn-${c.n}-r`, c.min + 0.1)] : [e({ messageId: `m-${c.n}`, text: "好，以下係整理好嘅重點：\n\n- 第一點\n- 第二點\n- 第三點", type: "assistant_message" }, `turn-${c.n}`, c.min + 0.5)])]);
+      const entries = options.cardsLive && c.n === 6 && cards.reloaded ? reloadedTimeline(c) : c.n === 1 ? richTimeline() : c.n === 8 ? longMarkdownTimeline(c) : (seq = 0, [e({ clientMessageId: `cm-${c.n}`, messageId: `cm-${c.n}`, text: `關於「${c.title}」，幫我整理一下。`, type: "user_message" }, null, c.min), ...(running(c) ? [e({ text: "整理緊…", type: "reasoning" }, `turn-${c.n}-r`, c.min + 0.1)] : [e({ messageId: `m-${c.n}`, text: "好，以下係整理好嘅重點：\n\n- 第一點\n- 第二點\n- 第三點", type: "assistant_message" }, `turn-${c.n}`, c.min + 0.5)])]);
       if (c.attention) setTimeout(() => send({ type: "agent_permission_request", payload: { agentId: aid(c.n), request: ASK } }), 300);
       const ep = options.cardsLive && c.n === 6 && cards.reloaded ? "e2" : "e1";
       if (options.cardsLive && c.n === 6 && !cards.reloaded) cardPushes(aid(c.n), send);

@@ -33,7 +33,17 @@ export interface ChatJitterProbeReport {
   maxTotalDriftPt: number;
   maxOffsetDriftPt: number;
   contentHeight?: number;
+  contentChildBoundsHeight?: number;
+  contentChildFrameMaxY?: number;
+  visualContentMaxY?: number;
+  contentHeightHint?: number;
   scrollViewContentHeight?: number;
+  viewportHeight?: number;
+  contentOffsetY?: number;
+  maxOffsetY?: number;
+  pinnedToBottom?: boolean;
+  topInset?: number;
+  bottomInset?: number;
 }
 
 export interface ChatScrollViewHandle {

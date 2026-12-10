@@ -23,8 +23,8 @@ fs.mkdirSync(out, { recursive: true });
 const here = path.dirname(new URL(import.meta.url).pathname);
 const flows = path.join(here, "../../ios/maestro");
 const PORT = 8787;
-// the stand-in's conversations (scripts/touch-targets/content.mjs), as in the Fold walk; STEPS has tool calls
-const TEXTS = { PLAIN: "新產品命名諗法", PINNED: "員工旅行行程", TASKS: "客戶電郵草稿", STEPS: "季度銷售報告" };
+// the stand-in's conversations (scripts/touch-targets/content.mjs), as in the Fold walk; STEPS has tool calls, LONG has a >3000pt markdown report
+const TEXTS = { PLAIN: "新產品命名諗法", PINNED: "員工旅行行程", TASKS: "客戶電郵草稿", STEPS: "季度銷售報告", LONG: "會議紀錄整理" };
 
 const run = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 900_000, ...opts });
@@ -278,8 +278,45 @@ async function main() {
         openReport.scrollViewContentHeight > closeReport.scrollViewContentHeight + 40,
       ),
       openReport && closeReport
-        ? `open=${openReport.scrollViewContentHeight?.toFixed(1)}/${openReport.contentHeight?.toFixed(1)}pt, close=${closeReport.scrollViewContentHeight?.toFixed(1)}/${closeReport.contentHeight?.toFixed(1)}pt`
+        ? `open=${openReport.scrollViewContentHeight?.toFixed(1)}/${openReport.contentHeight?.toFixed(1)}pt (child=${openReport.contentChildBoundsHeight?.toFixed(1)}, visual=${openReport.visualContentMaxY?.toFixed(1)}), close=${closeReport.scrollViewContentHeight?.toFixed(1)}/${closeReport.contentHeight?.toFixed(1)}pt`
         : "missing open/close contentHeight telemetry");
+
+    // Multi-screen (>3000pt) markdown conversation: verify bottom sentinel is reachable on open and after scrolling
+    // back down without hitting a premature bottom spring bounce wall.
+    const longScrolled = await flowWithRetry(maestro, udid, "walk-long-scroll", env);
+    check("a long multi-screen markdown conversation scrolls all the way to its bottom sentinel", longScrolled,
+      "walk-long-scroll.log names the step that failed");
+    if (longScrolled) {
+      const longTree = JSON.parse((await hierarchy(maestro, udid)).replace(/^[^{]*/, ""));
+      fs.writeFileSync(path.join(out, "tree-long-bottom.json"), JSON.stringify(longTree, null, 1));
+      const parseBounds = (value) => {
+        const m = String(value ?? "").match(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
+        return m ? { left: +m[1], top: +m[2], right: +m[3], bottom: +m[4], height: +m[4] - +m[2] } : null;
+      };
+      let scrollBounds = null;
+      let rowListBounds = null;
+      let sentinelBounds = null;
+      const stack = [longTree];
+      while (stack.length) {
+        const node = stack.pop();
+        const attrs = node.attributes ?? {};
+        const b = parseBounds(attrs.bounds);
+        if (b && Object.values(attrs).includes("agent-chat-scroll")) scrollBounds = b;
+        if (b && Object.values(attrs).includes("chat-row-list")) rowListBounds = b;
+        if (b && String(attrs.text ?? "").includes("BOTTOM_SENTINEL_REACHABLE")) sentinelBounds = b;
+        stack.push(...(node.children ?? []));
+      }
+      check("long conversation bottom sentinel rests inside the scroll viewport after bounce settles",
+        Boolean(
+          scrollBounds &&
+          rowListBounds &&
+          sentinelBounds &&
+          rowListBounds.height > 2000 &&
+          sentinelBounds.bottom <= scrollBounds.bottom + 8 &&
+          sentinelBounds.top >= scrollBounds.top,
+        ),
+        `viewport=[${scrollBounds?.top}..${scrollBounds?.bottom}], rowListH=${rowListBounds?.height}, sentinel=[${sentinelBounds?.top}..${sentinelBounds?.bottom}]`);
+    }
   } finally {
     try {
       run("xcrun", ["simctl", "io", udid, "screenshot", path.join(out, "final.png")]);
