@@ -1,0 +1,60 @@
+# The iPhone walk's long-conversation scroll check (scripts/ios-app/simulator-walk.mjs):
+# Opens a multi-screen (>3000pt) markdown conversation, verifies the very bottom sentinel is visible
+# on initial load (not stuck behind a bottom spring bounce wall), scrolls up away from the bottom,
+# scrolls all the way back down, and verifies the bottom sentinel remains cleanly reachable after bounce settles.
+appId: ${APP_ID}
+---
+- waitForAnimationToEnd
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          id: "menu-button"
+      - extendedWaitUntil:
+          visible: "${LONG}"
+          timeout: 10000
+- tapOn: "${LONG}"
+- extendedWaitUntil:
+    visible: ".*BOTTOM_SENTINEL_REACHABLE.*"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: long-initial-bottom
+# Scroll up away from the bottom of the multi-screen conversation (well inside agent-chat-scroll)
+- swipe:
+    start: 50%, 28%
+    end: 50%, 66%
+    duration: 320
+- swipe:
+    start: 50%, 28%
+    end: 50%, 66%
+    duration: 320
+- extendedWaitUntil:
+    notVisible: ".*BOTTOM_SENTINEL_REACHABLE.*"
+    timeout: 10000
+# Scroll all the way back down to the bottom; start at y=62% (above the scroll-to-bottom button at y=668..716)
+# and x=25% so the swipe gesture always lands inside ChatScrollView, never on the floating chevron button.
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- swipe:
+    start: 25%, 62%
+    end: 25%, 18%
+    duration: 240
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: ".*BOTTOM_SENTINEL_REACHABLE.*"
+    timeout: 15000
+- takeScreenshot: long-scrolled-bottom

@@ -1,5 +1,11 @@
 import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { View, type LayoutChangeEvent, type NativeSyntheticEvent, type ViewStyle } from "react-native";
+import {
+  Platform,
+  View,
+  type LayoutChangeEvent,
+  type NativeSyntheticEvent,
+  type ViewStyle,
+} from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 import type {
   ChatContentSizeChangePayload,
@@ -52,6 +58,12 @@ const CONTENT_CONTAINER_BASE_STYLE: ViewStyle = {
   flexShrink: 0,
   width: "100%",
 };
+
+// On iOS Fabric, ExpoView subclasses RCTViewComponentView whose Yoga node defaults to
+// overflow: visible rather than ScrollViewShadowNode's overflow: scroll. Setting overflow: "scroll"
+// matches RCTScrollView's Yoga semantics so descendants are never constrained to viewport height.
+const NATIVE_HOST_STYLE: ViewStyle | undefined =
+  Platform.OS === "ios" ? { overflow: "scroll" } : undefined;
 
 const EMPTY_JITTER_REPORT: ChatJitterProbeReport = {
   targetId: "",
@@ -182,6 +194,11 @@ export const ChatScrollView = forwardRef<ChatScrollViewHandle, ChatScrollViewPro
       [onContentSizeChange],
     );
 
+    const mergedHostStyle = useMemo(
+      () => (NATIVE_HOST_STYLE ? [style, NATIVE_HOST_STYLE] : style),
+      [style],
+    );
+
     const mergedContentStyle = useMemo(
       () => [contentContainerStyle, CONTENT_CONTAINER_BASE_STYLE],
       [contentContainerStyle],
@@ -201,7 +218,7 @@ export const ChatScrollView = forwardRef<ChatScrollViewHandle, ChatScrollViewPro
         showsVerticalScrollIndicator={showsVerticalScrollIndicator}
         contentHeightHint={contentHeightHint}
         jitterProbeTargetId={jitterProbeTargetId}
-        style={style}
+        style={mergedHostStyle}
         testID={testID}
         nativeID={nativeID}
         onLayout={onLayout}

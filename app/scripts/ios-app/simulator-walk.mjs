@@ -23,8 +23,8 @@ fs.mkdirSync(out, { recursive: true });
 const here = path.dirname(new URL(import.meta.url).pathname);
 const flows = path.join(here, "../../ios/maestro");
 const PORT = 8787;
-// the stand-in's conversations (scripts/touch-targets/content.mjs), as in the Fold walk; STEPS has tool calls
-const TEXTS = { PLAIN: "新產品命名諗法", PINNED: "員工旅行行程", TASKS: "客戶電郵草稿", STEPS: "季度銷售報告" };
+// the stand-in's conversations (scripts/touch-targets/content.mjs), as in the Fold walk; STEPS has tool calls, LONG has a >3000pt markdown report
+const TEXTS = { PLAIN: "新產品命名諗法", PINNED: "員工旅行行程", TASKS: "客戶電郵草稿", STEPS: "季度銷售報告", LONG: "會議紀錄整理" };
 
 const run = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 900_000, ...opts });
@@ -214,72 +214,113 @@ async function main() {
       setTimeout(resolve, 5_000);
     });
     check("a tap on a tool call opens it", toolOpened);
-    if (!toolOpened) return;
-    const openTop = await topOf(maestro, udid, "tool-call-badge", "tool-open");
-    check("an opened tool call's header stays where it was tapped",
-      closedTop !== null && openTop !== null && Math.abs(openTop - closedTop) <= 1,
-      `header top ${closedTop} closed, ${openTop} open`);
-    // Wait briefly for the 650 ms native CADisplayLink probe report to arrive at the stand-in.
-    for (let wait = 0; wait < 10 && standIn.jitterReports.length === 0; wait += 1) {
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    fs.writeFileSync(path.join(out, "jitter-reports.json"), JSON.stringify(standIn.jitterReports, null, 2) + "\n");
-    const openReport = standIn.jitterReports.at(-1) ?? null;
-    check("mid-animation CADisplayLink header jitter is 0 pt (<= 0.5 pt) on every frame (open)",
-      Boolean(
-        openReport &&
-        openReport.found &&
-        openReport.frameCount >= 5 &&
-        openReport.maxFrameToFrameDriftPt <= 0.5 &&
-        openReport.maxTotalDriftPt <= 0.5,
-      ),
-      openReport
-        ? `frames=${openReport.frameCount}, maxFrameDrift=${openReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${openReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${openReport.maxOffsetDriftPt.toFixed(3)}pt`
-        : "no CADisplayLink jitter report received");
+    if (toolOpened) {
+      const openTop = await topOf(maestro, udid, "tool-call-badge", "tool-open");
+      check("an opened tool call's header stays where it was tapped",
+        closedTop !== null && openTop !== null && Math.abs(openTop - closedTop) <= 1,
+        `header top ${closedTop} closed, ${openTop} open`);
+      // Wait briefly for the 650 ms native CADisplayLink probe report to arrive at the stand-in.
+      for (let wait = 0; wait < 10 && standIn.jitterReports.length === 0; wait += 1) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      fs.writeFileSync(path.join(out, "jitter-reports.json"), JSON.stringify(standIn.jitterReports, null, 2) + "\n");
+      const openReport = standIn.jitterReports.at(-1) ?? null;
+      check("mid-animation CADisplayLink header jitter is 0 pt (<= 0.5 pt) on every frame (open)",
+        Boolean(
+          openReport &&
+          openReport.found &&
+          openReport.frameCount >= 5 &&
+          openReport.maxFrameToFrameDriftPt <= 0.5 &&
+          openReport.maxTotalDriftPt <= 0.5,
+        ),
+        openReport
+          ? `frames=${openReport.frameCount}, maxFrameDrift=${openReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${openReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${openReport.maxOffsetDriftPt.toFixed(3)}pt`
+          : "no CADisplayLink jitter report received");
 
-    // Now collapse the same tool call and verify 0 pt drift on every CADisplayLink frame during close too.
-    standIn.jitterReports.length = 0;
-    const toolClosed = await flowWithRetry(maestro, udid, "walk-tool-close", env);
-    check("a second tap on the opened tool call closes it", toolClosed);
-    if (!toolClosed) return;
-    const reclosedTop = await topOf(maestro, udid, "tool-call-badge", "tool-reclosed");
-    check("a closed tool call's header stays where it was tapped",
-      closedTop !== null && reclosedTop !== null && Math.abs(reclosedTop - closedTop) <= 1,
-      `header top ${closedTop} closed, ${openTop} open, ${reclosedTop} reclosed`);
-    for (let wait = 0; wait < 10 && standIn.jitterReports.length === 0; wait += 1) {
-      await new Promise((r) => setTimeout(r, 250));
+      // Now collapse the same tool call and verify 0 pt drift on every CADisplayLink frame during close too.
+      standIn.jitterReports.length = 0;
+      const toolClosed = await flowWithRetry(maestro, udid, "walk-tool-close", env);
+      check("a second tap on the opened tool call closes it", toolClosed);
+      if (toolClosed) {
+        const reclosedTop = await topOf(maestro, udid, "tool-call-badge", "tool-reclosed");
+        check("a closed tool call's header stays where it was tapped",
+          closedTop !== null && reclosedTop !== null && Math.abs(reclosedTop - closedTop) <= 1,
+          `header top ${closedTop} closed, ${openTop} open, ${reclosedTop} reclosed`);
+        for (let wait = 0; wait < 10 && standIn.jitterReports.length === 0; wait += 1) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        fs.writeFileSync(
+          path.join(out, "jitter-reports-close.json"),
+          JSON.stringify(standIn.jitterReports, null, 2) + "\n",
+        );
+        const closeReport = standIn.jitterReports.at(-1) ?? null;
+        check("mid-animation CADisplayLink header jitter is 0 pt (<= 0.5 pt) on every frame (close)",
+          Boolean(
+            closeReport &&
+            closeReport.found &&
+            closeReport.frameCount >= 5 &&
+            closeReport.maxFrameToFrameDriftPt <= 0.5 &&
+            closeReport.maxTotalDriftPt <= 0.5,
+          ),
+          closeReport
+            ? `frames=${closeReport.frameCount}, maxFrameDrift=${closeReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${closeReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${closeReport.maxOffsetDriftPt.toFixed(3)}pt`
+            : "no CADisplayLink jitter report received");
+        check("UIScrollView contentSize tracks contentChild dynamically across expand and collapse",
+          Boolean(
+            openReport &&
+            closeReport &&
+            typeof openReport.contentHeight === "number" &&
+            typeof openReport.scrollViewContentHeight === "number" &&
+            typeof closeReport.contentHeight === "number" &&
+            typeof closeReport.scrollViewContentHeight === "number" &&
+            Math.abs(openReport.scrollViewContentHeight - openReport.contentHeight) <= 1 &&
+            Math.abs(closeReport.scrollViewContentHeight - closeReport.contentHeight) <= 1 &&
+            openReport.scrollViewContentHeight > closeReport.scrollViewContentHeight + 40,
+          ),
+          openReport && closeReport
+            ? `open=${openReport.scrollViewContentHeight?.toFixed(1)}/${openReport.contentHeight?.toFixed(1)}pt (child=${openReport.contentChildBoundsHeight?.toFixed(1)}, visual=${openReport.visualContentMaxY?.toFixed(1)}), close=${closeReport.scrollViewContentHeight?.toFixed(1)}/${closeReport.contentHeight?.toFixed(1)}pt`
+            : "missing open/close contentHeight telemetry");
+      }
     }
-    fs.writeFileSync(
-      path.join(out, "jitter-reports-close.json"),
-      JSON.stringify(standIn.jitterReports, null, 2) + "\n",
-    );
-    const closeReport = standIn.jitterReports.at(-1) ?? null;
-    check("mid-animation CADisplayLink header jitter is 0 pt (<= 0.5 pt) on every frame (close)",
-      Boolean(
-        closeReport &&
-        closeReport.found &&
-        closeReport.frameCount >= 5 &&
-        closeReport.maxFrameToFrameDriftPt <= 0.5 &&
-        closeReport.maxTotalDriftPt <= 0.5,
-      ),
-      closeReport
-        ? `frames=${closeReport.frameCount}, maxFrameDrift=${closeReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${closeReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${closeReport.maxOffsetDriftPt.toFixed(3)}pt`
-        : "no CADisplayLink jitter report received");
-    check("UIScrollView contentSize tracks contentChild dynamically across expand and collapse",
-      Boolean(
-        openReport &&
-        closeReport &&
-        typeof openReport.contentHeight === "number" &&
-        typeof openReport.scrollViewContentHeight === "number" &&
-        typeof closeReport.contentHeight === "number" &&
-        typeof closeReport.scrollViewContentHeight === "number" &&
-        Math.abs(openReport.scrollViewContentHeight - openReport.contentHeight) <= 1 &&
-        Math.abs(closeReport.scrollViewContentHeight - closeReport.contentHeight) <= 1 &&
-        openReport.scrollViewContentHeight > closeReport.scrollViewContentHeight + 40,
-      ),
-      openReport && closeReport
-        ? `open=${openReport.scrollViewContentHeight?.toFixed(1)}/${openReport.contentHeight?.toFixed(1)}pt, close=${closeReport.scrollViewContentHeight?.toFixed(1)}/${closeReport.contentHeight?.toFixed(1)}pt`
-        : "missing open/close contentHeight telemetry");
+
+    // Multi-screen (>3000pt) markdown conversation: verify bottom sentinel is reachable on open and after scrolling
+    // back down without hitting a premature bottom spring bounce wall.
+    const longScrolled = await flowWithRetry(maestro, udid, "walk-long-scroll", env);
+    check("a long multi-screen markdown conversation scrolls all the way to its bottom sentinel", longScrolled,
+      "walk-long-scroll.log names the step that failed");
+    if (longScrolled) {
+      const longTree = JSON.parse((await hierarchy(maestro, udid)).replace(/^[^{]*/, ""));
+      fs.writeFileSync(path.join(out, "tree-long-bottom.json"), JSON.stringify(longTree, null, 1));
+      const parseBounds = (value) => {
+        const m = String(value ?? "").match(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
+        return m ? { left: +m[1], top: +m[2], right: +m[3], bottom: +m[4], height: +m[4] - +m[2] } : null;
+      };
+      let scrollBounds = null;
+      let rowListBounds = null;
+      let sentinelBounds = null;
+      const stack = [longTree];
+      while (stack.length) {
+        const node = stack.pop();
+        const attrs = node.attributes ?? {};
+        const b = parseBounds(attrs.bounds);
+        if (b && Object.values(attrs).includes("agent-chat-scroll")) scrollBounds = b;
+        if (b && Object.values(attrs).includes("chat-row-list")) rowListBounds = b;
+        if (b && Object.values(attrs).some((v) => String(v).includes("BOTTOM_SENTINEL_REACHABLE"))) {
+          sentinelBounds = b;
+        }
+        stack.push(...(node.children ?? []));
+      }
+      check("long conversation bottom sentinel rests inside the scroll viewport after bounce settles",
+        Boolean(
+          scrollBounds &&
+          rowListBounds &&
+          sentinelBounds &&
+          rowListBounds.height > 2000 &&
+          sentinelBounds.bottom <= scrollBounds.bottom + 8 &&
+          sentinelBounds.top >= scrollBounds.top,
+        ),
+        `viewport=[${scrollBounds?.top}..${scrollBounds?.bottom}], rowListH=${rowListBounds?.height}, sentinel=[${sentinelBounds?.top}..${sentinelBounds?.bottom}]`);
+    }
   } finally {
     try {
       run("xcrun", ["simctl", "io", udid, "screenshot", path.join(out, "final.png")]);
