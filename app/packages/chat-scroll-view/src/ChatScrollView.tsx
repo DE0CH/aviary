@@ -1,5 +1,5 @@
-import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef } from "react";
-import { View, type NativeSyntheticEvent, type ViewStyle } from "react-native";
+import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { View, type LayoutChangeEvent, type NativeSyntheticEvent, type ViewStyle } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 import type {
   ChatContentSizeChangePayload,
@@ -20,6 +20,7 @@ interface NativeChatScrollViewProps {
   nearBottomThreshold: number;
   scrollEnabled: boolean;
   showsVerticalScrollIndicator: boolean;
+  contentHeightHint: number;
   jitterProbeTargetId?: string;
   style?: ChatScrollViewProps["style"];
   testID?: string;
@@ -102,6 +103,12 @@ export const ChatScrollView = forwardRef<ChatScrollViewHandle, ChatScrollViewPro
     ref,
   ) {
     const nativeRef = useRef<NativeChatScrollViewRef | null>(null);
+    const [contentHeightHint, setContentHeightHint] = useState(0);
+
+    const handleContentLayout = useCallback((event: LayoutChangeEvent) => {
+      const nextHeight = Math.max(0, event.nativeEvent.layout.height);
+      setContentHeightHint((prev) => (Math.abs(nextHeight - prev) > 0.5 ? nextHeight : prev));
+    }, []);
 
     useImperativeHandle(
       ref,
@@ -192,6 +199,7 @@ export const ChatScrollView = forwardRef<ChatScrollViewHandle, ChatScrollViewPro
         nearBottomThreshold={nearBottomThreshold}
         scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator={showsVerticalScrollIndicator}
+        contentHeightHint={contentHeightHint}
         jitterProbeTargetId={jitterProbeTargetId}
         style={style}
         testID={testID}
@@ -205,7 +213,7 @@ export const ChatScrollView = forwardRef<ChatScrollViewHandle, ChatScrollViewPro
         onPinnedToBottomChange={onPinnedToBottomChange ? handlePinnedToBottomChange : undefined}
         onChatContentSizeChange={onContentSizeChange ? handleChatContentSizeChange : undefined}
       >
-        <View collapsable={false} style={mergedContentStyle}>
+        <View collapsable={false} style={mergedContentStyle} onLayout={handleContentLayout}>
           {children}
         </View>
       </NativeChatScrollView>

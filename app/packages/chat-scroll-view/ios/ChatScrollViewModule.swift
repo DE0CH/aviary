@@ -52,6 +52,10 @@ public final class ChatScrollViewModule: Module {
         view.setShowsVerticalScrollIndicator(value)
       }
 
+      Prop("contentHeightHint") { (view: ChatScrollView, value: Double) in
+        view.setContentHeightHint(CGFloat(value))
+      }
+
       Prop("jitterProbeTargetId") { (view: ChatScrollView, value: String?) in
         view.setJitterProbeTargetId(value)
       }

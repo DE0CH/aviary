@@ -41,6 +41,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   private var isApplyingNativeOffset: Bool = false
 
   private var lastObservedOffsetY: CGFloat = 0
+  private var dragStartOffsetY: CGFloat = 0
+  private var contentHeightHint: CGFloat = 0
   private var lastReportedContentSize: CGSize = .zero
 
   private weak var observedContentChild: UIView?
@@ -132,10 +134,12 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       return
     }
     observedContentChild = child
-    contentBoundsObservation = child.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+    // UIView.bounds/center are NOT KVO-compliant in UIKit; CALayer.bounds/position ARE KVO-compliant
+    // and fire synchronously inside Fabric's updateLayoutMetrics: during the same CATransaction.
+    contentBoundsObservation = child.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
-    contentCenterObservation = child.observe(\.center, options: [.new]) { [weak self] _, _ in
+    contentCenterObservation = child.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
   }
@@ -168,10 +172,10 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     }
     anchorView = view
     lastAnchorMinY = minY
-    anchorCenterObservation = view.observe(\.center, options: [.new]) { [weak self] _, _ in
+    anchorCenterObservation = view.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
-    anchorBoundsObservation = view.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+    anchorBoundsObservation = view.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
   }
@@ -188,6 +192,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     isDragging = false
     isDecelerating = false
     lastEmittedPinned = nil
+    contentHeightHint = 0
     lastReportedContentSize = .zero
     clearAnchorObservers()
     setNeedsLayout()
@@ -237,6 +242,15 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     scrollView.showsVerticalScrollIndicator = value
   }
 
+  func setContentHeightHint(_ value: CGFloat) {
+    let clamped = max(0, value)
+    if abs(clamped - contentHeightHint) < 0.25 {
+      return
+    }
+    contentHeightHint = clamped
+    setNeedsLayout()
+  }
+
   func setJitterProbeTargetId(_ value: String?) {
     let nextId = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if nextId.isEmpty {
@@ -269,6 +283,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   // MARK: - Imperative commands
 
   func scrollToBottom(animated: Bool) {
+    _ = syncContentSizeAndHostFrame()
     pinnedToBottom = true
     clearAnchorObservers()
     emitPinnedIfChanged(true)
@@ -294,6 +309,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   }
 
   func scrollToOffset(y: CGFloat, animated: Bool) {
+    _ = syncContentSizeAndHostFrame()
     let bounds = computeBounds()
     let clamped = min(bounds.maxOffsetY, max(bounds.minOffsetY, y))
     let nearBottom = isNearBottom(offsetY: clamped)
@@ -318,10 +334,21 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       scrollView.frame = bounds
     }
     applyInsets()
+    let contentHeight = syncContentSizeAndHostFrame()
+    reconcileLayout(contentHeight: contentHeight)
+  }
 
+  private func measureLiveContentSize() -> (width: CGFloat, height: CGFloat) {
     let contentChild = contentHostView.subviews.first
-    let contentHeight = max(0, contentChild?.bounds.height ?? 0)
-    let contentWidth = max(bounds.width, contentChild?.bounds.width ?? 0)
+    let liveHeight = max(0, contentChild?.bounds.height ?? 0)
+    let resolvedHeight = liveHeight > 0 ? liveHeight : contentHeightHint
+    let resolvedWidth = max(bounds.width, contentChild?.bounds.width ?? 0)
+    return (resolvedWidth, resolvedHeight)
+  }
+
+  @discardableResult
+  private func syncContentSizeAndHostFrame() -> CGFloat {
+    let (contentWidth, contentHeight) = measureLiveContentSize()
 
     let hostFrame = CGRect(
       x: 0,
@@ -337,7 +364,10 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     if abs(scrollView.contentSize.width - nextContentSize.width) > 0.01
       || abs(scrollView.contentSize.height - nextContentSize.height) > 0.01
     {
+      let wasApplying = isApplyingNativeOffset
+      isApplyingNativeOffset = true
       scrollView.contentSize = nextContentSize
+      isApplyingNativeOffset = wasApplying
     }
 
     if abs(lastReportedContentSize.width - contentWidth) > 0.5
@@ -350,7 +380,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       ])
     }
 
-    reconcileLayout(contentHeight: contentHeight)
+    return contentHeight
   }
 
   private func reconcileLayout(contentHeight: CGFloat) {
@@ -508,8 +538,11 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   }
 
   public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    // Self-healing guard: guarantee UIScrollView.contentSize matches live Fabric layout before drag.
+    _ = syncContentSizeAndHostFrame()
     isDragging = true
     isDecelerating = false
+    dragStartOffsetY = scrollView.contentOffset.y
     lastObservedOffsetY = scrollView.contentOffset.y
     onChatScrollBeginDrag(scrollPayload())
   }
@@ -518,11 +551,15 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     if isApplyingNativeOffset {
       return
     }
+    let liveHeight = measureLiveContentSize().height
+    if abs(scrollView.contentSize.height - liveHeight) > 0.5 {
+      _ = syncContentSizeAndHostFrame()
+    }
     let currentY = scrollView.contentOffset.y
     let userInteracting = isDragging || isDecelerating || scrollView.isTracking
 
     if pinnedToBottom && userInteracting {
-      let movedUp = currentY < lastObservedOffsetY - 0.5
+      let movedUp = currentY < lastObservedOffsetY - 0.1 || currentY < dragStartOffsetY - 2.0
       let dist = distanceFromBottom(offsetY: currentY)
       if (movedUp && dist > 2) || dist > nearBottomThreshold {
         pinnedToBottom = false
@@ -591,6 +628,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
 
   func stopJitterProbe() -> [String: Any] {
     stopDisplayLink()
+    let liveHeight = measureLiveContentSize().height
     let report: [String: Any] = [
       "targetId": probeTargetId,
       "found": probeFound,
@@ -601,6 +639,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       "maxFrameToFrameDriftPt": Double(probeMaxFrameDrift),
       "maxTotalDriftPt": Double(probeMaxTotalDrift),
       "maxOffsetDriftPt": Double(probeMaxOffsetDrift),
+      "contentHeight": Double(liveHeight),
+      "scrollViewContentHeight": Double(scrollView.contentSize.height),
     ]
     probeTargetId = ""
     return report

@@ -246,6 +246,12 @@ class ChatScrollView(
     scrollView.isVerticalScrollBarEnabled = value
   }
 
+  fun setContentHeightHint(value: Double) {
+    if (value > 0) {
+      syncContentAndReconcile()
+    }
+  }
+
   fun setJitterProbeTargetId(value: String?) {
     val trimmed = value?.trim().orEmpty()
     if (trimmed.isEmpty()) {

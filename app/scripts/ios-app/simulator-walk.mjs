@@ -265,6 +265,21 @@ async function main() {
       closeReport
         ? `frames=${closeReport.frameCount}, maxFrameDrift=${closeReport.maxFrameToFrameDriftPt.toFixed(3)}pt, maxTotalDrift=${closeReport.maxTotalDriftPt.toFixed(3)}pt, maxOffsetDrift=${closeReport.maxOffsetDriftPt.toFixed(3)}pt`
         : "no CADisplayLink jitter report received");
+    check("UIScrollView contentSize tracks contentChild dynamically across expand and collapse",
+      Boolean(
+        openReport &&
+        closeReport &&
+        typeof openReport.contentHeight === "number" &&
+        typeof openReport.scrollViewContentHeight === "number" &&
+        typeof closeReport.contentHeight === "number" &&
+        typeof closeReport.scrollViewContentHeight === "number" &&
+        Math.abs(openReport.scrollViewContentHeight - openReport.contentHeight) <= 1 &&
+        Math.abs(closeReport.scrollViewContentHeight - closeReport.contentHeight) <= 1 &&
+        openReport.scrollViewContentHeight > closeReport.scrollViewContentHeight + 40,
+      ),
+      openReport && closeReport
+        ? `open=${openReport.scrollViewContentHeight?.toFixed(1)}/${openReport.contentHeight?.toFixed(1)}pt, close=${closeReport.scrollViewContentHeight?.toFixed(1)}/${closeReport.contentHeight?.toFixed(1)}pt`
+        : "missing open/close contentHeight telemetry");
   } finally {
     try {
       run("xcrun", ["simctl", "io", udid, "screenshot", path.join(out, "final.png")]);
