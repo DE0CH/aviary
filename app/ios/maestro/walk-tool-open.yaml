@@ -2,10 +2,10 @@
 # then checks that its header stayed where the finger was.
 appId: ${APP_ID}
 ---
-# tap on the left of the badge so the centered scroll-to-bottom button does not intercept the tap
+# tap at 15%,50% (directly on the "Read" label, left of both the file-path link and the centered scroll-to-bottom button)
 - tapOn:
     id: "tool-call-badge"
-    point: "25%,50%"
+    point: "15%,50%"
 - extendedWaitUntil:
     visible: ".*File does not exist.*"
     timeout: 15000
