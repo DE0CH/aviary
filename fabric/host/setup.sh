@@ -271,7 +271,7 @@ if ! mountpoint -q /mnt/sbx-nvme; then
   done
   [ -n "$dev" ] || exit 0
   if ! blkid "$dev" >/dev/null 2>&1; then
-    mkfs.ext4 -F -m 0 -q "$dev"
+    mkfs.ext4 -F -m 0 -E nodiscard -q "$dev"
   fi
   mkdir -p /mnt/sbx-nvme
   mount -o noatime,nodiratime,discard "$dev" /mnt/sbx-nvme
@@ -358,6 +358,20 @@ if [ "$ROLE" = hub ]; then
   systemctl is-active sandboxd >/dev/null || { journalctl -u sandboxd -n 30 --no-pager >&2; exit 1; }
   echo "hub ready: $(runsc --version | head -1) ($GV), wg $(wg show wg0 public-key)"
 else
+  # Fast cold-boot tuning for baked burst AMIs: zero GRUB delay and mask slow non-essential boot units.
+  if [ -f /etc/default/grub ]; then
+    sed -i -E 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
+    grep -q '^GRUB_TIMEOUT=' /etc/default/grub || echo 'GRUB_TIMEOUT=0' >> /etc/default/grub
+    sed -i -E 's/^GRUB_RECORDFAIL_TIMEOUT=.*/GRUB_RECORDFAIL_TIMEOUT=0/' /etc/default/grub
+    grep -q '^GRUB_RECORDFAIL_TIMEOUT=' /etc/default/grub || echo 'GRUB_RECORDFAIL_TIMEOUT=0' >> /etc/default/grub
+    update-grub >/dev/null 2>&1 || true
+  fi
+  systemctl mask -q \
+    snapd.service snapd.socket snapd.seeded.service \
+    multipathd.service multipathd.socket \
+    unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer \
+    systemd-networkd-wait-online.service \
+    cloud-config.service cloud-final.service >/dev/null 2>&1 || true
   # an image bake: leave no instance identity behind
   rm -f /etc/sbx/host.json /etc/sbx/tls/* /etc/sbx/wg.key /etc/sbx/juicefs.env
   cloud-init clean --logs >/dev/null 2>&1 || true

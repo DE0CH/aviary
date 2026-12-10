@@ -1,11 +1,14 @@
 # Harnesses
 
-A conversation's turns run in a harness: the agent program in the sandbox. There are two, **Claude Code**
-(`claude`) and **Qwen Code** (`qwen`, the fork in harness/qwen-code, whose upstream is merged by hand only). Both are
-first-class: the supervisor drives each natively, and the store (magpie) turns each one's transcript into the same
-events and rows. Nothing above magpie knows which harness a conversation is in, except that the app asks before a
-conversation moves from one to the other. `aviary_core::harness::Harness` is the type; `claude` is the default
-wherever a harness is not named.
+A conversation's turns run in a harness: the agent program in the sandbox. Three built-in adapters ship today —
+**Claude Code** (`claude`), **Qwen Code** (`qwen`, the fork in `harness/qwen-code`, whose upstream is merged by hand
+only), and **Antigravity** (`antigravity`, Google Antigravity CLI `agy` over ACP) — behind the pluggable
+`supervisor::harness::HarnessAdapter` trait. Adding a new harness only requires implementing `HarnessAdapter` and
+wiring its launch/config adapter (magpie's schema enforces non-empty harness slugs rather than a hardcoded enum,
+migration `0056_pluggable_harness.sql`). All built-in harnesses are first-class: the supervisor drives each natively
+(with 3-tier `memguard` protecting each adapter's core process tree before killing runaway tool groups), and magpie
+turns each transcript into the same events and rows. `aviary_core::harness::Harness` is the type; `claude` is the
+default wherever a harness is not named.
 
 ## Who picks
 

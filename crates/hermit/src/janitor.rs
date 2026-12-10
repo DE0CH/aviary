@@ -46,7 +46,7 @@ async fn rows(
 pub async fn pass(core: &Arc<Core>) -> Result<Pass, aviary_pg::Error> {
     let mut out = Pass::default();
     let s = core.cfg.sandbox();
-    let idle = i64::from(s.idle_minutes) * 60_000;
+    let idle = s.idle_ms();
     let free = "(task is null or task_until < now())";
 
     // 1. idle

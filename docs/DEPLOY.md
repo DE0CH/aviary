@@ -17,11 +17,10 @@ yyc/                               YYC AI (ai.yyc-internal.com, YYC's staff): de
 
 A branch push runs each part's workflow (`ci`, `app`, `egress`, `jarvis`, `qwen-code`, `yyc`) for the parts it
 changed, and the gate (`branch.yml`, `merge.yml`) merges the branch into main only once every run on it is green. The
-checks that need a secret (Jarvis 4's replica: a Fly token; YYC's catalogue check: the catalogue) get it from the
-GitHub environment `checks`, open to every branch; nothing in `checks` can deploy. Jarvis 4's two replicas (`ci.yml`
-`replica`, `replica-fabric`) run this commit's release in a Jarvis 4 session before the merge: on a Fly machine, and
-as a gVisor sandbox on the runner as the fabric runs it (jarvis4 `rust/e2e-kernel`, `E2E_RUNNER=fabric`), since step
-2 below moves the fabric's pin with every deploy.
+checks that need a secret (YYC's catalogue check: the catalogue) get it from the GitHub environment `checks`, open to
+every branch; nothing in `checks` can deploy. Jarvis 4's fabric replica (`ci.yml` `replica-fabric`) runs this commit's
+release as a gVisor sandbox on the runner as the fabric runs it (jarvis4 `rust/e2e-kernel`, `E2E_RUNNER=fabric`; Fly
+was retired 2026-12-06), since step 2 below moves the fabric's pin with every deploy.
 
 Only a branch's newest commit is checked (Deyao, 2026-11-20): every workflow that runs on branches has a
 `concurrency` group per branch with `cancel-in-progress` off main, so a push that starts a workflow cancels that
@@ -61,5 +60,10 @@ deploys. Then:
    crates/fabric-aws) when the sandbox image, sandboxd or runsc changed.
 4. **The sandbox gateway.** `yyc/infra/gateway.sh setup` over the jump host (no packet lost); unchanged = nothing done.
 
-Jarvis chat goes first: Deyao's own instance takes a bad build before YYC's staff do. A failed step stops the run
-there and goes to Discord; the fix is the next push. A revert is a push too.
+Jarvis chat goes first: Deyao's own instance takes a bad build before YYC's staff do. Before either target rolls,
+`deploy.yml` runs a `$0` real-AWS `DryRun` (`hermit check-aws`) against every configured subnet/instance-type
+candidate so broken EC2 launch parameters fail before touching production. If a live check fails after rollout,
+`deploy.yml` automatically triggers `.github/workflows/rollback.yml` to restore the previous known-good release
+with zero image rebuilds and records a rollback GitHub Deployment so `aviary-deploy ready` will not re-deploy the
+broken SHA until a newer commit lands on `main`. Operators can also run `rollback.yml` manually (`target: previous`
+or a specific SHA/tag, `environment: yyc | jarvis | both`).

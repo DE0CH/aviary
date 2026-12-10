@@ -111,6 +111,10 @@ pub struct SandboxJson {
     #[serde(default)]
     pub notify_person_limit: BTreeMap<String, bool>,
     pub idle_minutes: u32,
+    /// Optional sub-minute idle timeout in seconds (overrides `idleMinutes` when set; `0` pauses/releases
+    /// immediately once a turn finishes).
+    #[serde(default)]
+    pub idle_seconds: Option<u32>,
     pub max_lifetime_hours: u32,
     pub lifetime_grace_minutes: u32,
     pub capacity_wait_seconds: u32,
@@ -174,6 +178,15 @@ pub struct SandboxProfileJson {
 }
 
 impl SandboxJson {
+    /// Effective idle duration before the janitor releases/pauses a ready, non-busy sandbox, in milliseconds.
+    /// Uses `idleSeconds` when explicitly configured (including `0` for immediate post-turn pause), otherwise
+    /// `idleMinutes * 60_000`.
+    #[must_use]
+    pub fn idle_ms(&self) -> i64 {
+        self.idle_seconds
+            .map_or_else(|| i64::from(self.idle_minutes) * 60_000, |s| i64::from(s) * 1_000)
+    }
+
     /// Resolves the resource profile assigned to `person` (exact lowercase email, then `"*"`), if any.
     #[must_use]
     pub fn profile_for(&self, person: &str) -> Option<&SandboxProfileJson> {
@@ -1177,5 +1190,18 @@ mod tests {
         let on = load_edited(&|v| v["features"] = serde_json::json!({ "personCards": true })).unwrap();
         assert!(crate::deployment::of(&on).features.person_cards);
         assert!(load_edited(&|v| v["features"] = serde_json::json!({ "cards": true })).is_err());
+    }
+
+    #[test]
+    fn idle_seconds_overrides_idle_minutes_and_allows_immediate_pause() {
+        let default_cfg = load_edited(&|_| {}).unwrap();
+        assert_eq!(
+            default_cfg.sandbox().idle_ms(),
+            i64::from(default_cfg.sandbox().idle_minutes) * 60_000
+        );
+        let immediate = load_edited(&|v| v["sandbox"]["idleSeconds"] = serde_json::json!(0)).unwrap();
+        assert_eq!(immediate.sandbox().idle_ms(), 0);
+        let fast = load_edited(&|v| v["sandbox"]["idleSeconds"] = serde_json::json!(15)).unwrap();
+        assert_eq!(fast.sandbox().idle_ms(), 15_000);
     }
 }

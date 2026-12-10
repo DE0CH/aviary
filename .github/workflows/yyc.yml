@@ -77,15 +77,18 @@ jobs:
             || { echo "::error::release $rel has no sandboxd binary"; exit 1; }
           git diff --stat -- "$FOLDER"
       - name: render and validate (item 1)
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           kustomize build "$FOLDER" > render.yaml
           yq ea -o=json -I=0 '[.]' render.yaml > render.json
           kubeconform -strict -summary -kubernetes-version 1.36.5 -schema-location default -schema-location "$CRDS" render.yaml
       - name: switches, zero-downtime shape, pins, policies, gateway config, placement, sizes, one cluster (2-4, 6, 8, 13)
+        timeout-minutes: 10
         run: python3 yyc/tests/check_deploy.py --folder "$FOLDER" --render render.json --online --main-only pigeon-app
       - uses: ./.github/actions/runner-apt
       - name: the checks catch their planted violations
+        timeout-minutes: 15
         env: {RENDER: render.json}
         run: |
           set -euo pipefail
@@ -97,8 +100,10 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update -qq && sudo apt-get -o Acquire::Retries=5 install -y -qq haproxy >/dev/null
           python3 yyc/tests/test_bridges.py
       - name: sealed folder (item 5)
+        timeout-minutes: 10
         run: python3 yyc-code/infra/seal.py --check --names-only --allow-unsealed --root . --map yyc/secrets.txt
       - name: catalogue (item 7, this commit's hermit's own check)
+        timeout-minutes: 10
         env:
           CATALOGUE: ${{ secrets.YYC_CATALOGUE_JSON }}
         run: |
@@ -114,6 +119,7 @@ jobs:
           rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/catalogue-check.txt"
           exit "$code"
       - name: deployer rights, sealed folder, trailers, no cluster-level objects (9-12)
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           base=$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1)

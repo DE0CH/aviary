@@ -30,6 +30,25 @@ use crate::{Core, ms};
 pub const ORPHAN_AGE: Duration = Duration::from_secs(60);
 /// Upper bound on concurrent migrations per host in one fast-drain pass (bounded further by host `max_migrations`).
 pub const FAST_DRAIN_PER_HOST: usize = 4;
+/// Disk-size threshold (15 GiB) above which a bare 2-minute urgent Spot interruption skips cold host-to-host
+/// rsync in favor of immediate parallel S3 emergency eviction.
+pub const URGENT_LIVE_MIGRATE_MAX_BYTES: u64 = 15 << 30;
+
+/// Whether a sandbox on a draining host should evacuate straight to object storage instead of live-migrating
+/// host-to-host. When freezing is enabled, any urgent Spot interruption evacuates to S3 (with large-disk
+/// sandboxes `> 15 GiB` prioritized first so they beat the 120 s termination window).
+#[must_use]
+pub fn prefer_urgent_s3_evict(drain: HostDrain, freezes: bool) -> bool {
+    freezes && drain == HostDrain::Urgent
+}
+
+/// Returns `true` when a sandbox's reported disk usage exceeds [`URGENT_LIVE_MIGRATE_MAX_BYTES`], meaning a cold
+/// 2-minute Spot interruption without prior pre-sync cannot finish host-to-host rsync in time and must start S3
+/// emergency eviction immediately.
+#[must_use]
+pub fn is_large_urgent_evict(disk_bytes: Option<u64>) -> bool {
+    disk_bytes.is_some_and(|b| b > URGENT_LIVE_MIGRATE_MAX_BYTES)
+}
 
 /// What one pass did (tests and the log read it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -849,54 +868,76 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
 
 /// Step 2b / Step 10 (urgent drain): every sandbox (frozen or ready) on a host with [`HostDrain::Urgent`]
 /// is immediately claimed for `Kind::Freeze` so its memory and scratch are evacuated to object storage before
-/// the host terminates. Running sandboxes get `frozen_until = now()` so `wake_due` thaws them onto a replacement
-/// host once eviction clears their host.
+/// the host terminates. Sandboxes are ordered largest-disk-first so multi-GiB disks (`> 15 GiB`) begin their
+/// parallel S3 upload immediately at `t = 0s` of the 2-minute notice. Running sandboxes get `frozen_until = now()`
+/// so `wake_due` thaws them onto a replacement host once eviction clears their host.
 async fn evict_urgent_draining(core: &Arc<Core>) -> Result<(), FabricError> {
     let c = core.clone();
     let c = &c;
-    let claimed = aviary_pg::tx!(&core.pool, |t| -> Result<Vec<(Uuid, bool)>, aviary_pg::Error> {
+    let claimed = aviary_pg::tx!(&core.pool, |t| -> Result<
+        Vec<(Uuid, bool, Option<u64>)>,
+        aviary_pg::Error,
+    > {
         t.execute(
             "select pg_advisory_xact_lock($1::int4, $2::int4)",
             &[&LOCK_CLASS, &LOCK_PLACE],
         )
         .await?;
-        let urgent_hosts: Vec<String> = hosts::live_in(t)
-            .await?
+        let live_hosts = hosts::live_in(t).await?;
+        let urgent_hosts: Vec<HostRow> = live_hosts
             .into_iter()
             .filter(|h| h.drain_mode() == HostDrain::Urgent)
-            .map(|h| h.name)
             .collect();
         if urgent_hosts.is_empty() {
             return Ok(Vec::new());
         }
-        let rows: Vec<(Uuid, String)> = t
+        let urgent_names: Vec<String> = urgent_hosts.iter().map(|h| h.name.clone()).collect();
+        let disk_by_name: HashMap<String, u64> = urgent_hosts
+            .iter()
+            .flat_map(|h| h.info.iter().flat_map(|i| i.sandboxes.iter()))
+            .filter_map(|s| s.scratch_used.map(|b| (s.name.clone(), b)))
+            .collect();
+        let mut rows: Vec<(Uuid, String, String, Option<u64>)> = t
             .query(
-                "select s.id, s.status from sandboxes s
+                "select s.id, s.name, s.status from sandboxes s
                  where s.host = any($1)
                    and s.status in ('ready', 'frozen') and s.task is null
                    and s.migrating_to is null and s.release_pending is null",
-                &[&urgent_hosts],
+                &[&urgent_names],
             )
             .await?
             .iter()
-            .map(|r| (r.get(0), r.get(1)))
+            .map(|r| {
+                let name: String = r.get(1);
+                let disk = disk_by_name.get(&name).copied();
+                (r.get(0), name, r.get(2), disk)
+            })
             .collect();
+        // Largest disks start S3 emergency evacuation first so > 15 GiB sandboxes beat the 2-min Spot cutoff.
+        rows.sort_by_key(|r| std::cmp::Reverse(r.3.unwrap_or(0)));
         let mut out = Vec::new();
-        for (id, st) in rows {
+        for (id, _name, st, disk) in rows {
             if tasks::take_in(t, c, id, Kind::Freeze).await? {
                 let was_ready = st == "ready";
                 if was_ready {
                     t.execute("update sandboxes set frozen_until = now() where id = $1", &[&id])
                         .await?;
                 }
-                out.push((id, was_ready));
+                out.push((id, was_ready, disk));
             }
         }
         Ok(out)
     })
     .await?;
-    for (id, was_ready) in claimed {
-        tracing::warn!(sandbox = %id, was_ready, "evacuating sandbox from urgently draining host to object store");
+    for (id, was_ready, disk) in claimed {
+        let large = is_large_urgent_evict(disk);
+        tracing::warn!(
+            sandbox = %id,
+            was_ready,
+            scratch_used_bytes = disk.unwrap_or(0),
+            large_disk_fallback = large,
+            "evacuating sandbox from urgently draining host to object store"
+        );
         tasks::run(core, Claim::adopt(core, id, Kind::Freeze));
     }
     Ok(())
@@ -1391,5 +1432,15 @@ mod tests {
         // Once aws-b also hits cap (4), no target is available until one completes
         in_flight.insert("aws-b".into(), 4);
         assert!(pick_drain_target(&slots, "aws-retiring", 1, &in_flight).is_none());
+    }
+
+    #[test]
+    fn urgent_spot_eviction_policy_flags_large_disks_and_requires_freezing() {
+        assert!(!prefer_urgent_s3_evict(HostDrain::Graceful, true));
+        assert!(!prefer_urgent_s3_evict(HostDrain::Urgent, false));
+        assert!(prefer_urgent_s3_evict(HostDrain::Urgent, true));
+        assert!(!is_large_urgent_evict(None));
+        assert!(!is_large_urgent_evict(Some(15 << 30)));
+        assert!(is_large_urgent_evict(Some((15 << 30) + 1)));
     }
 }

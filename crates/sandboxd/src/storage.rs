@@ -385,7 +385,58 @@ pub fn sync_scratch(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<Syn
     Ok(st)
 }
 
+/// Fast rsync argv for host-local `/workspace` transfers (uses `mtime` + size quick-check instead of full-disk
+/// `--checksum`, avoiding 30-90 s stopped-phase stalls on 10-50 GiB workspaces).
+pub fn workspace_argv<'a>(src: &'a str, url: &'a str) -> ([&'a str; 12], usize) {
+    let argv = [
+        "rsync",
+        "-aHAX",
+        "--numeric-ids",
+        "--delete",
+        "--exclude=/work/**",
+        "--exclude=/lost+found",
+        "--exclude=/tmp/.sbx-host-mem*",
+        "--stats",
+        "--timeout=120",
+        "--contimeout=10",
+        src,
+        url,
+    ];
+    (argv, argv.len())
+}
+
+/// Targeted stopped-phase `--checksum` pass for `MAP_SHARED`-prone files inside `/workspace` (e.g. SQLite `-shm` /
+/// `-wal`, journals) whose `mtime` may not advance on repeated dirty-page writes, without hashing multi-GiB static
+/// files.
+pub fn workspace_mmap_checksum_argv<'a>(src: &'a str, url: &'a str) -> ([&'a str; 19], usize) {
+    let argv = [
+        "rsync",
+        "-aHAX",
+        "--numeric-ids",
+        "--checksum",
+        "--include=*/",
+        "--include=*-shm",
+        "--include=*-wal",
+        "--include=*.sqlite*",
+        "--include=*.db*",
+        "--include=*.journal",
+        "--exclude=*",
+        "--prune-empty-dirs",
+        "--stats",
+        "--timeout=120",
+        "--contimeout=10",
+        "--max-size=64m",
+        "--no-implied-dirs",
+        src,
+        url,
+    ];
+    (argv, argv.len())
+}
+
 /// Copies the sandbox's local NVMe workspace to the destination's `[workspace]` rsync module during live migration.
+/// Uses `mtime` + size quick-check across live and final rounds so large (10-50 GiB) workspaces do not stall the
+/// stopped window hashing unchanged multi-GiB files, followed by a targeted `--checksum` pass for `MAP_SHARED`-prone
+/// database/journal files on the final stopped delta.
 pub fn sync_workspace(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<SyncStats> {
     let t0 = crate::util::mono_ms();
     let ws = nvme_workspace_dir(name);
@@ -395,7 +446,7 @@ pub fn sync_workspace(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<S
     if !(url.push("rsync://") && url.push(to) && url.push("/workspace/")) {
         return Err(Error::new(500, "rsync url too long"));
     }
-    let (a, n) = scratch_argv(src.as_str(), url.as_str(), last);
+    let (a, n) = workspace_argv(src.as_str(), url.as_str());
     let argv = &a[..n];
     let o = crate::proc::run(argv, out, 15 * 60_000)?;
     let ok = o.code == 0 || (!last && (o.code == 23 || o.code == 24));
@@ -403,6 +454,17 @@ pub fn sync_workspace(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<S
         return Err(o.failure(argv));
     }
     let mut st = parse_stats(o.out_str());
+    if last {
+        let (ca, cn) = workspace_mmap_checksum_argv(src.as_str(), url.as_str());
+        let cargv = &ca[..cn];
+        let co = crate::proc::run(cargv, out, 5 * 60_000)?;
+        if co.code != 0 {
+            return Err(co.failure(cargv));
+        }
+        let cst = parse_stats(co.out_str());
+        st.files += cst.files;
+        st.bytes += cst.bytes;
+    }
     st.ms = crate::util::mono_ms() - t0;
     Ok(st)
 }
@@ -544,6 +606,21 @@ mod tests {
         let (a, n) = scratch_argv("/s/", "rsync://10.0.0.2:7100/scratch/", false);
         assert!(!a[..n].contains(&"--checksum"), "the live rounds keep the quick check");
         assert_eq!(&a[n - 2..n], &["/s/", "rsync://10.0.0.2:7100/scratch/"]);
+    }
+
+    #[test]
+    fn workspace_final_delta_avoids_full_disk_checksum_but_verifies_mmap_files() {
+        let (a, n) = workspace_argv("/ws/", "rsync://10.0.0.2:7100/workspace/");
+        assert!(!a[..n].contains(&"--checksum"), "full-disk workspace sync must avoid --checksum");
+        assert!(a[..n].contains(&"--delete") && a[..n].contains(&"-aHAX"));
+        assert_eq!(&a[n - 2..n], &["/ws/", "rsync://10.0.0.2:7100/workspace/"]);
+
+        let (ca, cn) = workspace_mmap_checksum_argv("/ws/", "rsync://10.0.0.2:7100/workspace/");
+        assert!(ca[..cn].contains(&"--checksum"));
+        assert!(ca[..cn].contains(&"--include=*-shm"));
+        assert!(ca[..cn].contains(&"--include=*-wal"));
+        assert!(ca[..cn].contains(&"--exclude=*"));
+        assert!(ca[..cn].contains(&"--max-size=64m"));
     }
 
     #[test]
