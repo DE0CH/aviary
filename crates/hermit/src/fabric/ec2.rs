@@ -44,7 +44,7 @@ pub fn is_spot_fallback_error(code: &str) -> bool {
 }
 
 /// Optional per-launch overrides for multi-AZ subnet and diversified instance-type Spot selection.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOverrides<'a> {
     pub subnet_id: Option<&'a str>,
     pub security_group_id: Option<&'a str>,
@@ -73,6 +73,23 @@ pub trait Ec2: Send + Sync + 'static {
         _overrides: LaunchOverrides<'a>,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
         self.run_instance(template, user_data, tags, spot)
+    }
+    /// Pre-deploy `$0` validation: runs `RunInstances` with `DryRun = true` using the exact same request builder as
+    /// [`Ec2::run_instance_with`]. Succeeds only on `DryRunOperation` (or `Ok`); rejects parameter/IAM errors.
+    fn dry_run_instance_with<'a>(
+        &'a self,
+        _template: &'a str,
+        _user_data: &'a str,
+        _tags: &'a [(String, String)],
+        _spot: bool,
+        _overrides: LaunchOverrides<'a>,
+    ) -> Fut<'a, Result<(), Ec2Error>> {
+        Box::pin(async {
+            Err(Ec2Error {
+                code: "not_supported".into(),
+                message: "no EC2 dry-run here".into(),
+            })
+        })
     }
     /// `TerminateInstances`.
     fn terminate<'a>(&'a self, ids: &'a [String]) -> Fut<'a, Result<(), Ec2Error>>;
@@ -286,6 +303,87 @@ fn instance(i: &aws_sdk_ec2::types::Instance) -> Instance {
     }
 }
 
+impl Aws {
+    fn build_run_instances(
+        &self,
+        template: &str,
+        user_data: &str,
+        tags: &[(String, String)],
+        spot: bool,
+        overrides: LaunchOverrides<'_>,
+        dry_run: bool,
+    ) -> aws_sdk_ec2::operation::run_instances::builders::RunInstancesFluentBuilder {
+        use aws_sdk_ec2::types::{
+            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, InstanceNetworkInterfaceSpecification,
+            InstanceType, LaunchTemplateSpecification, MarketType, ResourceType, SpotInstanceType, SpotMarketOptions,
+            Tag, TagSpecification,
+        };
+        let tagged = |rt: ResourceType| {
+            tags.iter()
+                .fold(TagSpecification::builder().resource_type(rt), |b, (k, v)| {
+                    b.tags(Tag::builder().key(k).value(v).build())
+                })
+                .build()
+        };
+        let mut req = self
+            .client
+            .run_instances()
+            .launch_template(
+                LaunchTemplateSpecification::builder()
+                    .launch_template_name(template)
+                    .version("$Default")
+                    .build(),
+            )
+            .min_count(1)
+            .max_count(1)
+            .user_data(STANDARD.encode(user_data))
+            .tag_specifications(tagged(ResourceType::Instance))
+            .tag_specifications(tagged(ResourceType::Volume));
+        if dry_run {
+            req = req.dry_run(true);
+        }
+        if let Some(sub) = overrides.subnet_id
+            && !sub.is_empty()
+        {
+            if let Some(sg) = overrides.security_group_id
+                && !sg.is_empty()
+            {
+                req = req.network_interfaces(
+                    InstanceNetworkInterfaceSpecification::builder()
+                        .device_index(0)
+                        .subnet_id(sub)
+                        .groups(sg)
+                        .associate_public_ip_address(true)
+                        .ipv6_address_count(1)
+                        .delete_on_termination(true)
+                        .build(),
+                );
+            } else {
+                req = req.subnet_id(sub);
+            }
+        }
+        if let Some(ity) = overrides.instance_type
+            && !ity.is_empty()
+        {
+            req = req.instance_type(InstanceType::from(ity));
+        }
+        if spot {
+            req = req.instance_market_options(
+                InstanceMarketOptionsRequest::builder()
+                    .market_type(MarketType::Spot)
+                    .spot_options(
+                        SpotMarketOptions::builder()
+                            .spot_instance_type(SpotInstanceType::OneTime)
+                            .instance_interruption_behavior(InstanceInterruptionBehavior::Terminate)
+                            .build(),
+                    )
+                    .build(),
+            );
+        }
+        req
+    }
+}
+
 impl Ec2 for Aws {
     fn run_instance<'a>(
         &'a self,
@@ -305,72 +403,12 @@ impl Ec2 for Aws {
         spot: bool,
         overrides: LaunchOverrides<'a>,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
-        use aws_sdk_ec2::types::{
-            InstanceInterruptionBehavior, InstanceMarketOptionsRequest, InstanceNetworkInterfaceSpecification,
-            InstanceType, LaunchTemplateSpecification, MarketType, ResourceType, SpotInstanceType, SpotMarketOptions,
-            Tag, TagSpecification,
-        };
         Box::pin(async move {
-            let tagged = |rt: ResourceType| {
-                tags.iter()
-                    .fold(TagSpecification::builder().resource_type(rt), |b, (k, v)| {
-                        b.tags(Tag::builder().key(k).value(v).build())
-                    })
-                    .build()
-            };
-            let mut req = self
-                .client
-                .run_instances()
-                .launch_template(
-                    LaunchTemplateSpecification::builder()
-                        .launch_template_name(template)
-                        .version("$Default")
-                        .build(),
-                )
-                .min_count(1)
-                .max_count(1)
-                .user_data(STANDARD.encode(user_data))
-                .tag_specifications(tagged(ResourceType::Instance))
-                .tag_specifications(tagged(ResourceType::Volume));
-            if let Some(sub) = overrides.subnet_id
-                && !sub.is_empty()
-            {
-                if let Some(sg) = overrides.security_group_id
-                    && !sg.is_empty()
-                {
-                    req = req.network_interfaces(
-                        InstanceNetworkInterfaceSpecification::builder()
-                            .device_index(0)
-                            .subnet_id(sub)
-                            .groups(sg)
-                            .associate_public_ip_address(true)
-                            .ipv6_address_count(1)
-                            .delete_on_termination(true)
-                            .build(),
-                    );
-                } else {
-                    req = req.subnet_id(sub);
-                }
-            }
-            if let Some(ity) = overrides.instance_type
-                && !ity.is_empty()
-            {
-                req = req.instance_type(InstanceType::from(ity));
-            }
-            if spot {
-                req = req.instance_market_options(
-                    InstanceMarketOptionsRequest::builder()
-                        .market_type(MarketType::Spot)
-                        .spot_options(
-                            SpotMarketOptions::builder()
-                                .spot_instance_type(SpotInstanceType::OneTime)
-                                .instance_interruption_behavior(InstanceInterruptionBehavior::Terminate)
-                                .build(),
-                        )
-                        .build(),
-                );
-            }
-            let out = req.send().await.map_err(|e| sdk_error(&e))?;
+            let out = self
+                .build_run_instances(template, user_data, tags, spot, overrides, false)
+                .send()
+                .await
+                .map_err(|e| sdk_error(&e))?;
             out.instances()
                 .first()
                 .map(instance)
@@ -379,6 +417,33 @@ impl Ec2 for Aws {
                     code: "NoInstance".into(),
                     message: "RunInstances answered no instance".into(),
                 })
+        })
+    }
+
+    fn dry_run_instance_with<'a>(
+        &'a self,
+        template: &'a str,
+        user_data: &'a str,
+        tags: &'a [(String, String)],
+        spot: bool,
+        overrides: LaunchOverrides<'a>,
+    ) -> Fut<'a, Result<(), Ec2Error>> {
+        Box::pin(async move {
+            match self
+                .build_run_instances(template, user_data, tags, spot, overrides, true)
+                .send()
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    let err = sdk_error(&e);
+                    if err.code == "DryRunOperation" {
+                        Ok(())
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
         })
     }
 

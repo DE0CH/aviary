@@ -42,6 +42,8 @@ enum Command {
     Serve,
     /// Check a catalogue file against the rules hermit applies (hermit 3.4.1).
     CatalogueCheck { file: PathBuf },
+    /// Validate every configured AWS EC2 launch candidate with `RunInstances(DryRun = true)` (`$0`, no instances launched).
+    CheckAws { file: PathBuf },
     /// Everything under `/jfs/ws` to uid/gid 1000 (hermit 15.4; Job `hermit-jfs-owner`, as root, unsquashed mount).
     JfsOwner {
         #[arg(long, default_value = MOUNT)]
@@ -106,6 +108,7 @@ fn main() -> ExitCode {
             rt.block_on(serve())
         }
         Command::JfsOwner { root } => one_shot("jfs-owner", jfs_owner(root)),
+        Command::CheckAws { file } => one_shot("check-aws", check_aws(file)),
         Command::LegacyCleanup { confirm, drop_share } => {
             one_shot("legacy-cleanup", legacy_cleanup(confirm, drop_share))
         }
@@ -126,6 +129,41 @@ fn pool(var: &str, name: &str) -> Result<aviary_pg::Pool, ExitCode> {
         tracing::error!(name = var, error = %e, "invalid database url");
         ExitCode::from(2)
     })
+}
+
+async fn check_aws(file: PathBuf) -> ExitCode {
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!(path = %file.display(), error = %e, "check-aws: read config failed");
+            return ExitCode::FAILURE;
+        }
+    };
+    let parsed: hermit::config::HermitJson = match serde_json::from_str(&text) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(path = %file.display(), error = %e, "check-aws: invalid hermit.json");
+            return ExitCode::FAILURE;
+        }
+    };
+    let key_id = env::try_required("HERMIT_AWS_ACCESS_KEY_ID").or_else(|_| env::try_required("AWS_ACCESS_KEY_ID"));
+    let secret =
+        env::try_required("HERMIT_AWS_SECRET_ACCESS_KEY").or_else(|_| env::try_required("AWS_SECRET_ACCESS_KEY"));
+    let (Ok(key_id), Ok(secret)) = (key_id, secret) else {
+        tracing::error!("check-aws: set HERMIT_AWS_ACCESS_KEY_ID/SECRET or AWS_ACCESS_KEY_ID/SECRET");
+        return ExitCode::from(2);
+    };
+    let client = ec2::Aws::new(&parsed.fabric.aws.region, &key_id, &secret);
+    match hermit::fabric::infra_pool::check_aws_launches(&client, &parsed.fabric.aws).await {
+        Ok(n) => {
+            tracing::info!(checked = n, template = %parsed.fabric.aws.launch_template, "check-aws passed");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "check-aws failed");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn jfs_owner(root: PathBuf) -> ExitCode {

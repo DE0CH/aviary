@@ -299,8 +299,12 @@ next half hour) for the Access policy.
 
 ## Taking YYC AI offline, rolling back
 
-- **A bad deploy:** revert the commit (on a branch; the gate merges it) and `deploy.yml` applies the previous state pod by pod (with the
-  revert's `Deploy-Prune` trailers if it removes objects).
+- **A bad deploy:** run `.github/workflows/rollback.yml` (`target: previous` or a specific SHA/tag, `environment: yyc | jarvis | both`)
+  to re-apply the previous known-good release without rebuilding images; `deploy.yml` also triggers it automatically
+  when a live rollout fails (and runs a `$0` AWS `DryRun` via `hermit check-aws` before touching production). The rollback
+  records a GitHub Deployment so `aviary-deploy ready` does not clobber it with the broken SHA until a newer commit lands
+  on `main`. For schema-compatible code fixes, push a revert or fix commit on a branch (with `Deploy-Prune` trailers if
+  removing objects).
 - **Offline for staff:** point the Access app `staff_ai` in `/news-stream/deploy/cloudflare/tofu/access.tf` at the
   `admins` policy and push (`users` is every YYC app's list, so emptying it would lock staff out of all of them).
 - **No new sandboxes:** `hermit-admin.sh disable "<reason>"` (running sandboxes untouched); all hosts gone:

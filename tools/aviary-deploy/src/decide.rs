@@ -77,6 +77,49 @@ pub fn pick(workflows: &[String], commits: &[Commit]) -> Pick {
     Pick::Nothing(commits.first().map(|c| (c.sha.clone(), ready(workflows, &c.runs))))
 }
 
+/// One GitHub Deployment record for an environment (newest first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentRecord {
+    pub sha: String,
+    pub rollback: bool,
+    pub blocked_sha: Option<String>,
+}
+
+/// Resolves the last known-good SHA for `previous` rollback: skips the current/excluded SHA and any SHA marked as
+/// `blocked_sha` by an earlier rollback.
+pub fn previous_good<'a>(records: &'a [DeploymentRecord], exclude: Option<&str>) -> Option<&'a str> {
+    let mut blocked: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for r in records {
+        if let Some(b) = r.blocked_sha.as_deref()
+            && !b.is_empty()
+        {
+            blocked.insert(b);
+        }
+    }
+    let current = exclude.or_else(|| records.first().map(|r| r.sha.as_str()));
+    for r in records {
+        if Some(r.sha.as_str()) == current {
+            continue;
+        }
+        if blocked.contains(r.sha.as_str()) {
+            continue;
+        }
+        return Some(r.sha.as_str());
+    }
+    None
+}
+
+/// If the newest deployment is a rollback, returns `(pinned_sha, blocked_sha)` so `deploy.yml` will not clobber it
+/// with the blocked commit (or older commits) on schedule or unrelated part runs.
+pub fn active_rollback(records: &[DeploymentRecord]) -> Option<(&str, Option<&str>)> {
+    let head = records.first()?;
+    if head.rollback {
+        Some((head.sha.as_str(), head.blocked_sha.as_deref().filter(|s| !s.is_empty())))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +241,37 @@ mod tests {
             Pick::Nothing(Some(("b".into(), Ready::Fail(vec!["ci: failure".into()]))))
         );
         assert_eq!(pick(&ws(), &[]), Pick::Nothing(None));
+    }
+
+    #[test]
+    fn previous_good_skips_current_and_blocked_shas() {
+        let recs = [
+            DeploymentRecord {
+                sha: "bad2".into(),
+                rollback: false,
+                blocked_sha: None,
+            },
+            DeploymentRecord {
+                sha: "good1".into(),
+                rollback: true,
+                blocked_sha: Some("bad1".into()),
+            },
+            DeploymentRecord {
+                sha: "bad1".into(),
+                rollback: false,
+                blocked_sha: None,
+            },
+            DeploymentRecord {
+                sha: "older".into(),
+                rollback: false,
+                blocked_sha: None,
+            },
+        ];
+        assert_eq!(previous_good(&recs, None), Some("good1"));
+        assert_eq!(previous_good(&recs, Some("bad2")), Some("good1"));
+        assert_eq!(previous_good(&recs, Some("unrecorded_bad")), Some("bad2"));
+        assert_eq!(previous_good(&recs[1..], Some("unrecorded_bad")), Some("good1"));
+        assert_eq!(active_rollback(&recs), None);
+        assert_eq!(active_rollback(&recs[1..]), Some(("good1", Some("bad1"))));
     }
 }

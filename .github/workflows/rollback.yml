@@ -1,0 +1,253 @@
+name: rollback
+# Fast (< 2 min) rollback for YYC AI and/or Jarvis 4 without rebuilding any images or waiting on CI.
+# Re-applies already-built, already-published GHCR images and manifests for `target` (`previous` = last known-good
+# deployment, or an explicit `deploy-<sha12>` tag / commit SHA) and records a GitHub Deployment carrying
+# `payload: {rollback: true, blocked_sha: <bad_sha>}` so deploy.yml's 3-hour cron and unrelated part pushes never
+# re-deploy the rolled-back SHA (aviary-deploy ready stops at blocked_sha and only advances on a newer green commit).
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target to roll back to: 'previous' (last known-good) or a deploy-<sha12> tag / commit SHA"
+        required: true
+        default: "previous"
+        type: string
+      environment:
+        description: "Which environment(s) to roll back"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - yyc
+          - jarvis
+          - both
+      blocked_sha:
+        description: "Optional known-bad commit SHA to block from automatic re-deploy (defaults to latest deployment)"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      target:
+        description: "Target to roll back to: 'previous' or deploy-<sha12> / SHA"
+        required: false
+        default: "previous"
+        type: string
+      environment:
+        description: "Which environment(s) to roll back: yyc, jarvis, or both"
+        required: true
+        type: string
+      blocked_sha:
+        description: "Known-bad commit SHA that triggered automatic rollback"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CURL_HOME: ${{ github.workspace }}/.github/ci
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read, deployments: read}
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      blocked_sha: ${{ steps.pick.outputs.blocked_sha }}
+      do_jarvis: ${{ steps.pick.outputs.do_jarvis }}
+      do_yyc: ${{ steps.pick.outputs.do_yyc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: main, fetch-depth: 0, filter: "blob:none"}
+      - name: toolchain (rust-toolchain.toml, exactly)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {workspaces: tools/aviary-deploy}
+      - run: cargo build --locked --release --manifest-path tools/aviary-deploy/Cargo.toml
+      - id: pick
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target || 'previous' }}
+          ENV_CHOICE: ${{ inputs.environment || 'both' }}
+          BLOCKED_IN: ${{ inputs.blocked_sha || '' }}
+        run: |
+          set -euo pipefail
+          bin=tools/aviary-deploy/target/release/aviary-deploy
+          case "$ENV_CHOICE" in
+            jarvis) do_jarvis=true; do_yyc=false; lookup_env=jarvis ;;
+            yyc)    do_jarvis=false; do_yyc=true; lookup_env=yyc-ai ;;
+            both)   do_jarvis=true; do_yyc=true; lookup_env=yyc-ai ;;
+            *)      echo "::error::invalid environment: $ENV_CHOICE"; exit 1 ;;
+          esac
+
+          blocked="$BLOCKED_IN"
+          if [ -z "$blocked" ]; then
+            blocked=$(curl -sSf -H "Authorization: Bearer $GITHUB_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/deployments?environment=$lookup_env&per_page=1" \
+              | jq -r '.[0].sha // ""')
+          fi
+
+          if [ "$TARGET" = "previous" ]; then
+            if [ -n "$blocked" ]; then
+              sha=$("$bin" previous-good "$lookup_env" --exclude "$blocked")
+            else
+              sha=$("$bin" previous-good "$lookup_env")
+            fi
+          else
+            sha=$(git rev-parse "${TARGET}^{commit}")
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid target SHA: '$sha'"; exit 1; }
+          echo "rollback target: $sha (blocked_sha: ${blocked:-none}, env: $ENV_CHOICE)"
+
+          mkdir -p "$RUNNER_TEMP/rollback"
+          git show "$sha:deploy/images.json" > "$RUNNER_TEMP/rollback/images.json"
+          "$bin" tags "$RUNNER_TEMP/rollback/images.json" "$sha" > "$RUNNER_TEMP/rollback/tags.json"
+          "$bin" digests "$RUNNER_TEMP/rollback/tags.json" > "$RUNNER_TEMP/rollback/digests.json"
+          cp "$bin" "$RUNNER_TEMP/rollback/"
+          cat "$RUNNER_TEMP/rollback/tags.json"
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "blocked_sha=$blocked" >> "$GITHUB_OUTPUT"
+          echo "do_jarvis=$do_jarvis" >> "$GITHUB_OUTPUT"
+          echo "do_yyc=$do_yyc" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: rollback-deploy, path: "${{ runner.temp }}/rollback", retention-days: 7}
+
+  jarvis:
+    needs: resolve
+    if: needs.resolve.outputs.do_jarvis == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: jarvis
+    env:
+      SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: rollback-deploy, path: "${{ runner.temp }}/deploy"}
+      - name: ensure tag deploy-<sha12> exists
+        env:
+          RELEASE_TAG_KEY: ${{ secrets.RELEASE_TAG_KEY }}
+        run: |
+          set -euo pipefail
+          tag=deploy-${SHA::12}
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" >/dev/null; then
+            echo "tag $tag exists"; exit 0
+          fi
+          git init -q "$RUNNER_TEMP/t" && cd "$RUNNER_TEMP/t"
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$SHA"
+          key=$RUNNER_TEMP/release-tag-key
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$RELEASE_TAG_KEY" > "$key"
+          git tag "$tag" "$SHA"
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+            git push "git@github.com:${GITHUB_REPOSITORY}.git" "refs/tags/$tag"
+          rm -f "$key"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: DE0CH/jarvis4, path: jarvis4, ssh-key: "${{ secrets.JARVIS4_DEPLOY_KEY }}"}
+      - name: rollback jarvis4 chat & fabric pins to target SHA
+        working-directory: jarvis4
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/deploy"
+          chmod +x "$d/aviary-deploy"
+          aviary=$(jq -r .pigeon "$d/tags.json")
+          sandbox=$(jq -r '."hermit-sandbox".digest' "$d/digests.json")
+          gateway=jarvis-$(jq -r '."hermit-jarvis"' "$d/tags.json")
+          gsum=$(curl -sSfL "https://github.com/$GITHUB_REPOSITORY/releases/download/$gateway/aviary-gateway.sha256" | cut -d' ' -f1)
+          [[ "$gsum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no aviary-gateway checksum in release $gateway"; exit 1; }
+          jq -n --arg r "aviary-$aviary" --arg s "ghcr.io/de0ch/hermit-sandbox@$sandbox" --arg g "$gateway" --arg gs "$gsum" \
+            '{release: $r, sandbox: $s, gateway: $g, gateway_sha256: $gs}' > session-image/aviary.json
+          "$d/aviary-deploy" fabric k8s/cluster/fabric "$d/tags.json" "$d/digests.json"
+          f=k8s/cluster/tenants/chat.yaml
+          sed -i -E "s/^(    tag: \"deploy-)[0-9a-f]{12}(\".*)$/\1${SHA::12}\2/" "$f"
+          "$d/aviary-deploy" set "$f" "$d/tags.json"
+          git diff --stat
+          if git diff --quiet; then echo "jarvis4 already at ${SHA::12}"; exit 0; fi
+          git config user.name "aviary rollback"; git config user.email "deploy@aviary.invalid"
+          git commit -qam "rollback: aviary ${SHA::12} (fast rollback; DE0CH/aviary rollback.yml)"
+          for attempt in 1 2 3 4 5; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+  yyc:
+    needs: resolve
+    if: needs.resolve.outputs.do_yyc == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: yyc-ai
+    permissions: {contents: read, id-token: write}
+    env:
+      SHA: ${{ needs.resolve.outputs.sha }}
+      FOLDER: yyc/deploy
+      SEALED: yyc/deploy/sealed
+      INVENTORY: yyc-deploy/inventory-yyc-ai
+      NAMESPACES: yyc-ai,yyc-ai-fabric
+      SEALED_AS: system:serviceaccount:yyc-deploy:sealed-secrets-applier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ needs.resolve.outputs.sha }}", fetch-depth: 0}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: rollback-deploy, path: "${{ runner.temp }}/deploy"}
+      - uses: ./yyc-code/.github/actions/k8s-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {workspaces: yyc-code/tools/yyc-apply}
+      - name: yyc-apply (DE0CH/yyc-code main)
+        run: |
+          (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
+          cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/bin" && cp yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
+          chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: write target deploy tags into folder
+        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
+      - name: connect
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_SECRET }}
+        run: yyc-code/tools/yyc-apply/connect.sh
+      - name: plan
+        run: |
+          set +e
+          yyc-apply plan --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --inventory "$INVENTORY" \
+            --sealed-as "$SEALED_AS" --run "${{ github.run_id }}" --out plan.md > /dev/null; code=$?
+          cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
+          exit $code
+      - name: apply
+        run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
+
+  record:
+    needs: [resolve, jarvis, yyc]
+    if: always() && (needs.jarvis.result == 'success' || needs.yyc.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: read, deployments: write}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: rollback-deploy, path: "${{ runner.temp }}/deploy"}
+      - name: record rollback Deployment with anti-clobber blocked_sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          BLOCKED: ${{ needs.resolve.outputs.blocked_sha }}
+          JARVIS: ${{ needs.jarvis.result }}
+          YYC: ${{ needs.yyc.result }}
+        run: |
+          set -euo pipefail
+          for e in jarvis:$JARVIS yyc-ai:$YYC; do
+            [ "${e#*:}" = success ] || continue
+            jq -n --arg ref "$SHA" --arg env "${e%%:*}" --arg blocked "$BLOCKED" \
+              --slurpfile t "$RUNNER_TEMP/deploy/tags.json" \
+              '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], payload: {tags: $t[0], rollback: true, blocked_sha: $blocked}, description: "rollback.yml"}' \
+              | gh api "repos/$GITHUB_REPOSITORY/deployments" --input - -q '"rollback deployment \(.id) \(.environment) -> \(.sha) (blocks \($blocked))"'
+          done

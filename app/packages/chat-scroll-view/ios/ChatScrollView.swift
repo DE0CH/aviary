@@ -1,9 +1,17 @@
 import ExpoModulesCore
+import QuartzCore
 import UIKit
 
 private final class ChatInnerScrollView: UIScrollView {
+  var onLayoutPass: (() -> Void)?
+
   override func touchesShouldCancel(in view: UIView) -> Bool {
     return true
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    onLayoutPass?()
   }
 }
 
@@ -44,10 +52,14 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   private var dragStartOffsetY: CGFloat = 0
   private var contentHeightHint: CGFloat = 0
   private var lastReportedContentSize: CGSize = .zero
+  private var lastDeepMeasureTime: CFTimeInterval = 0
 
   private weak var observedContentChild: UIView?
   private var contentBoundsObservation: NSKeyValueObservation?
   private var contentCenterObservation: NSKeyValueObservation?
+  private weak var observedRowList: UIView?
+  private var rowListBoundsObservation: NSKeyValueObservation?
+  private var rowListPositionObservation: NSKeyValueObservation?
 
   private weak var anchorView: UIView?
   private var lastAnchorMinY: CGFloat = 0
@@ -84,6 +96,9 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     scrollView.keyboardDismissMode = .none
     scrollView.delaysContentTouches = false
     scrollView.canCancelContentTouches = true
+    scrollView.onLayoutPass = { [weak self] in
+      self?.syncContentSizeIfDrifted(allowDeep: false)
+    }
 
     contentHostView.clipsToBounds = false
     scrollView.addSubview(contentHostView)
@@ -126,20 +141,40 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
 
   private func attachContentChildObserverIfNeeded() {
     let primaryChild = contentHostView.subviews.first
-    if primaryChild === observedContentChild {
+    if primaryChild !== observedContentChild {
+      clearContentObservers()
+      if let child = primaryChild {
+        observedContentChild = child
+        // UIView.bounds/center are NOT KVO-compliant in UIKit; CALayer.bounds/position ARE KVO-compliant
+        // and fire synchronously inside Fabric's updateLayoutMetrics: during the same CATransaction.
+        contentBoundsObservation = child.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+          self?.setNeedsLayout()
+        }
+        contentCenterObservation = child.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
+          self?.setNeedsLayout()
+        }
+      }
+    }
+    attachRowListObserverIfNeeded()
+  }
+
+  private func attachRowListObserverIfNeeded() {
+    let rowList = findRowListContainer()
+    if rowList === observedRowList || rowList === observedContentChild {
       return
     }
-    clearContentObservers()
-    guard let child = primaryChild else {
+    rowListBoundsObservation?.invalidate()
+    rowListBoundsObservation = nil
+    rowListPositionObservation?.invalidate()
+    rowListPositionObservation = nil
+    observedRowList = rowList
+    guard let list = rowList else {
       return
     }
-    observedContentChild = child
-    // UIView.bounds/center are NOT KVO-compliant in UIKit; CALayer.bounds/position ARE KVO-compliant
-    // and fire synchronously inside Fabric's updateLayoutMetrics: during the same CATransaction.
-    contentBoundsObservation = child.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+    rowListBoundsObservation = list.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
-    contentCenterObservation = child.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
+    rowListPositionObservation = list.layer.observe(\.position, options: [.new]) { [weak self] _, _ in
       self?.setNeedsLayout()
     }
   }
@@ -150,6 +185,11 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     contentCenterObservation?.invalidate()
     contentCenterObservation = nil
     observedContentChild = nil
+    rowListBoundsObservation?.invalidate()
+    rowListBoundsObservation = nil
+    rowListPositionObservation?.invalidate()
+    rowListPositionObservation = nil
+    observedRowList = nil
   }
 
   private func clearAnchorObservers() {
@@ -333,22 +373,103 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     if scrollView.frame != bounds {
       scrollView.frame = bounds
     }
+    attachContentChildObserverIfNeeded()
     applyInsets()
-    let contentHeight = syncContentSizeAndHostFrame()
+    let contentHeight = syncContentSizeAndHostFrame(includeDeepVisualExtent: true)
     reconcileLayout(contentHeight: contentHeight)
   }
 
-  private func measureLiveContentSize() -> (width: CGFloat, height: CGFloat) {
+  private struct MeasuredContentMetrics {
+    let width: CGFloat
+    let height: CGFloat
+    let contentChildBoundsHeight: CGFloat
+    let contentChildFrameMaxY: CGFloat
+    let visualMaxY: CGFloat
+  }
+
+  private func measureVisualContentMaxY(in view: UIView, relativeTo host: UIView, depth: Int) -> CGFloat {
+    if view.isHidden || view.alpha <= 0.001 {
+      return 0
+    }
+    let frameInHost = view.convert(view.bounds, to: host)
+    var maxY = frameInHost.maxY
+
+    // Non-scrolling UITextView (e.g. react-native-enriched-markdown) with clipsToBounds == false
+    // can paint lines past its Yoga frame if TextKit layout exceeds the measured bounds.
+    if let textView = view as? UITextView, !textView.isScrollEnabled, !textView.clipsToBounds {
+      let textContentH = textView.contentSize.height
+      if textContentH.isFinite && textContentH > 0 {
+        maxY = max(maxY, frameInHost.minY + textContentH)
+      }
+    }
+
+    // Clipped views (e.g. EaseHeight spring containers) and nested scroll views bound their
+    // own visible extent, so do not traverse inside them.
+    if view.clipsToBounds || view is UIScrollView || depth >= 12 {
+      return maxY
+    }
+
+    for subview in view.subviews {
+      maxY = max(maxY, measureVisualContentMaxY(in: subview, relativeTo: host, depth: depth + 1))
+    }
+    return maxY
+  }
+
+  private func measureContentMetrics(includeDeepVisualExtent: Bool) -> MeasuredContentMetrics {
     let contentChild = contentHostView.subviews.first
-    let liveHeight = max(0, contentChild?.bounds.height ?? 0)
+    let childBoundsH = max(0, contentChild?.bounds.height ?? 0)
+    let childFrameMaxY = max(0, contentChild?.frame.maxY ?? 0)
+    var visualMaxY = max(childBoundsH, childFrameMaxY)
+
+    if includeDeepVisualExtent {
+      lastDeepMeasureTime = CACurrentMediaTime()
+      for subview in contentHostView.subviews {
+        visualMaxY = max(
+          visualMaxY,
+          measureVisualContentMaxY(in: subview, relativeTo: contentHostView, depth: 0)
+        )
+      }
+    } else if let contentChild {
+      for subview in contentChild.subviews where !subview.isHidden && subview.alpha > 0.001 {
+        let frameInHost = subview.convert(subview.bounds, to: contentHostView)
+        visualMaxY = max(visualMaxY, frameInHost.maxY)
+      }
+    }
+
+    // Add trailing breathing room only when unclipped visual descendants genuinely overflow
+    // contentChild's Yoga frame so the final line isn't flush against the composer bar.
+    let overflowedVisualHeight = visualMaxY > childFrameMaxY + 1 ? visualMaxY + 16 : visualMaxY
+    let liveHeight = max(childBoundsH, max(childFrameMaxY, overflowedVisualHeight))
     let resolvedHeight = liveHeight > 0 ? liveHeight : contentHeightHint
     let resolvedWidth = max(bounds.width, contentChild?.bounds.width ?? 0)
-    return (resolvedWidth, resolvedHeight)
+
+    return MeasuredContentMetrics(
+      width: resolvedWidth,
+      height: resolvedHeight,
+      contentChildBoundsHeight: childBoundsH,
+      contentChildFrameMaxY: childFrameMaxY,
+      visualMaxY: visualMaxY
+    )
+  }
+
+  private func syncContentSizeIfDrifted(allowDeep: Bool) {
+    if isApplyingNativeOffset {
+      return
+    }
+    let shouldDeep = allowDeep && (CACurrentMediaTime() - lastDeepMeasureTime > 0.15)
+    let metrics = measureContentMetrics(includeDeepVisualExtent: shouldDeep)
+    if abs(scrollView.contentSize.height - metrics.height) > 0.5
+      || abs(contentHostView.frame.height - max(bounds.height, metrics.height)) > 0.5
+    {
+      _ = syncContentSizeAndHostFrame(includeDeepVisualExtent: shouldDeep)
+    }
   }
 
   @discardableResult
-  private func syncContentSizeAndHostFrame() -> CGFloat {
-    let (contentWidth, contentHeight) = measureLiveContentSize()
+  private func syncContentSizeAndHostFrame(includeDeepVisualExtent: Bool = true) -> CGFloat {
+    let metrics = measureContentMetrics(includeDeepVisualExtent: includeDeepVisualExtent)
+    let contentWidth = metrics.width
+    let contentHeight = metrics.height
 
     let hostFrame = CGRect(
       x: 0,
@@ -538,8 +659,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   }
 
   public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-    // Self-healing guard: guarantee UIScrollView.contentSize matches live Fabric layout before drag.
-    _ = syncContentSizeAndHostFrame()
+    // Self-healing guard: guarantee UIScrollView.contentSize matches live Fabric + visual layout before drag.
+    _ = syncContentSizeAndHostFrame(includeDeepVisualExtent: true)
     isDragging = true
     isDecelerating = false
     dragStartOffsetY = scrollView.contentOffset.y
@@ -551,10 +672,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     if isApplyingNativeOffset {
       return
     }
-    let liveHeight = measureLiveContentSize().height
-    if abs(scrollView.contentSize.height - liveHeight) > 0.5 {
-      _ = syncContentSizeAndHostFrame()
-    }
+    syncContentSizeIfDrifted(allowDeep: true)
     let currentY = scrollView.contentOffset.y
     let userInteracting = isDragging || isDecelerating || scrollView.isTracking
 
@@ -595,6 +713,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   }
 
   private func settleUserScroll() {
+    _ = syncContentSizeAndHostFrame(includeDeepVisualExtent: true)
     let near = isNearBottom(offsetY: scrollView.contentOffset.y)
     if near && !pinnedToBottom {
       pinnedToBottom = true
@@ -628,7 +747,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
 
   func stopJitterProbe() -> [String: Any] {
     stopDisplayLink()
-    let liveHeight = measureLiveContentSize().height
+    let metrics = measureContentMetrics(includeDeepVisualExtent: true)
+    let scrollBounds = computeBounds(contentHeight: metrics.height)
     let report: [String: Any] = [
       "targetId": probeTargetId,
       "found": probeFound,
@@ -639,8 +759,18 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       "maxFrameToFrameDriftPt": Double(probeMaxFrameDrift),
       "maxTotalDriftPt": Double(probeMaxTotalDrift),
       "maxOffsetDriftPt": Double(probeMaxOffsetDrift),
-      "contentHeight": Double(liveHeight),
+      "contentHeight": Double(metrics.height),
+      "contentChildBoundsHeight": Double(metrics.contentChildBoundsHeight),
+      "contentChildFrameMaxY": Double(metrics.contentChildFrameMaxY),
+      "visualContentMaxY": Double(metrics.visualMaxY),
+      "contentHeightHint": Double(contentHeightHint),
       "scrollViewContentHeight": Double(scrollView.contentSize.height),
+      "viewportHeight": Double(scrollView.bounds.height),
+      "contentOffsetY": Double(scrollView.contentOffset.y),
+      "maxOffsetY": Double(scrollBounds.maxOffsetY),
+      "pinnedToBottom": pinnedToBottom,
+      "topInset": Double(topInset),
+      "bottomInset": Double(bottomInset),
     ]
     probeTargetId = ""
     return report
