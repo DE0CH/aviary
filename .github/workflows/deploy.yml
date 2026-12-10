@@ -300,7 +300,10 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: this deploy's tags in the folder
         # HOTFIX: pin sandboxd to pre-http-get release until MmapBuf streaming fix finishes CI
-        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && sed -i -E 's/"sandboxd": "aviary-[0-9a-f]+"/"sandboxd": "aviary-3c2496d2d6df"/' "$FOLDER/hermit/hermit.json" && git diff --stat -- "$FOLDER"
+        run: |
+          aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json"
+          sed -i -E 's/"sandboxd": "aviary-[0-9a-f]+"/"sandboxd": "aviary-3c2496d2d6df"/' "$FOLDER/hermit/hermit.json"
+          git diff --stat -- "$FOLDER"
       - name: the catalogue against this hermit (item 7)
         env:
           CATALOGUE: ${{ secrets.YYC_CATALOGUE_JSON }}
