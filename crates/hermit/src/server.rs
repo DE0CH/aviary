@@ -18,7 +18,7 @@ use hermit_api::ops::SnapshotQuery;
 use hermit_api::people::{People, Person, WarmReply, WarmRequest};
 use hermit_api::sandbox::{
     FreezeSandboxRequest, PutSandbox, PutSandboxRequest, ReleaseReason, ReleaseSandboxReply, ReleaseSandboxRequest,
-    Sandbox, SandboxEvents, SandboxEventsQuery, SandboxQuery, SandboxState,
+    RestartSandboxReply, Sandbox, SandboxEvents, SandboxEventsQuery, SandboxQuery, SandboxState,
 };
 use hermit_api::sandbox_surface::{ActivityReply, ActivityReport, SecretKeys, SecretValue};
 use hermit_api::server::{Ctx, SelfAnswer, Server};
@@ -114,6 +114,15 @@ impl Server for Hermit {
         body: ReleaseSandboxRequest,
     ) -> Result<ReleaseSandboxReply, ApiError> {
         sandboxes::release_conversation(self.core(), cid, body).await
+    }
+
+    async fn restart_sandbox(
+        &self,
+        _ctx: Ctx,
+        cid: Uuid,
+        body: PutSandboxRequest,
+    ) -> Result<RestartSandboxReply, ApiError> {
+        sandboxes::restart_conversation(self.core(), cid, &body).await
     }
 
     async fn freeze_sandbox(&self, _ctx: Ctx, cid: Uuid, body: FreezeSandboxRequest) -> Result<Sandbox, ApiError> {

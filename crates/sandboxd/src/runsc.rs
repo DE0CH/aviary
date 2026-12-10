@@ -156,6 +156,8 @@ pub fn bundle_spec(
     mount(&mut w, "/sys", "sysfs", "sysfs", &["nosuid", "noexec", "nodev", "ro"]);
     mount(&mut w, "/sys/fs/cgroup", "cgroup", "cgroup", &["nosuid", "noexec", "nodev"]);
     mount(&mut w, "/run", "tmpfs", "tmpfs", &["nosuid", "nodev", "mode=755"]);
+    // Dedicated tmpfs for supervisor control/state so filling /tmp or /workspace never wedges supervisor with ENOSPC.
+    mount(&mut w, "/run/sbx-sup", "tmpfs", "tmpfs", &["nosuid", "nodev", "mode=0700", "size=32768k"]);
     // scratch (storage.rs): host files on the sandbox's own filesystem of the spec's size, not memory
     let tmp = crate::paths::join(scratch, "/tmp");
     let docker = crate::paths::join(scratch, "/docker");
@@ -329,6 +331,10 @@ mod tests {
         assert!(s.contains(r#""path":"/var/run/netns/sbx-abc""#));
         assert!(s.contains(r#""cgroupsPath":"/sbx/sbx-abc""#));
         assert!(s.contains(r#""root":{"path":"/var/lib/sbx/root/sbx-abc","readonly":false}"#), "{s}");
+        assert!(
+            s.contains(r#"{"destination":"/run/sbx-sup","type":"tmpfs","source":"tmpfs","options":["nosuid","nodev","mode=0700","size=32768k"]}"#),
+            "{s}"
+        );
         assert!(
             s.contains(r#"{"destination":"/tmp","type":"bind","source":"/var/lib/sbx/scratch/sbx-abc/tmp""#),
             "{s}"

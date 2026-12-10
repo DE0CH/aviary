@@ -359,6 +359,8 @@ impl Server for HostSim {
             mem_total: self.facts.mem_total,
             mem_available: self.facts.mem_total.saturating_sub(used),
             reserve_memory: reserve,
+            disk_total_bytes: None,
+            disk_free_bytes: None,
             cpus: self.facts.cpus,
             load_avg: vec![0.0, 0.0, 0.0],
             uptime_s: self.started.elapsed().as_secs_f64(),

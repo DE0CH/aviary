@@ -3239,6 +3239,14 @@ export const en = {
       divider: "Host interrupted · Rolled back to {{time}}",
       dividerNoTime: "Host interrupted · Rolled back to checkpoint",
     },
+    oom: {
+      divider: "Out of memory — sandbox restarted cleanly · Workspace & history intact",
+    },
+    workspaceQuota: {
+      title: "/workspace storage limit reached",
+      body: "Free space in /workspace or move caches to /tmp to keep saving files.",
+      dismiss: "Dismiss",
+    },
     timeMachine: {
       title: "Waiting in Time Machine",
       thawingTitle: "Thawing from Time Machine…",

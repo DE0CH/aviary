@@ -382,6 +382,17 @@ impl Client {
         Ok(self.call(rb).await?.1)
     }
 
+    /// `POST /v1/conversations/{cid}/sandbox/restart`: release any live/frozen container and start a fresh one,
+    /// preserving `/workspace` and conversation history.
+    ///
+    /// # Errors
+    /// As [`Client::deployment`].
+    pub async fn restart_sandbox(&self, cid: Uuid, body: &PutSandboxRequest) -> R<crate::sandbox::RestartSandboxReply> {
+        let p = fill(r::SANDBOX_RESTART, &[&cid.to_string()]);
+        let rb = Self::json(self.build(Method::POST, &p, CORE, DEFAULT_TIMEOUT), body);
+        Ok(self.call(rb).await?.1)
+    }
+
     /// `POST …/sandbox/freeze` (202; 501 in implementations without freezing): freeze it, until `until` when given.
     ///
     /// # Errors

@@ -3185,6 +3185,14 @@ export const zhHK: TranslationResources = {
       divider: "主機中斷 · 已回溯至 {{time}}",
       dividerNoTime: "主機中斷 · 已回溯至檢查點",
     },
+    oom: {
+      divider: "記憶體不足 — 沙盒已自動重新啟動 · 工作區與對話紀錄完整",
+    },
+    workspaceQuota: {
+      title: "/workspace 儲存空間已達上限",
+      body: "請清理 /workspace 空間或將快取移至 /tmp，以便繼續儲存檔案。",
+      dismiss: "關閉",
+    },
     timeMachine: {
       title: "時間機器等待中",
       thawingTitle: "正在從時間機器喚醒…",

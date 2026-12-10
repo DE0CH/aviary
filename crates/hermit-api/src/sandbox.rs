@@ -380,6 +380,16 @@ pub struct ReleaseSandboxReply {
     pub sandbox: Option<Sandbox>,
 }
 
+/// `POST /v1/conversations/{cid}/sandbox/restart` 202 answer: any previous container was released and a fresh
+/// sandbox is starting (preserving `/workspace` and conversation history).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartSandboxReply {
+    /// 0 if no previous sandbox was live, 1 if one was released first.
+    pub released: u32,
+    pub sandbox: Sandbox,
+}
+
 /// `POST …/sandbox/snapshot` 201 (implementations with snapshots; others answer 501).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

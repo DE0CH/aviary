@@ -4,6 +4,7 @@ import { parseScheduledMessage, readScheduleCall, ScheduledMessage, ScheduleTool
 import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
 import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
+import { isOomRestartMessage, OomRestartDivider } from "@/yyc/oom-restart-divider";
 import { EaseHeight } from "@/components/ui/ease-height";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
 import { withLeaving, type Shown } from "@/components/ui/ease-height-motion";
@@ -1207,7 +1208,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return renderToolCallItem(layoutItem, item, expandedGroups);
 
           case "notification":
-            return <Notification level={item.level} message={item.message} />;
+            return item.sourceType === "error" && isOomRestartMessage(item.message) ? (
+              <OomRestartDivider />
+            ) : (
+              <Notification level={item.level} message={item.message} />
+            );
 
           case "todo_list":
             return item.hideInline ? null : (
