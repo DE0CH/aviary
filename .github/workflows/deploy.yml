@@ -41,6 +41,7 @@ jobs:
   ready:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions: {contents: read, deployments: read}
     outputs:
       go: ${{ steps.r.outputs.go }}
       sha: ${{ steps.r.outputs.sha }}
@@ -180,6 +181,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: jarvis   # main only: jarvis4's deploy key, the chat site check's Access token
+    outputs:
+      pushed: ${{ steps.push_jarvis.outputs.pushed }}
     env:
       SHA: ${{ needs.ready.outputs.sha }}
     steps:
@@ -204,7 +207,25 @@ jobs:
           rm -f "$key"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: DE0CH/jarvis4, path: jarvis4, ssh-key: "${{ secrets.JARVIS4_DEPLOY_KEY }}"}
+      - name: pre-deploy AWS RunInstances DryRun ($0 validation against real Jarvis 4 launch template)
+        env:
+          HERMIT_AWS_ACCESS_KEY_ID: ${{ secrets.JARVIS_HERMIT_AWS_ACCESS_KEY_ID }}
+          HERMIT_AWS_SECRET_ACCESS_KEY: ${{ secrets.JARVIS_HERMIT_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HERMIT_AWS_ACCESS_KEY_ID" ] || [ -z "$HERMIT_AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::warning title=AWS dry-run skipped (jarvis)::JARVIS_HERMIT_AWS_ACCESS_KEY_ID/_SECRET not set in environment jarvis"
+            exit 0
+          fi
+          curl -sSfL -o "$RUNNER_TEMP/crane.tgz" https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  $RUNNER_TEMP/crane.tgz" | sha256sum -c - >/dev/null
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP" crane
+          tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
+          mkdir -p "$RUNNER_TEMP/hermit"
+          "$RUNNER_TEMP/crane" export --platform linux/amd64 "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
+          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws jarvis4/k8s/cluster/fabric/hermit.json
       - name: the sessions' release and the chat's commit and tags, in jarvis4
+        id: push_jarvis
         working-directory: jarvis4
         run: |
           set -euo pipefail
@@ -225,11 +246,14 @@ jobs:
           grep -q "tag: \"deploy-${SHA::12}\"" "$f" || { echo "::error::$f names no source tag to write"; exit 1; }
           "$d/aviary-deploy" set "$f" "$d/tags.json"
           git diff --stat
-          if git diff --quiet; then echo "jarvis4 has this deploy already"; exit 0; fi
+          if git diff --quiet; then echo "jarvis4 has this deploy already"; echo "pushed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           git config user.name "aviary deploy"; git config user.email "deploy@aviary.invalid"
           git commit -qam "deploy: aviary ${SHA::12} (Jarvis chat and the sessions' release; DE0CH/aviary docs/DEPLOY.md)"
           for attempt in 1 2 3 4 5; do
-            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            if git pull -q --rebase origin main && git push -q origin HEAD:main; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             sleep $((attempt * 5))
           done
           exit 1
@@ -311,6 +335,17 @@ jobs:
           sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/cc.txt"
           rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/cc.txt"
           exit "$code"
+      - name: pre-deploy AWS RunInstances DryRun ($0 validation against real YYC AI launch template)
+        env:
+          HERMIT_AWS_ACCESS_KEY_ID: ${{ secrets.YYC_HERMIT_AWS_ACCESS_KEY_ID }}
+          HERMIT_AWS_SECRET_ACCESS_KEY: ${{ secrets.YYC_HERMIT_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HERMIT_AWS_ACCESS_KEY_ID" ] || [ -z "$HERMIT_AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::warning title=AWS dry-run skipped (yyc)::YYC_HERMIT_AWS_ACCESS_KEY_ID/_SECRET not set in environment yyc-ai"
+            exit 0
+          fi
+          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "$FOLDER/hermit/hermit.json"
       - name: connect
         env:
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
@@ -425,10 +460,34 @@ jobs:
     if: always() && needs.yyc.result == 'success' && github.event_name != 'schedule'
     uses: ./.github/workflows/app-web-install.yml
 
+  rollback-jarvis:
+    # Automatic rollback when jarvis post-push live checks fail.
+    needs: [ready, jarvis]
+    if: always() && needs.jarvis.result == 'failure' && needs.jarvis.outputs.pushed == 'true' && github.event_name != 'schedule'
+    uses: ./.github/workflows/rollback.yml
+    with:
+      target: previous
+      environment: jarvis
+      blocked_sha: ${{ needs.ready.outputs.sha }}
+    secrets: inherit
+    permissions: {contents: read, deployments: write}
+
+  rollback-yyc:
+    # Automatic rollback when post-deploy live checks (yyc-e2e) fail after yyc applied a new release.
+    needs: [ready, yyc, yyc-e2e]
+    if: always() && needs.yyc.result == 'success' && needs.yyc-e2e.result == 'failure' && github.event_name != 'schedule'
+    uses: ./.github/workflows/rollback.yml
+    with:
+      target: previous
+      environment: yyc
+      blocked_sha: ${{ needs.ready.outputs.sha }}
+    secrets: inherit
+    permissions: {contents: read, id-token: write, deployments: write}
+
   record:
     # the deploys' records: pigeon-app's image keeps the app builds served within the Access session lifetime
-    # (app/scripts/pigeon-app/deployments.mjs reads these)
-    needs: [ready, images, jarvis, yyc]
+    # (app/scripts/pigeon-app/deployments.mjs reads these). Only record yyc-ai after yyc-e2e passes.
+    needs: [ready, images, jarvis, yyc, yyc-e2e]
     if: always() && needs.ready.outputs.go == 'true' && needs.images.result == 'success' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -442,9 +501,12 @@ jobs:
           SHA: ${{ needs.ready.outputs.sha }}
           JARVIS: ${{ needs.jarvis.result }}
           YYC: ${{ needs.yyc.result }}
+          YYC_E2E: ${{ needs.yyc-e2e.result }}
         run: |
           set -euo pipefail
-          for e in jarvis:$JARVIS yyc-ai:$YYC; do
+          yyc_ok=failure
+          if [ "$YYC" = success ] && [ "$YYC_E2E" = success ]; then yyc_ok=success; fi
+          for e in jarvis:$JARVIS yyc-ai:$yyc_ok; do
             [ "${e#*:}" = success ] || continue
             jq -n --arg ref "$SHA" --arg env "${e%%:*}" --slurpfile t "$RUNNER_TEMP/deploy/tags.json" \
               '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], payload: {tags: $t[0]}, description: "deploy.yml"}' \

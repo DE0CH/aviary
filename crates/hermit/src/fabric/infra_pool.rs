@@ -483,6 +483,50 @@ pub(crate) fn launch_overrides<'a>(
     }
 }
 
+/// Builds the `(subnet, instance_type, spot)` dry-run verification matrix for `hermit check-aws`.
+#[must_use]
+pub fn aws_launch_matrix(aws: &crate::config::AwsJson) -> Vec<(&str, Option<&str>, bool)> {
+    let subnets = aws.effective_subnets();
+    let types = aws.effective_instance_types();
+    let markets: &[bool] = if aws.spot { &[true, false] } else { &[false] };
+    let mut out = Vec::with_capacity(subnets.len() * types.len() * markets.len());
+    for &sub in &subnets {
+        for &ity in &types {
+            for &spot in markets {
+                out.push((sub, ity, spot));
+            }
+        }
+    }
+    out
+}
+
+/// Validates every configured AWS launch candidate via `RunInstances(DryRun = true)` (`$0`, launches 0 instances).
+///
+/// # Errors
+/// Returns an error naming the first failing `(subnet, instance_type, market)` and its AWS error code/message.
+pub async fn check_aws_launches(ec2: &dyn ec2::Ec2, aws: &crate::config::AwsJson) -> Result<usize, String> {
+    let mut tags: Vec<(String, String)> = aws.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    tags.push(("Name".into(), "hermit-host-dry-run".into()));
+    let matrix = aws_launch_matrix(aws);
+    for &(sub, ity, spot) in &matrix {
+        let ov = launch_overrides(
+            &aws.subnet,
+            aws.instance_type.as_deref(),
+            aws.security_group.as_deref(),
+            sub,
+            ity,
+        );
+        ec2.dry_run_instance_with(&aws.launch_template, "{}", &tags, spot, ov)
+            .await
+            .map_err(|e| {
+                let market = if spot { "spot" } else { "on-demand" };
+                let ty = ity.unwrap_or("template-default");
+                format!("subnet={sub} type={ty} market={market}: {}: {}", e.code, e.message)
+            })?;
+    }
+    Ok(matrix.len())
+}
+
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
@@ -881,6 +925,146 @@ mod tests {
                 security_group_id: Some("sg-123"),
                 instance_type: Some("c6id.xlarge"),
             }
+        );
+    }
+
+    #[test]
+    fn aws_launch_matrix_covers_every_subnet_type_and_market() {
+        let aws = crate::config::AwsJson {
+            region: "eu-central-1".into(),
+            launch_template: "lt-test".into(),
+            max_hosts: 5,
+            subnet: "subnet-1a".into(),
+            subnets: vec!["subnet-1a".into(), "subnet-1b".into()],
+            security_group: Some("sg-123".into()),
+            instance_type: Some("m6id.xlarge".into()),
+            instance_types: vec!["m6id.xlarge".into(), "c6id.xlarge".into()],
+            rebalance_cooldown_seconds: 1800,
+            tags: std::collections::BTreeMap::new(),
+            fallback_host: crate::config::FallbackHost {
+                memory: "15Gi".into(),
+                reserve: "1Gi".into(),
+                cpus: 4,
+            },
+            disk_gib: Some(220),
+            image_bucket: None,
+            prune_images: false,
+            spot: true,
+        };
+        let m = aws_launch_matrix(&aws);
+        assert_eq!(m.len(), 8);
+        assert!(m.contains(&("subnet-1a", Some("m6id.xlarge"), true)));
+        assert!(m.contains(&("subnet-1a", Some("m6id.xlarge"), false)));
+        assert!(m.contains(&("subnet-1b", Some("c6id.xlarge"), true)));
+        assert!(m.contains(&("subnet-1b", Some("c6id.xlarge"), false)));
+    }
+
+    struct DryRunFakeEc2 {
+        fail_on_subnet: Option<String>,
+        calls: std::sync::Mutex<Vec<(String, Option<String>, Option<String>, Option<String>, bool)>>,
+    }
+
+    impl ec2::Ec2 for DryRunFakeEc2 {
+        fn run_instance<'a>(
+            &'a self,
+            _template: &'a str,
+            _user_data: &'a str,
+            _tags: &'a [(String, String)],
+            _spot: bool,
+        ) -> ec2::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
+            Box::pin(async { unreachable!("check_aws_launches must only use dry_run_instance_with") })
+        }
+
+        fn dry_run_instance_with<'a>(
+            &'a self,
+            template: &'a str,
+            _user_data: &'a str,
+            _tags: &'a [(String, String)],
+            spot: bool,
+            overrides: ec2::LaunchOverrides<'a>,
+        ) -> ec2::Fut<'a, Result<(), ec2::Ec2Error>> {
+            self.calls.lock().unwrap().push((
+                template.to_owned(),
+                overrides.subnet_id.map(ToOwned::to_owned),
+                overrides.security_group_id.map(ToOwned::to_owned),
+                overrides.instance_type.map(ToOwned::to_owned),
+                spot,
+            ));
+            let fail = self.fail_on_subnet.as_deref() == overrides.subnet_id;
+            Box::pin(async move {
+                if fail {
+                    Err(ec2::Ec2Error {
+                        code: "InvalidParameterCombination".into(),
+                        message: "Network interfaces and an instance-level subnet ID may not be specified".into(),
+                    })
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn terminate<'a>(&'a self, _ids: &'a [String]) -> ec2::Fut<'a, Result<(), ec2::Ec2Error>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn describe<'a>(
+            &'a self,
+            _tags: &'a [(String, String)],
+        ) -> ec2::Fut<'a, Result<Vec<ec2::Instance>, ec2::Ec2Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn has_object<'a>(&'a self, _bucket: &'a str, _key: &'a str) -> ec2::Fut<'a, Result<bool, ec2::Ec2Error>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    #[tokio::test]
+    async fn check_aws_launches_validates_all_candidates_and_fails_on_aws_error() {
+        let aws = crate::config::AwsJson {
+            region: "eu-central-1".into(),
+            launch_template: "hermit-host".into(),
+            max_hosts: 5,
+            subnet: "subnet-1a".into(),
+            subnets: vec!["subnet-1a".into(), "subnet-1b".into()],
+            security_group: Some("sg-123".into()),
+            instance_type: Some("m6id.xlarge".into()),
+            instance_types: vec!["m6id.xlarge".into()],
+            rebalance_cooldown_seconds: 1800,
+            tags: std::collections::BTreeMap::new(),
+            fallback_host: crate::config::FallbackHost {
+                memory: "15Gi".into(),
+                reserve: "1Gi".into(),
+                cpus: 4,
+            },
+            disk_gib: Some(220),
+            image_bucket: None,
+            prune_images: false,
+            spot: true,
+        };
+        let ok_ec2 = DryRunFakeEc2 {
+            fail_on_subnet: None,
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let checked = check_aws_launches(&ok_ec2, &aws).await.expect("all dry-runs pass");
+        assert_eq!(checked, 4);
+        let calls = ok_ec2.calls.lock().unwrap();
+        assert!(calls.iter().any(|c| c.1.is_none() && c.2.is_none() && c.4));
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.1.as_deref() == Some("subnet-1b") && c.2.as_deref() == Some("sg-123") && c.4)
+        );
+
+        let bad_ec2 = DryRunFakeEc2 {
+            fail_on_subnet: Some("subnet-1b".into()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let err = check_aws_launches(&bad_ec2, &aws).await.unwrap_err();
+        assert!(err.contains("subnet-1b"), "error should name failing subnet: {err}");
+        assert!(
+            err.contains("InvalidParameterCombination"),
+            "error should include AWS code: {err}"
         );
     }
 }
