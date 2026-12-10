@@ -170,11 +170,7 @@ jobs:
           ram-size: 6144M
           cores: 4
           disable-animations: false
-          script: |
-            node app/scripts/android-app/emulator-test.mjs "$GITHUB_WORKSPACE/out/replica.apk" "$GITHUB_WORKSPACE/out/emulator" || {
-              echo "::warning title=android emulator test::attempt 1 failed; retrying once"
-              node app/scripts/android-app/emulator-test.mjs "$GITHUB_WORKSPACE/out/replica.apk" "$GITHUB_WORKSPACE/out/emulator"
-            }
+          script: node app/scripts/android-app/emulator-test.mjs "$GITHUB_WORKSPACE/out/replica.apk" "$GITHUB_WORKSPACE/out/emulator" || node app/scripts/android-app/emulator-test.mjs "$GITHUB_WORKSPACE/out/replica.apk" "$GITHUB_WORKSPACE/out/emulator"
 
       - name: Keep the emulator test's screens
         if: always() && matrix.build == 'replica'
