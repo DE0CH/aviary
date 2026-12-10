@@ -823,24 +823,40 @@ fn http_head_len(url: &str) -> Option<u64> {
 }
 
 fn http_get_range(url: &str, start: u64, end: u64) -> Result<MmapBuf, String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
     let expected = (end - start + 1) as usize;
     let range = format!("{start}-{end}");
     let mut last_err = String::new();
+    let mut buf = MmapBuf::new(expected)?;
     for attempt in 1..=MAX_ATTEMPTS {
-        let out = std::process::Command::new("curl")
+        buf.clear();
+        let mut child = std::process::Command::new("curl")
             .args(["-fsS", "--max-time", "600", "-r", &range, url])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| e.to_string())?;
-        if out.status.success() && out.stdout.len() == expected {
-            let mut buf = MmapBuf::new(expected)?;
-            buf.push_slice(&out.stdout)?;
+        let mut stdout = child.stdout.take().ok_or_else(|| String::from("curl stdout not piped"))?;
+        let copy_res = std::io::copy(&mut stdout, &mut buf);
+        drop(stdout);
+        let mut err_bytes = [0u8; 512];
+        let err_len = child.stderr.take().and_then(|mut s| s.read(&mut err_bytes).ok()).unwrap_or(0);
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if copy_res.is_ok() && status.success() && buf.as_slice().len() == expected {
             return Ok(buf);
         }
+        let detail = if let Err(e) = copy_res {
+            e.to_string()
+        } else {
+            String::from_utf8_lossy(&err_bytes[..err_len]).trim().to_owned()
+        };
         last_err = format!(
-            "range {range}: exit {:?}, got {} bytes (want {expected}): {}",
-            out.status.code(),
-            out.stdout.len(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            "range {range}: exit {:?}, got {} bytes (want {expected}): {detail}",
+            status.code(),
+            buf.as_slice().len(),
         );
         if attempt < MAX_ATTEMPTS {
             std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
