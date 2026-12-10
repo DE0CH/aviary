@@ -992,7 +992,7 @@ mod tests {
                 overrides.instance_type.map(ToOwned::to_owned),
                 spot,
             ));
-            let fail = self.fail_on_subnet.as_deref() == overrides.subnet_id;
+            let fail = self.fail_on_subnet.is_some() && self.fail_on_subnet.as_deref() == overrides.subnet_id;
             Box::pin(async move {
                 if fail {
                     Err(ec2::Ec2Error {
