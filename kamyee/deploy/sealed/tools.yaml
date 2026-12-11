@@ -1,3 +1,6 @@
+# SealedSecret made from stores `work` and `kamyee` (map: kamyee/secrets.txt). Don't edit: re-seal.
+# cert: kamyee/cluster/sealed-secrets-talos.pem sha256:70db496254a0bdef
+---
 ---
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
