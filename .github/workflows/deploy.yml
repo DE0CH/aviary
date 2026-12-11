@@ -470,7 +470,7 @@ jobs:
       environment: jarvis
       blocked_sha: ${{ needs.ready.outputs.sha }}
     secrets: inherit
-    permissions: {contents: read, deployments: write}
+    permissions: {contents: read, id-token: write, deployments: write}
 
   rollback-yyc:
     # Automatic rollback when post-deploy live checks (yyc-e2e) fail after yyc applied a new release.
