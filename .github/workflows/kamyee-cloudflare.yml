@@ -1,0 +1,32 @@
+name: kamyee-cloudflare
+on:
+  push:
+    branches: [main]
+    paths: [kamyee/cloudflare/tofu/**, .github/workflows/kamyee-cloudflare.yml]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kamyee-cloudflare
+  cancel-in-progress: false
+jobs:
+  tofu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: kamyee-chat
+    defaults:
+      run:
+        working-directory: kamyee/cloudflare/tofu
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.DEYAO_TOFU_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.DEYAO_TOFU_R2_SECRET_ACCESS_KEY }}
+      TF_VAR_cloudflare_api_token: ${{ secrets.KAMYEE_CF_ACCESS_EDGE_TOKEN }}
+      TF_VAR_catalogue: ${{ secrets.KAMYEE_CATALOGUE_JSON }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: opentofu/setup-opentofu@v1
+        with: {tofu_version: "1.11.2"}
+      - run: tofu init -input=false
+      - run: tofu apply -auto-approve -input=false

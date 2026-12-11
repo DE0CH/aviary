@@ -1,18 +1,20 @@
 # YYC AI
 
+> **Starting point:** See [AGENTS.md](AGENTS.md) for the index, [REPRODUCE.md](REPRODUCE.md) to reproduce YYC AI + YYC Drive on a separate cluster, and [OPERATIONS.md](OPERATIONS.md) for day-2 operations and troubleshooting.
+
 YYC AI (`https://ai.yyc-internal.com`; the old `ai.yyc.deyaochen.com` answers 301 to the same path there) is the staff
-AI chat of YYC: **Claude Code runs in a gVisor sandbox per conversation**, and staff use it through the web and iOS
+AI chat of YYC: **Claude Code or Qwen Code runs in a gVisor sandbox per conversation**, and staff use it through the web, iOS, and Android
 apps of this repository's `app/` (built as the `pigeon-app` bundle). Staff sign in through Cloudflare Access; only
 the addresses in the access catalogue's `users` get in ("The staff allowlist"). Design and history: `refactor/` (DESIGN.md, the specs,
-DECISIONS); the code: this repository, DE0CH/aviary (`crates/`: pigeon, magpie, hermit, sandboxd, the supervisor;
-`egress/`: egress and tools, image `egress`; `drive/`: YYC Drive).
+DECISIONS); the code: this repository, DE0CH/aviary (`crates/`: pigeon, magpie, hermit, herald, sandboxd, the supervisor;
+`egress/`: egress and tools, image `egress`; `drive/`: YYC Drive; `harness/qwen-code/`: Qwen Code fork).
 
-What runs where (the Talos cluster `yyc-talos`, `../news-stream/deploy/clusters/talos/README.md`):
+What runs where (the Talos cluster `yyc-talos`, `DE0CH/yyc-code` `news-stream/deploy/clusters/talos/README.md`):
 - namespace `yyc-ai`: **pigeon** (the stateless gateway the apps talk to: Paseo's protocol on `/paseo-ws`, the REST
   under `/api`, the app bundle, the operator page's front), **magpie** (the store of record for conversations: events,
   transcripts, blobs, schedules), **hermit** (sandboxes, workspaces, people, the fabric of AWS hosts, the ops snapshot
-  and `/ops/`), **egress** (the sandboxes' only way out and the model gateway), **tools** (YYC's read-only tools as a
-  REST API), **pg-forward** (the sandbox hosts' way to the JuiceFS database), **cloudflared** (tunnel
+  and `/ops/`), **egress** (the sandboxes' only way out and the model/media gateway), **tools** (YYC's read-only tools as a
+  REST API), **herald** (per-conversation private Telegram broadcast channels), **drive** (YYC Drive backend at `drive.yyc-internal.com`, behind the `yyc-drive` edge Worker), **pg-forward** (the sandbox hosts' way to the JuiceFS database), **cloudflared** (tunnel
   `yyc-ai-pigeon`);
 - namespace `yyc-ai-fabric`: the DaemonSet **hermit-overlay-route** (route 10.202.0.0/15 via the sandbox gateway, and
   the rule that puts it ahead of KubeSpan's, on every node in network `yyc`);
@@ -20,10 +22,9 @@ What runs where (the Talos cluster `yyc-talos`, `../news-stream/deploy/clusters/
 - sandboxes: one per conversation on AWS m7i.xlarge hosts (launch template `hermit-host`, eu-central-1), started and
   ended by hermit's scaler, with live migration (packing);
 - state: Cluster `magpie-pg` (namespace `db`, three instances, magpie only) and bucket `yyc-ai-magpie` (magpie's
-  blobs); hermit, egress and tools on the old k3s cluster's Cluster `pg` (databases `hermit`, `egress`, `tools`)
-  through `db/pg-shared` (bridge B3); JuiceFS volume `yyc-ai` (metadata `jfs_yyc_ai` on `pg`, data in bucket
-  `yyc-ai-files` prefix `yyc-ai/`): `ws/<conversation>` is each sandbox's `/workspace`; models through OpenRouter key
-  `yyc-chat`.
+  blobs); hermit, egress and tools on `yyc-talos`'s Cluster `pg` (databases `hermit`, `egress`, `tools`)
+  through `db/pg-shared`; JuiceFS volume `yyc-ai` (metadata `jfs_yyc_ai` on `pg`, data in bucket
+  `yyc-ai-files` prefix `yyc-ai/`): `ws/<conversation>` is each sandbox's `/workspace` and `drive/` is mounted at `/drive`; models through OpenRouter key `yyc-chat` (ZDR) and Vertex AI (`egress.json`), plus metered generative media routes (`image` on Vertex AI, `seedance` on BytePlus ModelArk).
 
 ## How a request gets here
 

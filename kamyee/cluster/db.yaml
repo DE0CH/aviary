@@ -1,0 +1,264 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: pg-pitr
+  namespace: db
+spec:
+  retentionPolicy: "14d"
+  configuration:
+    destinationPath: s3://kamyee-pg-backups/
+    endpointURL: https://fsn1.your-objectstorage.com
+    s3Credentials:
+      accessKeyId: {name: pg-backup-s3, key: ACCESS_KEY_ID}
+      secretAccessKey: {name: pg-backup-s3, key: ACCESS_SECRET_KEY}
+    wal: {compression: gzip, maxParallel: 4}
+    data: {compression: gzip, jobs: 2}
+  instanceSidecarConfiguration:
+    env:
+      - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+      - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {memory: 512Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: magpie-pg
+  namespace: db
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.11-standard-trixie
+  primaryUpdateStrategy: supervised
+  primaryUpdateMethod: switchover
+  enableSuperuserAccess: false
+  priorityClassName: serving
+  stopDelay: 15
+  smartShutdownTimeout: 5
+  switchoverDelay: 15
+  storage:
+    storageClass: kamyee-block
+    size: 10Gi
+  resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {memory: 1Gi}
+  affinity:
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+    nodeSelector: {pool: apps, kamyee.hetzner/network: "kamyee"}
+  postgresql:
+    synchronous: {method: any, number: 1, dataDurability: required, failoverQuorum: true}
+    parameters:
+      max_connections: "150"
+      shared_buffers: 256MB
+      min_wal_size: 1GB
+      max_wal_size: 2GB
+      tcp_keepalives_idle: "60"
+      tcp_keepalives_interval: "10"
+      tcp_keepalives_count: "6"
+      tcp_user_timeout: "10000"
+  bootstrap:
+    initdb:
+      database: magpie
+      owner: magpie
+      secret: {name: pg-role-magpie}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: pg-pitr, serverName: magpie-pg}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: magpie
+  namespace: db
+spec:
+  cluster: {name: magpie-pg}
+  name: magpie
+  owner: magpie
+  ensure: present
+  databaseReclaimPolicy: retain
+  extensions:
+    - {name: vector, ensure: present}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: magpie-pg-nightly
+  namespace: db
+spec:
+  schedule: "0 15 19 * * *"
+  backupOwnerReference: self
+  cluster: {name: magpie-pg}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}
+  target: prefer-standby
+  immediate: true
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: magpie-pg-ingress
+  namespace: db
+spec:
+  podSelector: {matchLabels: {cnpg.io/cluster: magpie-pg}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {cnpg.io/cluster: magpie-pg}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kamyee-chat}}
+          podSelector: {matchExpressions: [{key: app, operator: In, values: [magpie, import]}]}
+        - podSelector: {matchLabels: {app: pg-heartbeat}}
+      ports: [{port: 5432, protocol: TCP}]
+    - from:
+        - podSelector: {matchLabels: {cnpg.io/cluster: magpie-pg}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: cloudnative-pg}}
+      ports: [{port: 8000, protocol: TCP}]
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: kamyee-pg
+  namespace: db
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.11-standard-trixie
+  primaryUpdateStrategy: supervised
+  primaryUpdateMethod: switchover
+  enableSuperuserAccess: false
+  priorityClassName: serving
+  stopDelay: 15
+  smartShutdownTimeout: 5
+  switchoverDelay: 15
+  storage:
+    storageClass: kamyee-block
+    size: 10Gi
+  resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {memory: 1Gi}
+  affinity:
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+    nodeSelector: {pool: apps, kamyee.hetzner/network: "kamyee"}
+  postgresql:
+    synchronous: {method: any, number: 1, dataDurability: required, failoverQuorum: true}
+    parameters:
+      max_connections: "200"
+      shared_buffers: 256MB
+      min_wal_size: 1GB
+      max_wal_size: 2GB
+      tcp_keepalives_idle: "60"
+      tcp_keepalives_interval: "10"
+      tcp_keepalives_count: "6"
+      tcp_user_timeout: "10000"
+  bootstrap:
+    initdb:
+      database: hermit
+      owner: hermit
+      secret: {name: pg-role-hermit}
+  managed:
+    roles:
+      - {name: hermit, login: true, ensure: present, passwordSecret: {name: pg-role-hermit}}
+      - {name: egress, login: true, ensure: present, passwordSecret: {name: pg-role-egress}}
+      - {name: tools, login: true, ensure: present, passwordSecret: {name: pg-role-tools}}
+      - {name: juicefs, login: true, ensure: present, passwordSecret: {name: pg-role-juicefs}}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: pg-pitr, serverName: kamyee-pg}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: hermit
+  namespace: db
+spec:
+  cluster: {name: kamyee-pg}
+  name: hermit
+  owner: hermit
+  ensure: present
+  databaseReclaimPolicy: retain
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: egress
+  namespace: db
+spec:
+  cluster: {name: kamyee-pg}
+  name: egress
+  owner: egress
+  ensure: present
+  databaseReclaimPolicy: retain
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: tools
+  namespace: db
+spec:
+  cluster: {name: kamyee-pg}
+  name: tools
+  owner: tools
+  ensure: present
+  databaseReclaimPolicy: retain
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: jfs-kamyee
+  namespace: db
+spec:
+  cluster: {name: kamyee-pg}
+  name: jfs_kamyee
+  owner: juicefs
+  ensure: present
+  databaseReclaimPolicy: retain
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: kamyee-pg-weekly
+  namespace: db
+spec:
+  schedule: "0 0 19 * * 6"
+  backupOwnerReference: self
+  cluster: {name: kamyee-pg}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}
+  target: prefer-standby
+  immediate: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-shared
+  namespace: db
+spec:
+  type: ClusterIP
+  selector: {cnpg.io/cluster: kamyee-pg, cnpg.io/instanceRole: primary}
+  ports: [{name: postgres, port: 5432, targetPort: 5432, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kamyee-pg-ingress
+  namespace: db
+spec:
+  podSelector: {matchLabels: {cnpg.io/cluster: kamyee-pg}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {cnpg.io/cluster: kamyee-pg}}
+        - podSelector: {matchExpressions: [{key: app, operator: In, values: [pg-heartbeat, jfs-format]}]}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kamyee-chat}}
+          podSelector: {matchExpressions: [{key: app, operator: In, values: [hermit, egress, tools, pg-forward]}]}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [juicefs-mount, juicefs-csi-driver]}]}
+      ports: [{port: 5432, protocol: TCP}]
+    - from:
+        - podSelector: {matchLabels: {cnpg.io/cluster: kamyee-pg}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: cloudnative-pg}}
+      ports: [{port: 8000, protocol: TCP}]

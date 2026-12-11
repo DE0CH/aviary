@@ -4,6 +4,7 @@ import Constants from "expo-constants";
 const LOGOS: Record<string, number> = {
   yyc: require("../../assets/images/yyc-splash.png"),
   "jarvis-chat": require("../../assets/images/jarvis-chat-splash.png"),
+  "kamyee-chat": require("../../assets/images/kamyee-chat-splash.png"),
 };
 
 export function bundledBrandLogo(): number | null {

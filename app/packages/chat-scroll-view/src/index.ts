@@ -11,13 +11,18 @@ export type {
 export {
   clampOffsetY,
   computeScrollBounds,
+  computeVisibleRowRange,
+  diffVisibleRowRanges,
   distanceFromBottom,
   distanceFromTop,
+  findAnchorRowIndex,
   isOffsetNearBottom,
   reconcileLayoutOffset,
   shouldDisarmPinOnUserScroll,
   type LayoutReconcileInput,
   type LayoutReconcileResult,
+  type RowIndexRange,
+  type RowVerticalSpan,
   type ScrollBounds,
   type ScrollGeometry,
 } from "./scroll-state";

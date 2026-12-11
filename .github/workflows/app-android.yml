@@ -53,6 +53,13 @@ jobs:
             keystore: JARVIS_CHAT_ANDROID_KEYSTORE
             r2: JARVIS_CHAT_APPS
             bucket: jarvis-chat-apps
+          - build: kamyee-chat
+            variant: kamyee-chat
+            site: https://chat.kamyeegroup.com
+            abi: arm64-v8a
+            keystore: KAMYEE_ANDROID_UPLOAD_KEYSTORE
+            r2: KAMYEE_APPS
+            bucket: kamyee-chat-apps
           # the emulator's build: x86_64, the stand-in as its server, debug-signed
           - build: replica
             variant: jarvis-chat
@@ -203,6 +210,14 @@ jobs:
           path: out/jarvis-chat.apk
           retention-days: 30
 
+      - name: Keep the Kam Yee Chat APK
+        if: matrix.build == 'kamyee-chat'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kamyee-chat-android
+          path: out/kamyee-chat.apk
+          retention-days: 30
+
       - if: matrix.build == 'yyc-ai'
         uses: ./.github/actions/runner-apt
       - name: Encrypt the YYC AI APK
@@ -238,6 +253,8 @@ jobs:
             bucket: yyc-ai-apps
           - r2: JARVIS_CHAT_APPS
             bucket: jarvis-chat-apps
+          - r2: KAMYEE_APPS
+            bucket: kamyee-chat-apps
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets[format('{0}_R2_ACCESS_KEY_ID', matrix.r2)] }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets[format('{0}_R2_SECRET_ACCESS_KEY', matrix.r2)] }}

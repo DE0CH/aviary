@@ -1,0 +1,50 @@
+apiVersion: v1alpha1
+kind: KubeAuthenticationConfig
+configuration:
+  anonymous:
+    enabled: true
+    conditions: [{path: /livez}, {path: /readyz}, {path: /healthz}]
+  jwt:
+    - issuer:
+        url: https://token.actions.githubusercontent.com
+        audiences: [kamyee-cluster]
+      claimValidationRules:
+        - {expression: "claims.repository_id == '1442421985'", message: "repo"}
+        - {expression: "claims.ref == 'refs/heads/main'", message: "main only"}
+        - expression: >-
+            (claims.environment == 'kamyee-chat' &&
+             claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/deploy.yml@refs/heads/main')) ||
+            (claims.environment == 'kamyee-talos-nodes' &&
+             claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/kamyee-talos-nodes.yml@refs/heads/main')) ||
+            (claims.environment == 'kamyee-talos-cluster' &&
+             claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/kamyee-talos-cluster.yml@refs/heads/main'))
+          message: "workflow and environment"
+      claimMappings:
+        username: {expression: "'gha:' + claims.environment"}
+---
+apiVersion: v1alpha1
+kind: KubeAPIServerConfig
+certExtraSANs: [127.0.0.1, 10.0.0.21, 10.0.0.22, 10.0.0.23]
+---
+cluster:
+  etcd:
+    advertisedSubnets: [10.0.0.0/16]
+---
+apiVersion: v1alpha1
+kind: KubeTalosAPIAccessConfig
+allowedRoles: [os:etcd:backup, os:admin]
+allowedKubernetesNamespaces: [talos-ops]
+---
+apiVersion: v1alpha1
+kind: KubeSchedulerConfig
+config:
+  profiles:
+    - schedulerName: default-scheduler
+      pluginConfig:
+        - name: NodeResourcesFit
+          args:
+            scoringStrategy:
+              type: MostAllocated
+              resources:
+                - {name: cpu, weight: 1}
+                - {name: memory, weight: 1}

@@ -177,3 +177,110 @@ export function shouldDisarmPinOnUserScroll(input: {
   }
   return !isOffsetNearBottom(input.currentOffsetY, input.geometry, input.threshold);
 }
+
+export interface RowVerticalSpan {
+  minY: number;
+  maxY: number;
+}
+
+export interface RowIndexRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * O(log N) binary search for the first non-empty row whose maxY exceeds `visibleTop` (in row-list
+ * coordinates). Requires monotonically ordered top-down rows (column flex container).
+ */
+export function findAnchorRowIndex(
+  rows: readonly RowVerticalSpan[],
+  visibleTop: number,
+): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].maxY <= visibleTop + 1) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  while (lo < rows.length && rows[lo].maxY - rows[lo].minY <= 0) {
+    lo += 1;
+  }
+  return lo < rows.length ? lo : -1;
+}
+
+/**
+ * O(log N) visible row index range [start, end) intersecting [windowTop, windowBottom].
+ * Mirrored in ios/ChatScrollView.swift for native viewport culling of off-screen rows.
+ */
+export function computeVisibleRowRange(
+  rows: readonly RowVerticalSpan[],
+  windowTop: number,
+  windowBottom: number,
+): RowIndexRange {
+  const count = rows.length;
+  if (count === 0 || windowBottom <= windowTop) {
+    return { start: 0, end: 0 };
+  }
+
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].maxY <= windowTop) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const start = lo;
+
+  lo = start;
+  hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].minY < windowBottom) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const end = lo;
+
+  return { start, end };
+}
+
+/**
+ * Returns the minimal index ranges to hide and unhide when moving from `prev` to `next`,
+ * touching only O(delta) rows per scroll frame.
+ */
+export function diffVisibleRowRanges(
+  prev: RowIndexRange,
+  next: RowIndexRange,
+): { hide: RowIndexRange[]; show: RowIndexRange[] } {
+  const hide: RowIndexRange[] = [];
+  const show: RowIndexRange[] = [];
+
+  if (prev.end <= next.start || next.end <= prev.start) {
+    if (prev.start < prev.end) hide.push(prev);
+    if (next.start < next.end) show.push(next);
+    return { hide, show };
+  }
+
+  if (prev.start < next.start) {
+    hide.push({ start: prev.start, end: next.start });
+  } else if (next.start < prev.start) {
+    show.push({ start: next.start, end: prev.start });
+  }
+
+  if (prev.end > next.end) {
+    hide.push({ start: next.end, end: prev.end });
+  } else if (next.end > prev.end) {
+    show.push({ start: prev.end, end: next.end });
+  }
+
+  return { hide, show };
+}
