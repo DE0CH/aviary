@@ -707,7 +707,7 @@ async fn launch_across_candidates(
     }
 }
 
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
     core: &Core,

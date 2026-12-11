@@ -315,6 +315,7 @@ pub fn checkpoint_object(id: Uuid, generation: i64) -> String {
 
 /// Spawns non-blocking background generational checkpoints (Priority 1E Tier 4) for up to 2 `ready` sandboxes whose
 /// latest committed checkpoint is missing or older than `checkpoints.interval_seconds`.
+#[allow(clippy::implicit_hasher)]
 pub async fn schedule_checkpoints(
     core: &Arc<Core>,
     clients: &Clients,
@@ -451,7 +452,7 @@ async fn run_one_checkpoint(
         .object_credentials(bucket, &objs, true)
         .await
         .map_err(|e| format!("checkpoint creds: {e}"))?;
-    let (hex, sealed) = key.fresh(id).map_err(|e| e.to_string())?;
+    let (hex, sealed) = key.fresh(id)?;
     let req = sandboxd_api::Frozen {
         object: format!("s3://{bucket}/{object}"),
         region: core.cfg.file.fabric.aws.region.clone(),
