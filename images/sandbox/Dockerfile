@@ -17,7 +17,7 @@ FROM node:22-trixie-slim@sha256:2117f713a417f3aff682ac8f5bc2ebbdf1beed51f36e67ab
 # sandbox-image tool (tools/sandbox-image) moves the pins forward, and its change merges once CI passes with it. The
 # sandbox's own apt (agents installing packages) reads the live mirrors: the image's sources are put back after the
 # last install below.
-ARG DEBIAN_SNAPSHOT=20261210T000000Z
+ARG DEBIAN_SNAPSHOT=20261211T000000Z
 RUN mv /etc/apt/sources.list.d/debian.sources /etc/apt/debian.sources.live \
  && printf '%s\n' \
       'Types: deb' "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}" 'Suites: trixie trixie-updates' \
@@ -78,7 +78,7 @@ RUN set -e; d=/usr/share/fonts/truetype/noto-hk; mkdir -p $d; cd /tmp \
 # Docker (A5.F2): dockerd starts on the first docker command (the wrapper /usr/local/bin/docker asks the supervisor,
 # supervisor spec 4.6); with no supervisor socket the wrapper says Docker isn't available. Docker's repository keeps
 # its older versions, so these stay installable.
-ARG DOCKER_VERSION=5:29.10.1-1~debian.13~trixie
+ARG DOCKER_VERSION=5:29.10.2-1~debian.13~trixie
 ARG CONTAINERD_VERSION=2.4.3-1~debian.13~trixie
 ARG BUILDX_VERSION=0.39.1-1~debian.13~trixie
 RUN install -m 0755 -d /etc/apt/keyrings \
@@ -94,8 +94,8 @@ COPY --chmod=755 docker-wrapper.sh /usr/local/bin/docker
 # gh (GitHub CLI): CI runs, PRs, releases and logs from a conversation; it reads GH_TOKEN/GITHUB_TOKEN when a user
 # gives one. GitHub's own release, by version and sha256 (its apt repository keeps only the newest version, and
 # Debian's is far behind).
-ARG GH_VERSION=2.106.1
-ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_VERSION=2.107.0
+ARG GH_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
 RUN curl --retry 5 --retry-all-errors --retry-delay 3 -fsSL -o /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
  && printf '%s  %s\n' "${GH_SHA256}" /tmp/gh.tgz | sha256sum -c - \
  && tar -xzf /tmp/gh.tgz -C /tmp \
