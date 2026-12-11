@@ -7,7 +7,7 @@ on:
     # aviary's part (deploy/images.json "aviary") and its tests; app/, egress/, jarvis/, yyc/ have their own workflows
     paths: [crates/**, images/**, fabric/**, testing/**, harness/qwen-code/**, tools/aviary-deploy/**, tools/sandbox-image/**, deploy/images.json,
             Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo/**, .config/**, deny.toml, deny-hermit-only.toml,
-            clippy.toml, rustfmt.toml, .github/ci/**, .github/workflows/ci.yml, flake.nix, flake.lock]
+            clippy.toml, rustfmt.toml, .gitleaks.toml, .github/ci/**, .github/actions/**, .github/workflows/ci.yml, flake.nix, flake.lock]
   workflow_dispatch:
   # deploy.yml runs this workflow at a commit whose image is absent (docs/DEPLOY.md: the deploy builds what its commit
   # lacks; the registry is only a cache): `sha` is that commit, and everything here builds and tests it

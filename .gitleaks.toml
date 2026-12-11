@@ -13,12 +13,12 @@ commits = ["a07f6b403123f2acae4118a55ee849fef434f50a"]
 paths = ['''^testing/fake-access/src/lib\.rs$''']
 
 [[allowlists]]
-description = "SealedSecrets: encryptedData is ciphertext only YYC's cluster can open (seal.py --check refuses anything else in this folder)"
-paths = ['''^yyc/deploy/sealed/[^/]+\.yaml$''']
+description = "SealedSecrets: encryptedData is ciphertext only the target cluster can open (seal.py --check / check_sealed.py refuses anything else in these folders)"
+paths = ['''^(yyc|kamyee)/deploy/sealed/[^/]+\.yaml$''']
 
 [[allowlists]]
-description = "YYC Drive's edge settings: the Access app's audience (ACCESS_AUD) is public, as every Access audience is"
-paths = ['''^yyc/deploy/drive/edge\.json$''']
+description = "Drive and app-download Worker edge settings: the Cloudflare Access app audience (ACCESS_AUD) is public, as every Access audience is"
+paths = ['''^(yyc|kamyee)/deploy/drive/edge\.json$''', '''^kamyee/apps/worker/wrangler\.jsonc$''']
 
 [[allowlists]]
 description = "the app's relay crypto test: fixed test keys, published with the test"
