@@ -281,11 +281,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   input: {
     flex: 1,
+    minHeight: 44,
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: theme.spacing[2],
     fontSize: theme.fontSize.sm,
   },
   skillList: {
@@ -299,8 +300,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: 4,
   },
   skillChip: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: 4,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
     borderColor: theme.colors.border,
@@ -313,7 +316,11 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
   deleteBtn: {
-    paddingHorizontal: 4,
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: theme.spacing[2],
   },
   deleteBtnText: {
     color: theme.colors.foregroundMuted,
