@@ -103,6 +103,7 @@ describe("Android app on a foldable", () => {
   it.each([
     ["production", "dev.de0ch.yycai", "./assets/images/yyc-android-icon-foreground.png"],
     ["jarvis-chat", "dev.de0ch.jarvis4chat", "./assets/images/jarvis-chat-android-icon-foreground.png"],
+    ["kamyee-chat", "dev.de0ch.kamyeechat", "./assets/images/kamyee-chat-android-icon-foreground.png"],
   ])("%s has its own package, scheme and launcher icon", async (variant, packageId, foreground) => {
     process.env.APP_VARIANT = variant;
     const exp = await resolveAndroidConfig();

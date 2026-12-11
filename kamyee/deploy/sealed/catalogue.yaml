@@ -1,0 +1,16 @@
+# SealedSecret made by infra/seal.py from the store `yyc` (map: infra/secrets.txt). Don't edit: re-seal.
+# cert: ../aviary/kamyee/cluster/sealed-secrets-talos.pem sha256:70db496254a0bdef
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: catalogue
+  namespace: kamyee-chat
+spec:
+  encryptedData:
+    catalogue.json: AgCAri851SCWyTXlTqRZcWO6H6sgjXzQIIUCKCeIMl8pBJCU65JcOEMvp71Mu6XcUpaGmuwhNUjKrBbfVfYDggyc5h0zl4ZysdE6VbQ9kJ4tSiIcLYVbJa2JJvjNzKSYMcEw1gh5C54HPMtIxs6i139f2vVVXsYfB4o5vbA3nb3dNiSTea9xRX5yFykG/zerEIW4Je/SToyEtQikksPOP+IvEN+Si4v4EcE52YxHPek/7laiGvx8XpQLTvciwcDnnj1JsWMXKCmwXkpBBMCrzSBzQnfGhqvky84plE06ecUHpGrGqdUgJQS9+r7hTlvPxh/vj0ZPZ/I8nUbKpWzBDDeUHCYmiwm5Fm61OeyO5rIiCRdVLq5Xr+yNUPlhIISC+Q2AqzNNmiXLjN98ilVdvZx26TMydJotB0kFs1F8XbNoFgBlpD2ls43m19xkeG7Z3pRTglq1KRw2EuXoaZfE0nDTmOY9O/tiOyRFC/G2MIKBR0+GBdYxxgzu4WSN9CvhAXdaRxnmz9rk5e6W1IUsZmHVnCMDtftco69UvTdRcQ1uC5HA18RCko66A1pAUrrgtvBB/rCPTVzk8hhcRPATSvldpvoLEWO4pKOBEVHLwAP33VfHdYSDrh+lHmkE5DP2c5eg74OrlmbTkny71QZNI98qouz1Oy5myxOIBd+kaJuvVAYNgXSazyb0XwnOchQr0ht0lebhwVg8ItrnVm1lBQVqXjPizsKjmObGyYDx5nqZsxFbf6cDjA8ErBQnmpfJLTOCQWAdxRxLNjDT6/3eb6zDkstIbEw8hHr0zeMaEqWWqpcStB+f/2YUEojpwRv+r0g=
+  template:
+    metadata:
+      name: catalogue
+      namespace: kamyee-chat
+    type: Opaque

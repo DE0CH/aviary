@@ -52,6 +52,9 @@ jobs:
           - variant: jarvis-chat
             product: Jarvis 4
             site: https://chat.deyaochen.com
+          - variant: kamyee-chat
+            product: Kam Yee Chat
+            site: https://chat.kamyeegroup.com
     env:
       # Every step, not just prebuild: Xcode's "Bundle React Native code" phase re-reads app.config.js
       APP_VARIANT: ${{ matrix.variant }}

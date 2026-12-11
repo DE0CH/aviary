@@ -1,0 +1,70 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - limits.yaml
+  - network.yaml
+  - cloudflared.yaml
+  - pigeon.yaml
+  - magpie.yaml
+  - hermit/hermit.yaml
+  - hermit/fabric.yaml
+  - hermit/juicefs.yaml
+  - hermit/pg-forward.yaml
+  - egress/egress.yaml
+  - tools/tools.yaml
+  - drive/drive.yaml
+images:
+  - {name: pigeon, newName: ghcr.io/de0ch/pigeon, newTag: "deploy"}
+  - {name: magpie, newName: ghcr.io/de0ch/magpie, newTag: "deploy"}
+  - {name: hermit, newName: ghcr.io/de0ch/hermit, newTag: "deploy"}
+  - {name: sandboxd, newName: ghcr.io/de0ch/sandboxd, newTag: "deploy"}
+  - {name: pigeon-app, newName: ghcr.io/de0ch/pigeon-app, newTag: "deploy"}
+  - {name: yyc-drive, newName: ghcr.io/de0ch/yyc-drive, newTag: "deploy"}
+  - {name: egress, newName: ghcr.io/de0ch/egress, newTag: "deploy"}
+configMapGenerator:
+  - name: hermit-config
+    namespace: kamyee-chat
+    files: [hermit/hermit.json, hermit/system-prompt.md, hermit/sandbox-rules.md, hermit/title-system.md]
+  - name: hermit-skills
+    namespace: kamyee-chat
+    files:
+      - project-memory.SKILL.md=hermit/skills/project-memory/SKILL.md
+      - report.SKILL.md=hermit/skills/report/SKILL.md
+      - schedules.SKILL.md=hermit/skills/schedules/SKILL.md
+      - transcribe.SKILL.md=hermit/skills/transcribe/SKILL.md
+      - video.SKILL.md=hermit/skills/video/SKILL.md
+      - web.SKILL.md=hermit/skills/web/SKILL.md
+      - youtube.SKILL.md=hermit/skills/youtube/SKILL.md
+  - name: pigeon-branding
+    namespace: kamyee-chat
+    files:
+      - branding/logo.png
+      - branding/favicon.png
+      - branding/favicon-running.png
+      - branding/favicon-attention.png
+      - branding/apple-touch-icon.png
+      - branding/icon-192.png
+      - branding/icon-512.png
+      - branding/manifest.json
+  - name: pg-forward-config
+    namespace: kamyee-chat
+    files: [hermit/pg-forward.cfg]
+  - name: egress-config
+    namespace: kamyee-chat
+    files: [egress/egress.json]
+  - name: tools-config
+    namespace: kamyee-chat
+    files: [tools/tools.json]
+patches:
+  - target: {kind: Deployment, name: pigeon}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+  - target: {kind: Deployment, name: magpie}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+  - target: {kind: Deployment, name: hermit}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+  - target: {kind: Deployment, name: egress}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+  - target: {kind: Deployment, name: tools}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+  - target: {kind: Deployment, name: cloudflared}
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'

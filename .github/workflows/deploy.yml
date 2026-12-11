@@ -22,7 +22,7 @@ name: deploy
 # Every 3 h it re-applies what runs, or a newer green commit, to YYC's cluster (reverts drift), without the live checks.
 on:
   workflow_run:
-    workflows: [ci, app, app-tests, app-android, egress, jarvis, drive, yyc]
+    workflows: [ci, app, app-tests, app-android, egress, jarvis, drive, yyc, kamyee]
     types: [completed]
     branches: [main]
   schedule:
@@ -36,7 +36,7 @@ permissions:
 env:
   # every curl in this workflow, its scripts included, reads .github/ci/.curlrc (retries)
   CURL_HOME: ${{ github.workspace }}/.github/ci
-  PARTS: ci,app,app-tests,app-android,egress,jarvis,drive,yyc
+  PARTS: ci,app,app-tests,app-android,egress,jarvis,drive,yyc,kamyee
 jobs:
   ready:
     runs-on: ubuntu-24.04
@@ -484,10 +484,131 @@ jobs:
     secrets: inherit
     permissions: {contents: read, id-token: write, deployments: write}
 
+  kamyee:
+    needs: [ready, images, jarvis]
+    if: >-
+      always() && needs.ready.outputs.go == 'true' && needs.images.result == 'success' &&
+      (needs.jarvis.result == 'success' || (github.event_name == 'schedule' && needs.jarvis.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    environment: kamyee-chat
+    permissions: {contents: read, id-token: write}
+    env:
+      SHA: ${{ needs.ready.outputs.sha }}
+      FOLDER: kamyee/deploy
+      SEALED: kamyee/deploy/sealed
+      INVENTORY: kamyee-deploy/inventory-kamyee-chat
+      NAMESPACES: kamyee-chat,kamyee-chat-fabric
+      SEALED_AS: system:serviceaccount:kamyee-deploy:sealed-secrets-applier
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ needs.ready.outputs.sha }}", fetch-depth: 0}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: deploy, path: "${{ runner.temp }}/deploy"}
+      - uses: ./yyc-code/.github/actions/k8s-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {workspaces: yyc-code/tools/yyc-apply}
+      - name: yyc-apply (DE0CH/yyc-code main)
+        run: |
+          (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
+          cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/bin" && cp yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
+          chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: this deploy's tags in the folder
+        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
+      - name: catalogue check
+        env:
+          CATALOGUE: ${{ secrets.KAMYEE_CATALOGUE_JSON }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
+          mkdir -p "$RUNNER_TEMP/hermit"
+          crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
+          (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
+          code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/cc.txt" 2>&1 || code=$?
+          sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/cc.txt"
+          rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/cc.txt"
+          exit "$code"
+      - name: pre-deploy AWS RunInstances DryRun
+        env:
+          HERMIT_AWS_ACCESS_KEY_ID: ${{ secrets.KAMYEE_HERMIT_AWS_ACCESS_KEY_ID }}
+          HERMIT_AWS_SECRET_ACCESS_KEY: ${{ secrets.KAMYEE_HERMIT_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "$FOLDER/hermit/hermit.json"
+      - name: connect
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_SECRET }}
+        run: kamyee/infra/connect.sh
+      - name: OpenRouter key cap & guardrail (kamyee-chat)
+        env:
+          KAMYEE_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.KAMYEE_OPENROUTER_MANAGEMENT_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KAMYEE_OPENROUTER_MANAGEMENT_KEY" ]; then exit 0; fi
+          python3 kamyee/infra/openrouter.py "$RUNNER_TEMP/openrouter" --reconcile
+      - name: plan
+        run: |
+          set +e
+          yyc-apply plan --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --inventory "$INVENTORY"             --sealed-as "$SEALED_AS" --run "${{ github.run_id }}" --out plan.md > /dev/null; code=$?
+          cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
+          exit $code
+      - name: apply
+        run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
+      - name: Kam Yee Drive's edge (Worker kamyee-drive on drive.kamyeegroup.com)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.KAMYEE_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ee3b4deef856baf11e1a67b242438325
+        run: |
+          set -euo pipefail
+          tag=$(jq -r '."yyc-drive"' "$RUNNER_TEMP/deploy/tags.json")
+          id=$(docker create "ghcr.io/de0ch/yyc-drive:$tag")
+          docker cp "$id:/srv/edge" "$RUNNER_TEMP/edge" && docker rm "$id" > /dev/null
+          vars=()
+          while IFS= read -r kv; do vars+=(--var "$kv"); done < <(jq -r 'to_entries[] | "\(.key):\(.value)"' "$FOLDER/drive/edge.json")
+          (cd "$RUNNER_TEMP/edge" && npx --yes wrangler@4.151.0 deploy --name kamyee-drive "${vars[@]}")
+      - name: the host AMI (bakes only when sandbox image, sandboxd, runsc or disk changed)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          cfg=$FOLDER/hermit/hermit.json
+          rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
+          fa=target/release/fabric-aws
+          if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then "$fa" --config "$cfg" publish-image; fi
+          "$fa" --config "$cfg" sync --host-dir fabric/host
+          "$fa" --config "$cfg" check
+          "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: the sandbox gateway (kamyee-sbx-gw1 over jump.kamyeegroup.com)
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_SECRET }}
+          CLUSTER_SSH_KEY: ${{ secrets.KAMYEE_CLUSTER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.kamyee-cluster && (umask 077; printf '%s\n' "$CLUSTER_SSH_KEY" > ~/.kamyee-cluster/admin)
+          grep -v '^#' kamyee/infra/known_hosts > ~/.kamyee-cluster/known_hosts
+          bash kamyee/infra/gateway.sh setup
+          bash kamyee/infra/gateway.sh status
+      - name: live site smoke check
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' https://chat.kamyeegroup.com/)
+          echo "https://chat.kamyeegroup.com/ -> HTTP $code"
+          [ "$code" = "200" ]
+          dcode=$(curl -sS -o /dev/null -w '%{http_code}' https://drive.kamyeegroup.com/)
+          echo "https://drive.kamyeegroup.com/ -> HTTP $dcode"
+          case "$dcode" in 200|302) ;; *) exit 1 ;; esac
+
   record:
     # the deploys' records: pigeon-app's image keeps the app builds served within the Access session lifetime
     # (app/scripts/pigeon-app/deployments.mjs reads these). Only record yyc-ai after yyc-e2e passes.
-    needs: [ready, images, jarvis, yyc, yyc-e2e]
+    needs: [ready, images, jarvis, yyc, yyc-e2e, kamyee]
     if: always() && needs.ready.outputs.go == 'true' && needs.images.result == 'success' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -502,11 +623,12 @@ jobs:
           JARVIS: ${{ needs.jarvis.result }}
           YYC: ${{ needs.yyc.result }}
           YYC_E2E: ${{ needs.yyc-e2e.result }}
+          KAMYEE: ${{ needs.kamyee.result }}
         run: |
           set -euo pipefail
           yyc_ok=failure
           if [ "$YYC" = success ] && [ "$YYC_E2E" = success ]; then yyc_ok=success; fi
-          for e in jarvis:$JARVIS yyc-ai:$yyc_ok; do
+          for e in jarvis:$JARVIS yyc-ai:$yyc_ok kamyee-chat:$KAMYEE; do
             [ "${e#*:}" = success ] || continue
             jq -n --arg ref "$SHA" --arg env "${e%%:*}" --slurpfile t "$RUNNER_TEMP/deploy/tags.json" \
               '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], payload: {tags: $t[0]}, description: "deploy.yml"}' \
@@ -515,7 +637,7 @@ jobs:
 
   tell:
     # a red deploy on main, and the first good one after it, to YYC's Discord
-    needs: [ready, build-aviary, build-pigeon-app, build-egress, build-hermit-jarvis, build-yyc-drive, images, jarvis, yyc, yyc-e2e]
+    needs: [ready, build-aviary, build-pigeon-app, build-egress, build-hermit-jarvis, build-yyc-drive, images, jarvis, yyc, yyc-e2e, kamyee]
     if: always() && needs.ready.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
