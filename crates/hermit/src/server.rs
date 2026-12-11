@@ -390,7 +390,7 @@ impl Server for Hermit {
     }
 
     async fn sandbox_self(&self, ctx: Ctx, if_none_match: Option<String>) -> Result<SelfAnswer, ApiError> {
-        sandbox_routes::sandbox_self(self.core(), &ctx, if_none_match.as_deref())
+        sandbox_routes::sandbox_self(self.core(), &ctx, if_none_match.as_deref()).await
     }
 
     async fn sandbox_secrets(&self, ctx: Ctx) -> Result<SecretKeys, ApiError> {

@@ -203,6 +203,27 @@ fn check_route(id: &str, f: &serde_json::Value) {
             NoBody,
             Json<magpie_api::projects::SandboxProjectMessages>,
         >(id, f),
+        "get_user_env" => check::<NoQuery, NoBody, Json<magpie_api::user_env::UserEnv>>(id, f),
+        "put_user_env" => {
+            check::<NoQuery, Json<magpie_api::user_env::PutUserEnvRequest>, Json<magpie_api::user_env::UserEnv>>(id, f);
+        }
+        "list_user_env_revisions" => {
+            check::<
+                Json<magpie_api::user_env::UserEnvRevisionsQuery>,
+                NoBody,
+                Json<magpie_api::user_env::UserEnvRevisionsResponse>,
+            >(id, f);
+        }
+        "revert_user_env" => {
+            check::<NoQuery, Json<magpie_api::user_env::RevertUserEnvRequest>, Json<magpie_api::user_env::UserEnv>>(
+                id, f,
+            );
+        }
+        "sandbox_get_user_env" => check::<NoQuery, NoBody, Json<magpie_api::user_env::UserEnv>>(id, f),
+        "sandbox_put_user_env" => {
+            check::<NoQuery, Json<magpie_api::user_env::PutUserEnvRequest>, Json<magpie_api::user_env::UserEnv>>(id, f);
+        }
+        "hermit_user_env" => check::<NoQuery, NoBody, Json<magpie_api::user_env::UserEnv>>(id, f),
         other => panic!("no typed check for route {other}"),
     }
 }

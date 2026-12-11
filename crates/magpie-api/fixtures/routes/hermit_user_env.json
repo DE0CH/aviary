@@ -1,0 +1,26 @@
+{
+  "route": "hermit_user_env",
+  "params": {
+    "person": "alice@example.com"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "claudeMd": "Prefer concise answers.",
+        "skills": {
+          "notes": "# Notes"
+        },
+        "revision": 2,
+        "updatedAt": "2026-12-11T10:00:00.000Z"
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "code": "wrong_caller",
+        "message": "this caller may not use this route"
+      }
+    }
+  ]
+}

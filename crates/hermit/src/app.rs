@@ -137,6 +137,7 @@ impl App {
             sweep_lock: tokio::sync::Mutex::new(()),
             claims: Arc::default(),
             wake_janitor: tokio::sync::Notify::new(),
+            user_env_cache: Mutex::default(),
         });
         core.providers.fabric.attach(&core);
         let leader = Arc::new(Leader::start_many(

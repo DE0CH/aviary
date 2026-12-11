@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use aviary_pg::Pool;
 use magpie_api::Timestamp;
-use serde::{Deserialize, Serialize};
+pub use magpie_api::user_env::{UserEnv, UserEnvRevision};
 use time::OffsetDateTime;
 
 use crate::conversations::{Person, ensure_person};
@@ -20,35 +20,6 @@ pub const SKILLS_MAX_COUNT: usize = 64;
 pub const SKILL_BODY_MAX_BYTES: usize = 64 * 1024;
 /// Maximum length of a skill name.
 pub const SKILL_NAME_MAX_CHARS: usize = 64;
-
-/// A person's current personal environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserEnv {
-    /// Personal `CLAUDE.md` instructions (empty when unset).
-    pub claude_md: String,
-    /// Personal skills keyed by skill name (`"skill-name" -> markdown body`).
-    pub skills: BTreeMap<String, String>,
-    /// Current revision (0 when no personal environment has ever been saved).
-    pub revision: i64,
-    /// Timestamp of the current revision, if saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<Timestamp>,
-}
-
-/// One historical revision of a person's personal environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserEnvRevision {
-    /// Monotonic revision number (starting at 1).
-    pub revision: i64,
-    /// Personal `CLAUDE.md` snapshot at this revision.
-    pub claude_md: String,
-    /// Personal skills snapshot at this revision.
-    pub skills: BTreeMap<String, String>,
-    /// When this revision was saved.
-    pub updated_at: Timestamp,
-}
 
 /// Validates a personal environment payload before persistence.
 ///
@@ -126,12 +97,25 @@ pub async fn get(pool: &Pool, person: &str) -> Result<UserEnv> {
 /// 400 `bad_request`, 403 `view_as_read_only`; a statement error.
 pub async fn put(pool: &Pool, person: &Person, claude_md: String, skills: BTreeMap<String, String>) -> Result<UserEnv> {
     person.refuse_view_as()?;
+    put_email(pool, &person.email, claude_md, skills).await
+}
+
+/// Atomically saves a new revision of `email`'s personal environment (used by both person HTTP and sandbox routes).
+///
+/// # Errors
+/// 400 `bad_request`; a statement error.
+pub async fn put_email(
+    pool: &Pool,
+    email: &str,
+    claude_md: String,
+    skills: BTreeMap<String, String>,
+) -> Result<UserEnv> {
     validate(&claude_md, &skills)?;
     let skills_json = serde_json::to_value(&skills)?;
     let now = OffsetDateTime::now_utc();
     let (claude_ref, skills_ref) = (&claude_md, &skills_json);
     let rev = aviary_pg::tx!(pool, |t| -> Result<i64> {
-        ensure_person(t, &person.email).await?;
+        ensure_person(t, email).await?;
         let row = t
             .query_one(
                 "insert into user_env (person, claude_md, skills_json, revision, updated_at)
@@ -142,14 +126,14 @@ pub async fn put(pool: &Pool, person: &Person, claude_md: String, skills: BTreeM
                        revision = user_env.revision + 1,
                        updated_at = excluded.updated_at
                  returning revision",
-                &[&person.email, claude_ref, skills_ref, &now],
+                &[&email, claude_ref, skills_ref, &now],
             )
             .await?;
         let rev: i64 = row.get(0);
         t.execute(
             "insert into user_env_revisions (person, revision, claude_md, skills_json, updated_at)
              values ($1, $2, $3, $4, $5)",
-            &[&person.email, &rev, claude_ref, skills_ref, &now],
+            &[&email, &rev, claude_ref, skills_ref, &now],
         )
         .await?;
         Ok(rev)

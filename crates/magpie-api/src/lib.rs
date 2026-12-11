@@ -37,6 +37,7 @@ pub mod shares;
 pub mod tasks;
 pub mod turns;
 pub mod uploads;
+pub mod user_env;
 
 pub use common::{Admitted, Empty, Timestamp, flag01};
 

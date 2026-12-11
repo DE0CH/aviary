@@ -707,7 +707,7 @@ async fn launch_across_candidates(
     }
 }
 
-#[allow(clippy::many_single_char_names)]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 async fn run_instance(
     g: &Gvisor,
     core: &Core,
@@ -1212,22 +1212,24 @@ mod tests {
         );
     }
 
+    type RunCall = (bool, Option<String>, Option<String>);
+
     struct FleetFakeEc2 {
         spot_fleet_err: Option<&'static str>,
         ondemand_fleet_ok: bool,
         fleet_calls: std::sync::Mutex<Vec<(bool, usize)>>,
-        run_calls: std::sync::Mutex<Vec<(bool, Option<String>, Option<String>)>>,
+        run_calls: std::sync::Mutex<Vec<RunCall>>,
     }
 
     impl ec2::Ec2 for FleetFakeEc2 {
         fn run_instance<'a>(
             &'a self,
-            _template: &'a str,
-            _user_data: &'a str,
-            _tags: &'a [(String, String)],
+            template: &'a str,
+            user_data: &'a str,
+            tags: &'a [(String, String)],
             spot: bool,
         ) -> crate::fabric::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
-            self.run_instance_with(_template, _user_data, _tags, spot, ec2::LaunchOverrides::default())
+            self.run_instance_with(template, user_data, tags, spot, ec2::LaunchOverrides::default())
         }
 
         fn run_instance_with<'a>(

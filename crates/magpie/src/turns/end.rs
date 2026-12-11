@@ -123,16 +123,33 @@ async fn keep_context_window(tx: &Tx<'_>, conversation: Uuid, usage: Option<&Val
     Ok(())
 }
 
-/// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`), enqueues a clean sandbox recycle so the
-/// next turn starts in a fresh container while preserving `/workspace` and conversation history.
+/// Whether a failed turn's error indicates sandbox scratch disk exhaustion (`ENOSPC` wedging the harness)
+/// rather than a persistent `/workspace` quota limit (`EDQUOT`). Recycling the container wipes scratch cleanly
+/// while preserving `/workspace` and conversation history.
+fn is_scratch_disk_full(code: Option<&str>, detail: Option<&str>) -> bool {
+    if code != Some("run.exited") && code != Some("run.failed") {
+        return false;
+    }
+    let Some(d) = detail else {
+        return false;
+    };
+    let lower = d.to_ascii_lowercase();
+    if lower.contains("edquot") || lower.contains("quota") || lower.contains("/workspace") {
+        return false;
+    }
+    lower.contains("enospc") || lower.contains("no space left on device")
+}
+
+/// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`) or scratch-disk exhaustion, enqueues a clean
+/// sandbox recycle so the next turn starts in a fresh container while preserving `/workspace` and history.
 async fn record_failure(tx: &Tx<'_>, turn: &Turn, code: Option<&str>, detail: Option<&str>) -> Result<()> {
-    if code == Some("run.oom") {
+    if code == Some("run.oom") || is_scratch_disk_full(code, detail) {
         tracing::error!(
             conversation = %turn.conversation,
             turn = %turn.id,
-            code = "run.oom",
+            code = code.unwrap_or(""),
             detail = detail.unwrap_or(""),
-            "turn failed due to tier-2 sandbox OOM; scheduling clean sandbox recycle"
+            "turn failed due to sandbox resource exhaustion; scheduling clean sandbox recycle"
         );
         crate::jobs::outbox::enqueue(
             tx,

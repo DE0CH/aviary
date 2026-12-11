@@ -890,4 +890,48 @@ impl Server for Magpie {
     ) -> Answer<magpie_api::projects::SandboxProjectMessages> {
         http::projects::sandbox_messages(self, ctx, other_id, query).await
     }
+
+    async fn get_user_env(&self, ctx: Ctx) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::get(self, ctx).await
+    }
+
+    async fn put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::put(self, ctx, body).await
+    }
+
+    async fn list_user_env_revisions(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::user_env::UserEnvRevisionsQuery,
+    ) -> Answer<magpie_api::user_env::UserEnvRevisionsResponse> {
+        http::user_env::revisions(self, ctx, query).await
+    }
+
+    async fn revert_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::RevertUserEnvRequest,
+    ) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::revert(self, ctx, body).await
+    }
+
+    async fn sandbox_get_user_env(&self, ctx: Ctx) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::sandbox_get(self, ctx).await
+    }
+
+    async fn sandbox_put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::sandbox_put(self, ctx, body).await
+    }
+
+    async fn hermit_user_env(&self, _ctx: Ctx, person: String) -> Answer<magpie_api::user_env::UserEnv> {
+        http::user_env::hermit_get(self, person).await
+    }
 }

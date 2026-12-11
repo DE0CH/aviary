@@ -9,6 +9,7 @@ import {
 } from "@/components/settings";
 import { isNative } from "@/constants/platform";
 import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
+import { PersonalEnvSection } from "@/yyc/personal-env/personal-env-section";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
 
@@ -65,6 +66,7 @@ export function ChatSection() {
           )}
         </SettingsCard>
       </SettingsSection>
+      <PersonalEnvSection />
     </View>
   );
 }

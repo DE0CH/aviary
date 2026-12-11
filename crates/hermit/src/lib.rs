@@ -174,6 +174,9 @@ pub struct Core {
     pub claims: Arc<tasks::Claims>,
     /// Signals the janitor loop to run immediately (e.g. after an eviction whose `frozen_until <= now()`).
     pub wake_janitor: tokio::sync::Notify,
+    /// Short-TTL cache of per-person Personal Environment fetched from magpie (`person -> (fetched_at, UserEnv)`).
+    pub user_env_cache:
+        std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, magpie_api::user_env::UserEnv)>>,
 }
 
 impl std::fmt::Debug for Core {

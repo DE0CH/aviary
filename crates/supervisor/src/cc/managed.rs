@@ -73,6 +73,17 @@ pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::i
     write_skills(&dir.join(SKILLS), &claude.managed_skills)
 }
 
+/// Directory where a person's Personal Environment skills are materialized (read-only for the agent).
+pub const PERSONAL_SKILLS_DIR: &str = "/home/sandbox/.personal-skills";
+
+/// Materializes the person's personal skills (`<skill>/SKILL.md`) into `dir` atomically, removing stale entries.
+///
+/// # Errors
+/// The first write error.
+pub fn write_personal_skills(dir: &Path, personal_skills: &BTreeMap<String, String>) -> std::io::Result<()> {
+    write_skills(dir, personal_skills)
+}
+
 /// Composes the overridable user + project context appended after org rules (Personal → Project precedence).
 #[must_use]
 pub fn overridable_context(
@@ -91,9 +102,13 @@ pub fn overridable_context(
         names.sort_unstable();
         names.dedup();
         if !names.is_empty() {
+            let listing: Vec<String> = names
+                .iter()
+                .map(|n| format!("- `{n}` (`{PERSONAL_SKILLS_DIR}/{n}/SKILL.md`)"))
+                .collect();
             parts.push(format!(
-                "## Personal Skills\nAvailable personal skills: {}",
-                names.join(", ")
+                "## Personal Skills\nAvailable personal skills (read the SKILL.md when relevant):\n{}",
+                listing.join("\n")
             ));
         }
     }

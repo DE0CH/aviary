@@ -732,6 +732,41 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .wake_conversation(param_uuid(&f, "id"))
             .await
             .map(|()| Value::Null),
+        "get_user_env" => c
+            .person(PERSON)
+            .get_user_env()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "put_user_env" => c
+            .person(PERSON)
+            .put_user_env(&request::<magpie_api::user_env::PutUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "list_user_env_revisions" => c
+            .person(PERSON)
+            .list_user_env_revisions(&query::<magpie_api::user_env::UserEnvRevisionsQuery>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "revert_user_env" => c
+            .person(PERSON)
+            .revert_user_env(&request::<magpie_api::user_env::RevertUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_get_user_env" => c
+            .sandbox(None)
+            .sandbox_get_user_env()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_put_user_env" => c
+            .sandbox(None)
+            .sandbox_put_user_env(&request::<magpie_api::user_env::PutUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "hermit_user_env" => c
+            .service(None)
+            .hermit_user_env(&param_str(&f, "person"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),
     }
 }

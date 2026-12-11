@@ -1,0 +1,29 @@
+{
+  "route": "put_user_env",
+  "request": {
+    "claudeMd": "Prefer concise answers.",
+    "skills": {
+      "notes": "# Notes\nKeep bullet points short."
+    }
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "claudeMd": "Prefer concise answers.",
+        "skills": {
+          "notes": "# Notes\nKeep bullet points short."
+        },
+        "revision": 3,
+        "updatedAt": "2026-12-11T10:01:00.000Z"
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "code": "bad_request",
+        "message": "invalid skill name"
+      }
+    }
+  ]
+}

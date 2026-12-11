@@ -518,6 +518,73 @@ async function main() {
       }
     }
 
+    // ---- Android Choreographer mid-animation jitter check on tool-call expand & collapse ----
+    const menuBtn = byId(dumpUi(), "menu-button");
+    if (menuBtn) tap(menuBtn);
+    const stepsRow = await waitFor((n) => byText(n, CONVERSATION), 60_000, "jitter-steps-row");
+    if (stepsRow) {
+      tap(stepsRow);
+      const summary = await waitFor((n) => byId(n, "turn-summary"), 30_000, "jitter-turn-summary");
+      if (summary) {
+        tap(summary);
+        const group = await waitFor((n) => byId(n, "tool-call-group"), 15_000, "jitter-tool-group");
+        if (group) {
+          tap(group);
+          const badge = await waitFor((n) => byId(n, "tool-call-badge"), 15_000, "jitter-tool-badge");
+          if (badge) {
+            const closedTop = badge.box.top;
+            standIn.jitterReports.length = 0;
+            tap(badge);
+            const opened = await waitFor((n) => byText(n, "File does not exist"), 15_000, "jitter-tool-open");
+            if (check("cover: tapping a tool call opens it in place", opened)) {
+              const openBadge = byId(dumpUi("jitter-open-settled"), "tool-call-badge");
+              check("cover: opened tool call header stays where it was tapped",
+                Boolean(openBadge && Math.abs(openBadge.box.top - closedTop) <= 4),
+                openBadge ? `closed top ${closedTop}px, open top ${openBadge.box.top}px` : "badge missing");
+              for (let w = 0; w < 10 && standIn.jitterReports.length === 0; w += 1) {
+                await sleep(250);
+              }
+              fs.writeFileSync(path.join(out, "jitter-reports.json"), JSON.stringify(standIn.jitterReports, null, 2) + "\n");
+              const openReport = standIn.jitterReports.at(-1) ?? null;
+              check("cover: mid-animation Choreographer header jitter is <= 0.5 dp (open)",
+                Boolean(
+                  openReport &&
+                  openReport.found &&
+                  openReport.frameCount >= 5 &&
+                  openReport.maxFrameToFrameDriftPt <= 0.5 &&
+                  openReport.maxTotalDriftPt <= 0.5,
+                ),
+                openReport
+                  ? `frames=${openReport.frameCount}, maxFrameDrift=${openReport.maxFrameToFrameDriftPt.toFixed(3)}dp, maxTotalDrift=${openReport.maxTotalDriftPt.toFixed(3)}dp`
+                  : "no Choreographer jitter report received");
+
+              if (openBadge) {
+                standIn.jitterReports.length = 0;
+                tap(openBadge);
+                await waitFor((n) => !byText(n, "File does not exist"), 15_000, "jitter-tool-close");
+                for (let w = 0; w < 10 && standIn.jitterReports.length === 0; w += 1) {
+                  await sleep(250);
+                }
+                fs.writeFileSync(path.join(out, "jitter-reports-close.json"), JSON.stringify(standIn.jitterReports, null, 2) + "\n");
+                const closeReport = standIn.jitterReports.at(-1) ?? null;
+                check("cover: mid-animation Choreographer header jitter is <= 0.5 dp (close)",
+                  Boolean(
+                    closeReport &&
+                    closeReport.found &&
+                    closeReport.frameCount >= 5 &&
+                    closeReport.maxFrameToFrameDriftPt <= 0.5 &&
+                    closeReport.maxTotalDriftPt <= 0.5,
+                  ),
+                  closeReport
+                    ? `frames=${closeReport.frameCount}, maxFrameDrift=${closeReport.maxFrameToFrameDriftPt.toFixed(3)}dp, maxTotalDrift=${closeReport.maxTotalDriftPt.toFixed(3)}dp`
+                    : "no Choreographer jitter report received");
+              }
+            }
+          }
+        }
+      }
+    }
+
     // ---- the emulator's own hinge (a foldable profile's posture, not a size override) ----
     shell("wm", "size", "reset");
     shell("wm", "density", "reset");

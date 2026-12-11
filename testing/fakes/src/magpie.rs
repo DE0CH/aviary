@@ -1773,6 +1773,66 @@ impl Server for FakeMagpie {
         )
     }
 
+    async fn get_user_env(&self, ctx: Ctx) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(self, "get_user_env", ctx, json!({}), None, None, typed)
+    }
+
+    async fn put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(self, "put_user_env", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn list_user_env_revisions(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::user_env::UserEnvRevisionsQuery,
+    ) -> Result<magpie_api::user_env::UserEnvRevisionsResponse, ApiError> {
+        scripted!(
+            self,
+            "list_user_env_revisions",
+            ctx,
+            json!({}),
+            ser(&query),
+            None,
+            typed
+        )
+    }
+
+    async fn revert_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::RevertUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(self, "revert_user_env", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn sandbox_get_user_env(&self, ctx: Ctx) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(self, "sandbox_get_user_env", ctx, json!({}), None, None, typed)
+    }
+
+    async fn sandbox_put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(self, "sandbox_put_user_env", ctx, json!({}), None, ser(&body), typed)
+    }
+
+    async fn hermit_user_env(&self, ctx: Ctx, person: String) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        scripted!(
+            self,
+            "hermit_user_env",
+            ctx,
+            json!({"person": person}),
+            None,
+            None,
+            typed
+        )
+    }
+
     async fn lease(&self, ctx: Ctx) -> Result<LeaseResponse, ApiError> {
         match self.record("lease", &ctx, json!({}), None, Some(json!({})), None) {
             Some(r) => r.typed("lease"),

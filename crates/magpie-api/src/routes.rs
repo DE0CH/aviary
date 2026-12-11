@@ -156,6 +156,16 @@ pub const SANDBOX_PROJECT_CONVERSATIONS: &str = "/v1/sandbox/project/conversatio
 pub const SANDBOX_PROJECT_SEARCH: &str = "/v1/sandbox/project/search";
 /// `POST` search messages across other conversations in the sandbox's search space.
 pub const SANDBOX_SEARCH: &str = "/v1/sandbox/search";
+/// `GET`, `PUT` the caller's personal environment (instructions + skills) from inside a sandbox.
+pub const SANDBOX_USER_ENV: &str = "/v1/sandbox/user-env";
+/// `GET`, `PUT` the caller's personal environment (instructions + skills).
+pub const USER_ENV: &str = "/v1/user-env";
+/// `GET` revision history of the caller's personal environment.
+pub const USER_ENV_REVISIONS: &str = "/v1/user-env/revisions";
+/// `POST` revert the caller's personal environment to a prior revision.
+pub const USER_ENV_REVERT: &str = "/v1/user-env/revert";
+/// `GET` a person's personal environment (hermit, for sandbox descriptors).
+pub const HERMIT_USER_ENV: &str = "/v1/hermit/persons/{person}/user-env";
 /// `GET` messages of another conversation in the sandbox's project.
 pub const SANDBOX_PROJECT_MESSAGES: &str = "/v1/sandbox/project/conversations/{otherId}/messages";
 /// `PUT` a teed upload's old asset path (the legacy-path set, until A7: [`crate::legacy`]).
@@ -491,8 +501,16 @@ pub const ROUTES: &[Route] = &[
     sandbox("sandbox_project_search", Post, SANDBOX_PROJECT_SEARCH, &[200], false),
     sandbox("sandbox_search", Post, SANDBOX_SEARCH, &[200], false),
     sandbox("sandbox_project_messages", Get, SANDBOX_PROJECT_MESSAGES, &[200], false),
+    sandbox("sandbox_get_user_env", Get, SANDBOX_USER_ENV, &[200], false),
+    sandbox("sandbox_put_user_env", Put, SANDBOX_USER_ENV, &[200], false),
+    // personal environment (person)
+    pigeon_extra("get_user_env", Get, USER_ENV, &[200]),
+    pigeon_extra("put_user_env", Put, USER_ENV, &[200]),
+    pigeon_extra("list_user_env_revisions", Get, USER_ENV_REVISIONS, &[200]),
+    pigeon_extra("revert_user_env", Post, USER_ENV_REVERT, &[200]),
     // 16.3 hermit
     service("person_purge", Post, HERMIT_PERSON_PURGE, HERMIT, &[202], false),
+    service("hermit_user_env", Get, HERMIT_USER_ENV, HERMIT, &[200], false),
     service("hermit_upload", Post, HERMIT_PERSON_UPLOADS, HERMIT, &[201], false),
     service(
         "hermit_create_conversation",
@@ -694,7 +712,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 121);
+        assert_eq!(ROUTES.len(), 128);
     }
 
     #[test]

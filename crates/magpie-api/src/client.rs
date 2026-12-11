@@ -61,6 +61,9 @@ use crate::uploads::{
     BlobQuery, CreateUploadSessionRequest, PatchUploadSessionQuery, SandboxBlobQuery, UploadKind, UploadResponse,
     UploadSession,
 };
+use crate::user_env::{
+    PutUserEnvRequest, RevertUserEnvRequest, UserEnv, UserEnvRevisionsQuery, UserEnvRevisionsResponse,
+};
 use crate::{Admitted, Empty, PROTOCOL_PERSON, PROTOCOL_SANDBOX, SURFACE_PERSON, SURFACE_SANDBOX};
 
 /// The request headers a byte relay forwards to magpie's byte routes (M14, M15, M16 download): the range and the
@@ -1037,6 +1040,29 @@ impl PersonCalls<'_> {
         self.empty("upload_legacy_path", &[&upload_id.to_string()], json(req)?)
             .await
     }
+
+    /// Reads the person's personal environment (`CLAUDE.md` + named skills).
+    pub async fn get_user_env(&self) -> Result<UserEnv, ClientError> {
+        self.get("get_user_env", &[], NO_QUERY).await
+    }
+
+    /// Saves a new revision of the person's personal environment.
+    pub async fn put_user_env(&self, req: &PutUserEnvRequest) -> Result<UserEnv, ClientError> {
+        self.send_json("put_user_env", &[], req).await
+    }
+
+    /// Lists revision history of the person's personal environment, newest first.
+    pub async fn list_user_env_revisions(
+        &self,
+        q: &UserEnvRevisionsQuery,
+    ) -> Result<UserEnvRevisionsResponse, ClientError> {
+        self.get("list_user_env_revisions", &[], Some(q)).await
+    }
+
+    /// Reverts the person's personal environment to a prior revision.
+    pub async fn revert_user_env(&self, req: &RevertUserEnvRequest) -> Result<UserEnv, ClientError> {
+        self.send_json("revert_user_env", &[], req).await
+    }
 }
 
 /// The supervisor's calls (16.2). Made by [`Client::sandbox`]; every state change carries the lease.
@@ -1355,6 +1381,20 @@ impl SandboxCalls<'_> {
             )
             .await
     }
+
+    /// Reads the sandbox caller's personal environment (`CLAUDE.md` + named skills).
+    pub async fn sandbox_get_user_env(&self) -> Result<UserEnv, ClientError> {
+        self.client
+            .exec_json(&self.scope, route("sandbox_get_user_env"), &[], NO_QUERY, Body::None)
+            .await
+    }
+
+    /// Saves a new revision of the sandbox caller's personal environment.
+    pub async fn sandbox_put_user_env(&self, req: &PutUserEnvRequest) -> Result<UserEnv, ClientError> {
+        self.client
+            .exec_json(&self.scope, route("sandbox_put_user_env"), &[], NO_QUERY, json(req)?)
+            .await
+    }
 }
 
 /// hermit's, the ops tools' and the admin tooling's calls (16.3, 16.4). Made by [`Client::service`].
@@ -1398,6 +1438,11 @@ impl ServiceCalls<'_> {
     /// A conversation as the deployment reads it: any person's, deleted ones too (caller hermit).
     pub async fn hermit_conversation(&self, id: Uuid) -> Result<Conversation, ClientError> {
         self.get("hermit_conversation", &[&id.to_string()], NO_QUERY).await
+    }
+
+    /// Reads a person's personal environment for sandbox descriptor injection (caller hermit).
+    pub async fn hermit_user_env(&self, person: &str) -> Result<UserEnv, ClientError> {
+        self.get("hermit_user_env", &[person], NO_QUERY).await
     }
 
     /// Closes the conversation to its person's messages (`reason`), or opens it again (`None`) (caller hermit).

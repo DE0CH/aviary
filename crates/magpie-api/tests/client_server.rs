@@ -1365,6 +1365,81 @@ impl Server for FixtureServer {
         );
         self.answer_json("sandbox_project_messages")
     }
+
+    async fn get_user_env(&self, ctx: Ctx) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received("get_user_env", &ctx, &json!({}), None, None);
+        self.answer_json("get_user_env")
+    }
+
+    async fn put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received(
+            "put_user_env",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("put_user_env")
+    }
+
+    async fn list_user_env_revisions(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::user_env::UserEnvRevisionsQuery,
+    ) -> Result<magpie_api::user_env::UserEnvRevisionsResponse, ApiError> {
+        self.received(
+            "list_user_env_revisions",
+            &ctx,
+            &json!({}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("list_user_env_revisions")
+    }
+
+    async fn revert_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::RevertUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received(
+            "revert_user_env",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("revert_user_env")
+    }
+
+    async fn sandbox_get_user_env(&self, ctx: Ctx) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received("sandbox_get_user_env", &ctx, &json!({}), None, None);
+        self.answer_json("sandbox_get_user_env")
+    }
+
+    async fn sandbox_put_user_env(
+        &self,
+        ctx: Ctx,
+        body: magpie_api::user_env::PutUserEnvRequest,
+    ) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received(
+            "sandbox_put_user_env",
+            &ctx,
+            &json!({}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("sandbox_put_user_env")
+    }
+
+    async fn hermit_user_env(&self, ctx: Ctx, person: String) -> Result<magpie_api::user_env::UserEnv, ApiError> {
+        self.received("hermit_user_env", &ctx, &json!({"person": person}), None, None);
+        self.answer_json("hermit_user_env")
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2007,6 +2082,41 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "sandbox_project_messages" => c
             .sandbox(None)
             .sandbox_project_messages(param_uuid(&f, "otherId"), &query::<SandboxProjectMessagesQuery>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "get_user_env" => c
+            .person(PERSON)
+            .get_user_env()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "put_user_env" => c
+            .person(PERSON)
+            .put_user_env(&request::<magpie_api::user_env::PutUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "list_user_env_revisions" => c
+            .person(PERSON)
+            .list_user_env_revisions(&query::<magpie_api::user_env::UserEnvRevisionsQuery>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "revert_user_env" => c
+            .person(PERSON)
+            .revert_user_env(&request::<magpie_api::user_env::RevertUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_get_user_env" => c
+            .sandbox(None)
+            .sandbox_get_user_env()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_put_user_env" => c
+            .sandbox(None)
+            .sandbox_put_user_env(&request::<magpie_api::user_env::PutUserEnvRequest>(&f))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "hermit_user_env" => c
+            .service(None)
+            .hermit_user_env(&param_str(&f, "person"))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),

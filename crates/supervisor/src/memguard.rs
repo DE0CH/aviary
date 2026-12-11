@@ -354,6 +354,31 @@ pub trait GuardHost: Send + Sync + 'static {
     fn killed(&self, kill: &Kill);
 }
 
+/// Best-effort synthetic stderr message written to a Tier-1 tool victim right before `SIGKILL` so the agent sees
+/// why the command exited with `137` instead of a silent crash. Never blocks (uses `O_NONBLOCK`) and ignores errors.
+const TIER1_OOM_NOTE: &[u8] =
+    b"\n[sandbox memory guard] tool process group killed (OOM - exceeded sandbox memory limit; retry with lower concurrency)\n";
+
+fn write_oom_stderr_note(proc_root: &Path, pid: i32) {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let path = proc_root.join(pid.to_string()).join("fd").join("2");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        {
+            let _ = f.write_all(TIER1_OOM_NOTE);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (proc_root, pid);
+    }
+}
+
 /// The user-space guard.
 #[derive(Debug)]
 pub struct Guard {
@@ -419,12 +444,16 @@ impl Guard {
                         .sum::<u64>()
                         .max(victim.rss),
                 };
+                let is_harness = harness_core.contains(&victim.pid);
+                if !is_harness {
+                    write_oom_stderr_note(&self.proc.root, victim.pid);
+                }
                 match target {
                     KillTarget::Process(pid) => host.kill(pid),
                     KillTarget::Group { pid, pgid } => host.kill_group(pid, pgid),
                 }
                 let kill = Kill {
-                    claude: harness_core.contains(&victim.pid),
+                    claude: is_harness,
                     victim,
                     used: u,
                     limit: l,

@@ -43,6 +43,8 @@ pub mod turns;
 #[allow(clippy::missing_errors_doc)]
 pub mod uploads;
 #[allow(clippy::missing_errors_doc)]
+pub mod user_env;
+#[allow(clippy::missing_errors_doc)]
 pub mod viewas;
 
 use aviary_core::http::ApiError;

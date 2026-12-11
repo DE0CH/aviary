@@ -1,0 +1,28 @@
+{
+  "route": "list_user_env_revisions",
+  "query": {
+    "limit": 10
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "revisions": [
+          {
+            "revision": 2,
+            "claudeMd": "Prefer concise answers.",
+            "skills": {},
+            "updatedAt": "2026-12-11T10:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "code": "wrong_caller",
+        "message": "this caller may not use this route"
+      }
+    }
+  ]
+}

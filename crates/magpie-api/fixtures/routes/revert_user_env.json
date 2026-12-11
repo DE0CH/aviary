@@ -1,0 +1,24 @@
+{
+  "route": "revert_user_env",
+  "request": {
+    "revision": 1
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "claudeMd": "Original instructions.",
+        "skills": {},
+        "revision": 4,
+        "updatedAt": "2026-12-11T10:02:00.000Z"
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "not found"
+      }
+    }
+  ]
+}

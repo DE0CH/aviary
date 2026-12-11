@@ -54,17 +54,18 @@ use crate::routes::{
     CONVERSATION_SEARCH, CONVERSATION_SHARES, CONVERSATION_TASK_STOP, CONVERSATION_TASKS, CONVERSATION_WAKE,
     CONVERSATIONS, CREATION, FILES, FILES_RAW, HERMIT_CONVERSATION, HERMIT_CONVERSATION_CLOSED,
     HERMIT_CONVERSATION_DELETE, HERMIT_CONVERSATION_RESTORE, HERMIT_CONVERSATION_TURNS, HERMIT_CONVERSATIONS,
-    HERMIT_LEGACY_IMPORT, HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_WORKSPACES_EXISTS, LIVE, OPS_PEOPLE,
-    OPS_STATS, OPS_VIEW_AS, PROJECT, PROJECT_DELETE, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_RESTORE, PROJECT_SHARE,
-    PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW, PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS,
-    SANDBOX_ASK_RESOLVED, SANDBOX_ASKS, SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME,
-    SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR, SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE,
-    SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER, SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO,
-    SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS,
-    SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE,
-    SANDBOX_SCHEDULES, SANDBOX_SEARCH, SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE,
-    SANDBOX_TURN_STATE, SANDBOX_TURNS, SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS,
-    UPLOAD_LEGACY_PATH, UPLOAD_SESSION, UPLOAD_SESSIONS, UPLOADS, VIEW_AS,
+    HERMIT_LEGACY_IMPORT, HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_USER_ENV, HERMIT_WORKSPACES_EXISTS, LIVE,
+    OPS_PEOPLE, OPS_STATS, OPS_VIEW_AS, PROJECT, PROJECT_DELETE, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_RESTORE,
+    PROJECT_SHARE, PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW, PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS,
+    PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS, SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR,
+    SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR, SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK,
+    SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER, SANDBOX_EMBEDDINGS,
+    SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED,
+    SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION,
+    SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES, SANDBOX_SEARCH, SANDBOX_SENT_FILES,
+    SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS, SANDBOX_USER_ENV,
+    SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS, UPLOAD_LEGACY_PATH, UPLOAD_SESSION,
+    UPLOAD_SESSIONS, UPLOADS, USER_ENV, USER_ENV_REVERT, USER_ENV_REVISIONS, VIEW_AS,
 };
 use crate::rows::{
     PromptsResponse, SearchQuery, SearchResponse, TimelinePage, TimelineQuery, TranscriptPage, TranscriptQuery,
@@ -86,6 +87,9 @@ use crate::turns::{AgentPermissionResponse, CancelResponse, SendRequest, SendRes
 use crate::uploads::{
     BlobQuery, CreateUploadSessionRequest, PatchUploadSessionQuery, SandboxBlobQuery, UploadKind, UploadMeta,
     UploadResponse, UploadSession,
+};
+use crate::user_env::{
+    PutUserEnvRequest, RevertUserEnvRequest, UserEnv, UserEnvRevisionsQuery, UserEnvRevisionsResponse,
 };
 use crate::{Admitted, Empty};
 
@@ -1197,6 +1201,57 @@ pub trait Server: Send + Sync + 'static {
         async move { Err(not_implemented("sandbox_project_messages")) }
     }
 
+    /// Route `get_user_env`.
+    fn get_user_env(&self, ctx: Ctx) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("get_user_env")) }
+    }
+
+    /// Route `put_user_env`.
+    fn put_user_env(
+        &self,
+        ctx: Ctx,
+        body: PutUserEnvRequest,
+    ) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("put_user_env")) }
+    }
+
+    /// Route `list_user_env_revisions`.
+    fn list_user_env_revisions(
+        &self,
+        ctx: Ctx,
+        query: UserEnvRevisionsQuery,
+    ) -> impl Future<Output = Result<UserEnvRevisionsResponse, ApiError>> + Send {
+        async move { Err(not_implemented("list_user_env_revisions")) }
+    }
+
+    /// Route `revert_user_env`.
+    fn revert_user_env(
+        &self,
+        ctx: Ctx,
+        body: RevertUserEnvRequest,
+    ) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("revert_user_env")) }
+    }
+
+    /// Route `sandbox_get_user_env`.
+    fn sandbox_get_user_env(&self, ctx: Ctx) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("sandbox_get_user_env")) }
+    }
+
+    /// Route `sandbox_put_user_env`.
+    fn sandbox_put_user_env(
+        &self,
+        ctx: Ctx,
+        body: PutUserEnvRequest,
+    ) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("sandbox_put_user_env")) }
+    }
+
+    /// Route `hermit_user_env`.
+    fn hermit_user_env(&self, ctx: Ctx, person: String) -> impl Future<Output = Result<UserEnv, ApiError>> + Send {
+        async move { Err(not_implemented("hermit_user_env")) }
+    }
+
     /// Route `list_schedules`.
     fn list_schedules(&self, ctx: Ctx) -> impl Future<Output = Result<SchedulesList, ApiError>> + Send {
         async move { Err(not_implemented("list_schedules")) }
@@ -1984,6 +2039,14 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .route(SANDBOX_PROJECT_SEARCH, post(h_sandbox_project_search::<S>))
         .route(SANDBOX_SEARCH, post(h_sandbox_search::<S>))
         .route(SANDBOX_PROJECT_MESSAGES, get(h_sandbox_project_messages::<S>))
+        .route(
+            SANDBOX_USER_ENV,
+            get(h_sandbox_get_user_env::<S>).put(h_sandbox_put_user_env::<S>),
+        )
+        .route(USER_ENV, get(h_get_user_env::<S>).put(h_put_user_env::<S>))
+        .route(USER_ENV_REVISIONS, get(h_list_user_env_revisions::<S>))
+        .route(USER_ENV_REVERT, post(h_revert_user_env::<S>))
+        .route(HERMIT_USER_ENV, get(h_hermit_user_env::<S>))
         .fallback(|| async { ApiError::not_found("no such route").into_response() })
         .with_state(server)
 }
@@ -2158,4 +2221,33 @@ async fn h_sandbox_project_messages<S: Server>(
         "sandbox_project_messages",
         s.sandbox_project_messages(ctx, other_id, query).await,
     )
+}
+async fn h_get_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx) -> Response {
+    reply("get_user_env", s.get_user_env(ctx).await)
+}
+async fn h_put_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, J(body): J<PutUserEnvRequest>) -> Response {
+    reply("put_user_env", s.put_user_env(ctx, body).await)
+}
+async fn h_list_user_env_revisions<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    Q(query): Q<UserEnvRevisionsQuery>,
+) -> Response {
+    reply("list_user_env_revisions", s.list_user_env_revisions(ctx, query).await)
+}
+async fn h_revert_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, J(body): J<RevertUserEnvRequest>) -> Response {
+    reply("revert_user_env", s.revert_user_env(ctx, body).await)
+}
+async fn h_sandbox_get_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx) -> Response {
+    reply("sandbox_get_user_env", s.sandbox_get_user_env(ctx).await)
+}
+async fn h_sandbox_put_user_env<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    J(body): J<PutUserEnvRequest>,
+) -> Response {
+    reply("sandbox_put_user_env", s.sandbox_put_user_env(ctx, body).await)
+}
+async fn h_hermit_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(person): P<String>) -> Response {
+    reply("hermit_user_env", s.hermit_user_env(ctx, person).await)
 }

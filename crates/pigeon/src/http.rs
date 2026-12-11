@@ -415,6 +415,12 @@ enum ApiRoute {
     ProjectShareCopy(String),
     UploadSessions,
     UploadSession(String),
+    /// `GET`, `PUT` [`compat::USER_ENV`].
+    UserEnv,
+    /// `GET` [`compat::USER_ENV_REVISIONS`].
+    UserEnvRevisions,
+    /// `POST` [`compat::USER_ENV_REVERT`].
+    UserEnvRevert,
     Unknown,
 }
 
@@ -432,6 +438,9 @@ impl ApiRoute {
             p if p == compat::VIEW_AS => return Self::ViewAsStart,
             p if p == compat::WARM && post => return Self::Warm,
             p if p == compat::SEARCH && post => return Self::Search,
+            p if p == compat::USER_ENV && (get || *method == Method::PUT) => return Self::UserEnv,
+            p if p == compat::USER_ENV_REVISIONS && get => return Self::UserEnvRevisions,
+            p if p == compat::USER_ENV_REVERT && post => return Self::UserEnvRevert,
             p if p == compat::PROJECTS && (get || post) => return Self::Projects,
             "/api/providers/claude/models" if get => return Self::Models,
             "/api/assets/files" if post => return Self::Upload,
@@ -614,6 +623,9 @@ impl ApiRoute {
             Self::ViewAsStart => "view_as",
             Self::Warm => "warm",
             Self::Search => "search",
+            Self::UserEnv => "user_env",
+            Self::UserEnvRevisions => "user_env_revisions",
+            Self::UserEnvRevert => "user_env_revert",
             Self::Models => "models",
             Self::Upload => "upload",
             Self::FilesRaw(_) => "files_raw",
@@ -834,6 +846,9 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::Me => signin::me(app, &id).await,
         ApiRoute::Warm => warm(app, body, &id).await,
         ApiRoute::Search => search(app, body, &id).await,
+        ApiRoute::UserEnv => user_env(app, &parts.method, body, &id).await,
+        ApiRoute::UserEnvRevisions => user_env_revisions(app, query.as_deref(), &id).await,
+        ApiRoute::UserEnvRevert => user_env_revert(app, body, &id).await,
         ApiRoute::Models => models(app, id.subject()).await,
         ApiRoute::Upload => uploads::upload(app, Request::from_parts(parts, body), &id).await,
         ApiRoute::UploadSessions => uploads::tus_create(app, &parts, &id).await,
@@ -1056,6 +1071,95 @@ async fn search(app: &App, body: Body, id: &Identity) -> Response {
                 "The search could not be done.",
             )
         }
+    }
+}
+
+const USER_ENV_BODY_MAX: usize = 512 * 1024;
+
+fn user_env_err(e: magpie_api::client::ClientError) -> Response {
+    match e {
+        magpie_api::client::ClientError::Api(r) => {
+            let st = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            api_error(st, &r.code.to_string(), &r.message)
+        }
+        other => {
+            tracing::warn!(error = %other, "user_env: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "USER_ENV_FAILED",
+                "Could not load or save personal instructions.",
+            )
+        }
+    }
+}
+
+async fn user_env(app: &App, method: &Method, body: Body, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to edit instructions.");
+    };
+    if *method == Method::GET {
+        return match calls.get_user_env().await {
+            Ok(env) => json(StatusCode::OK, &json!(env)),
+            Err(e) => user_env_err(e),
+        };
+    }
+    let Some(bytes) = small_body(body, USER_ENV_BODY_MAX).await else {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "BODY_TOO_LARGE",
+            "Personal environment payload is too large.",
+        );
+    };
+    let Ok(req) = serde_json::from_slice::<magpie_api::user_env::PutUserEnvRequest>(&bytes) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Could not parse personal environment payload.",
+        );
+    };
+    match calls.put_user_env(&req).await {
+        Ok(env) => json(StatusCode::OK, &json!(env)),
+        Err(e) => user_env_err(e),
+    }
+}
+
+async fn user_env_revisions(app: &App, query: Option<&str>, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to view history.");
+    };
+    let limit = query
+        .and_then(|q| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix("limit="))
+                .and_then(|v| v.parse::<u32>().ok())
+        })
+        .map(|n| n.clamp(1, 100));
+    match calls
+        .list_user_env_revisions(&magpie_api::user_env::UserEnvRevisionsQuery { limit })
+        .await
+    {
+        Ok(res) => json(StatusCode::OK, &json!(res)),
+        Err(e) => user_env_err(e),
+    }
+}
+
+async fn user_env_revert(app: &App, body: Body, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "SIGNED_OUT",
+            "Sign in to revert instructions.",
+        );
+    };
+    let Some(bytes) = small_body(body, SMALL_BODY).await else {
+        return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid revert request.");
+    };
+    let Ok(req) = serde_json::from_slice::<magpie_api::user_env::RevertUserEnvRequest>(&bytes) else {
+        return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid revert request.");
+    };
+    match calls.revert_user_env(&req).await {
+        Ok(env) => json(StatusCode::OK, &json!(env)),
+        Err(e) => user_env_err(e),
     }
 }
 

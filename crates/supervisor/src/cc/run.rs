@@ -2404,6 +2404,19 @@ impl Driver {
         let env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
+        if !descriptor.claude.personal_skills.is_empty() {
+            let pskills = descriptor.claude.personal_skills.clone();
+            let pdir = self.cfg.claude_dir.parent().map_or_else(
+                || PathBuf::from(managed::PERSONAL_SKILLS_DIR),
+                |h| h.join(".personal-skills"),
+            );
+            if let Err(e) = tokio::task::spawn_blocking(move || managed::write_personal_skills(&pdir, &pskills))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+            {
+                tracing::warn!(error = %e, "failed to write personal skills");
+            }
+        }
         let extra_context = managed::overridable_context(
             descriptor.claude.personal_claude_md.as_deref(),
             &descriptor.claude.personal_skills,

@@ -46,9 +46,19 @@ pub fn identify(core: &Core, ctx: &Ctx) -> Result<(SandboxIdentity, Entry), ApiE
     Ok((id, e))
 }
 
-/// The descriptor of a live entry (3.7.1).
+/// The descriptor of a live entry (3.7.1) without personal environment overrides.
 #[must_use]
 pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
+    descriptor_with_user_env(core, e, None)
+}
+
+/// The descriptor of a live entry (3.7.1), enriched with the person's Personal Environment when available.
+#[must_use]
+pub fn descriptor_with_user_env(
+    core: &Core,
+    e: &Entry,
+    user_env: Option<&magpie_api::user_env::UserEnv>,
+) -> Option<SandboxSelf> {
     let cfg = &core.cfg;
     let s = cfg.sandbox();
     let kid = u32::try_from(e.token_kid?).ok()?;
@@ -64,6 +74,18 @@ pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
         },
     )?;
     let env: BTreeMap<String, String> = s.env.iter().map(|(k, v)| (k.clone(), cfg.fill(v, &token))).collect();
+    let personal_claude_md = user_env
+        .map(|u| u.claude_md.as_str())
+        .filter(|md| !md.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let personal_skills: BTreeMap<String, String> = user_env
+        .map(|u| {
+            u.skills
+                .iter()
+                .map(|(name, body)| (format!("{name}/SKILL.md"), body.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     let d = SandboxSelf {
         sandbox: SelfSandbox {
             id: e.id,
@@ -83,8 +105,8 @@ pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
             // YYC loads only the managed files (Deyao, 2026-11-11)
             project_settings: false,
             compact_at_images: s.compact_at_images,
-            personal_claude_md: None,
-            personal_skills: BTreeMap::new(),
+            personal_claude_md,
+            personal_skills,
         },
         title: Title {
             system: cfg.title_system.clone(),
@@ -134,13 +156,49 @@ pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
     Some(d.with_etag())
 }
 
+const USER_ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn fetch_user_env(core: &Core, person: &str) -> Option<magpie_api::user_env::UserEnv> {
+    if !core.cfg.file.ops.chat {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let stale = {
+        let map = core
+            .user_env_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, cached)) = map.get(person) {
+            if now.duration_since(*at) < USER_ENV_CACHE_TTL {
+                return Some(cached.clone());
+            }
+            Some(cached.clone())
+        } else {
+            None
+        }
+    };
+    match core.ops.up.magpie.service(None).hermit_user_env(person).await {
+        Ok(env) => {
+            let mut map = core
+                .user_env_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(person.to_owned(), (std::time::Instant::now(), env.clone()));
+            Some(env)
+        }
+        Err(_) => stale,
+    }
+}
+
 /// `GET /v1/sandbox/self`.
 ///
 /// # Errors
 /// 404 `no_sandbox`; 503 when the row's key is not loaded.
-pub fn sandbox_self(core: &Core, ctx: &Ctx, if_none_match: Option<&str>) -> Result<SelfAnswer, ApiError> {
+pub async fn sandbox_self(core: &Core, ctx: &Ctx, if_none_match: Option<&str>) -> Result<SelfAnswer, ApiError> {
     let (_, e) = identify(core, ctx)?;
-    let d = descriptor(core, &e).ok_or_else(|| ApiError::unavailable("the sandbox's token key is not loaded", 5))?;
+    let user_env = fetch_user_env(core, &e.person).await;
+    let d = descriptor_with_user_env(core, &e, user_env.as_ref())
+        .ok_or_else(|| ApiError::unavailable("the sandbox's token key is not loaded", 5))?;
     if if_none_match.is_some_and(|v| v.split(',').any(|t| t.trim() == d.etag || t.trim() == "*")) {
         return Ok(SelfAnswer::NotModified { etag: d.etag });
     }
