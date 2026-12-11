@@ -255,7 +255,14 @@ async fn put_once(
         i64::from(s.max_lifetime_hours) * 3_600_000,
         i64::from(s.lifetime_grace_minutes) * 60_000,
     );
-    let (cpu, memory) = (s.cpu, i64::try_from(cfg.memory_bytes).unwrap_or(i64::MAX));
+    let prof = s.profile_for(person);
+    let cpu = prof.and_then(|p| p.cpu).unwrap_or(s.cpu);
+    let mem_bytes = prof
+        .and_then(|p| p.memory.as_deref())
+        .and_then(crate::config::parse_quantity)
+        .filter(|&m| m > 0)
+        .unwrap_or(cfg.memory_bytes);
+    let memory = i64::try_from(mem_bytes).unwrap_or(i64::MAX);
     let kid = i16::try_from(core.keys.newest()).unwrap_or(i16::MAX);
     let owner = person.to_owned();
     // the image this start creates is fixed here, whichever replica drives it (migration 0004);

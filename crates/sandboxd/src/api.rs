@@ -450,6 +450,12 @@ fn route(app: &App, req: &Req, w: &mut W, sc: &mut Scratch) -> Res<u16> {
             st.write(w);
             return Ok(200);
         }
+        if np == 4 && parts[3] == "checkpoint" && m == "POST" {
+            let t = crate::freeze::Transfer::parse(body_obj(req)?)?;
+            let st = app.sbx.checkpoint(name, &t, sc)?;
+            st.write(w);
+            return Ok(200);
+        }
         if np == 4 && parts[3] == "thaw" && m == "POST" {
             let (mut spec_obj, mut frozen_obj): (&[u8], &[u8]) = (b"", b"");
             json::object::<Error>(body_obj(req)?, |k, v| {

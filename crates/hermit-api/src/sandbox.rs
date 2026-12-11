@@ -56,6 +56,10 @@ pub enum SandboxPhase {
     Image,
     Creating,
     Supervisor,
+    /// A live sandbox is transiently migrating to another host (Pause > 1 s UI indicator).
+    Migrating,
+    /// A frozen sandbox represents a Tier-4 generational rollback after sudden host loss.
+    Rollback,
     #[serde(other)]
     Unknown,
 }
@@ -69,6 +73,8 @@ wire_enum!(SandboxPhase {
     Image => "image",
     Creating => "creating",
     Supervisor => "supervisor",
+    Migrating => "migrating",
+    Rollback => "rollback",
 });
 
 /// Why a sandbox ended (hermit 13.13): one enum for hermit's feed, the ops page and the supervisor's release call.

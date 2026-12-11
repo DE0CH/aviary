@@ -131,6 +131,8 @@ pub struct Gvisor {
     pub(crate) long_pauses: prometheus_client::metrics::counter::Counter,
     /// Prometheus error counter for Tier-4 generational rollbacks after sudden host loss.
     pub(crate) rollbacks: prometheus_client::metrics::counter::Counter,
+    /// Sandboxes currently taking a background generational checkpoint (max 2 concurrent).
+    pub(crate) in_flight_checkpoints: Arc<Mutex<HashSet<Uuid>>>,
 }
 
 impl std::fmt::Debug for Gvisor {
@@ -174,6 +176,7 @@ impl Gvisor {
             spot_cooldowns: Mutex::default(),
             long_pauses: long_pauses_counter(),
             rollbacks: rollbacks_counter(),
+            in_flight_checkpoints: Arc::default(),
         }
     }
 

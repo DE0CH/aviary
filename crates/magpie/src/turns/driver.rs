@@ -186,7 +186,7 @@ pub async fn record_sandbox(
 ) -> Result<()> {
     let version = i64::try_from(version).unwrap_or(i64::MAX);
     let phase = phase
-        .filter(|_| state == SandboxState::Starting)
+        .filter(|p| state == SandboxState::Starting || *p == HermitPhase::Migrating || *p == HermitPhase::Rollback)
         .map(HermitPhase::as_str);
     let frozen_json = if state == SandboxState::Frozen {
         frozen.and_then(|f| serde_json::to_value(f).ok())
@@ -224,20 +224,49 @@ pub async fn record_sandbox(
         let before = waiting_for(old_state.as_deref(), old_phase.as_deref());
         let after = waiting_for(Some(state.as_str()), phase);
         let mut upserted = false;
-        // a sandbox past starting ends the chip itself (ready, or gone)
-        if before != after && shown && state == SandboxState::Starting {
-            changes::emit(
-                tx,
-                &person,
-                conversation,
-                &ChangeBody::Sandbox {
-                    state: SandboxPhase::Preparing,
-                    waiting: after,
-                },
-            )
-            .await?;
-            changes::upserted(tx, &person, conversation).await?;
-            upserted = true;
+        // a sandbox past starting ends the chip itself (ready, or gone); live migrations transiently show and clear
+        // the migrating chip ("Moving to a new host…") without leaving any permanent marker.
+        if before != after {
+            if after == Some(SandboxWaiting::Migrating) {
+                changes::emit(
+                    tx,
+                    &person,
+                    conversation,
+                    &ChangeBody::Sandbox {
+                        state: SandboxPhase::Preparing,
+                        waiting: Some(SandboxWaiting::Migrating),
+                    },
+                )
+                .await?;
+                changes::upserted(tx, &person, conversation).await?;
+                upserted = true;
+            } else if before == Some(SandboxWaiting::Migrating) && !shown {
+                changes::emit(
+                    tx,
+                    &person,
+                    conversation,
+                    &ChangeBody::Sandbox {
+                        state: SandboxPhase::Ready,
+                        waiting: None,
+                    },
+                )
+                .await?;
+                changes::upserted(tx, &person, conversation).await?;
+                upserted = true;
+            } else if shown && state == SandboxState::Starting {
+                changes::emit(
+                    tx,
+                    &person,
+                    conversation,
+                    &ChangeBody::Sandbox {
+                        state: SandboxPhase::Preparing,
+                        waiting: after,
+                    },
+                )
+                .await?;
+                changes::upserted(tx, &person, conversation).await?;
+                upserted = true;
+            }
         }
         let frozen_changed = (old_state.as_deref() == Some("frozen")) != (state == SandboxState::Frozen)
             || (state == SandboxState::Frozen && old_frozen != frozen_json);
@@ -248,12 +277,17 @@ pub async fn record_sandbox(
     Ok(())
 }
 
-/// What a preparing sandbox waits for, from hermit's view of it as recorded (`hermit_state`, `hermit_phase`): its
-/// person's approval while hermit says the start is in phase `approval`; nothing to say otherwise.
+/// What a preparing or migrating sandbox waits for, from hermit's view of it as recorded (`hermit_state`,
+/// `hermit_phase`): approval outside the chat, transient host migration, or nothing.
 #[must_use]
 pub fn waiting_for(state: Option<&str>, phase: Option<&str>) -> Option<SandboxWaiting> {
-    (state == Some(SandboxState::Starting.as_str()) && phase == Some(HermitPhase::Approval.as_str()))
-        .then_some(SandboxWaiting::Approval)
+    if state == Some(SandboxState::Starting.as_str()) && phase == Some(HermitPhase::Approval.as_str()) {
+        Some(SandboxWaiting::Approval)
+    } else if state == Some(SandboxState::Ready.as_str()) && phase == Some(HermitPhase::Migrating.as_str()) {
+        Some(SandboxWaiting::Migrating)
+    } else {
+        None
+    }
 }
 
 /// What the conversation's preparing sandbox waits for ([`waiting_for`] on its recorded view).

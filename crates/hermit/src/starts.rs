@@ -162,7 +162,11 @@ impl Start {
                 SandboxPhase::Capacity => self.capacity(&row).await,
                 SandboxPhase::Workspace => self.workspace(&row).await,
                 // this hermit never waits for an approval: a row in one (none is ever written) is placed as an unknown one is
-                SandboxPhase::Placing | SandboxPhase::Approval | SandboxPhase::Unknown => self.placing(&row).await,
+                SandboxPhase::Placing
+                | SandboxPhase::Approval
+                | SandboxPhase::Migrating
+                | SandboxPhase::Rollback
+                | SandboxPhase::Unknown => self.placing(&row).await,
                 SandboxPhase::Host => self.host(&row).await,
                 SandboxPhase::Image => self.image(&row).await,
                 SandboxPhase::Creating => self.creating(&row).await,
@@ -575,6 +579,7 @@ impl Start {
             ));
         };
         let s = self.core.cfg.sandbox();
+        let prof = s.profile_for(&row.person);
         let spec = CreateSpec {
             name: row.name.clone(),
             sandbox_id: row.id,
@@ -588,7 +593,7 @@ impl Start {
             env,
             cpu: row.cpu,
             memory_bytes: u64::try_from(row.memory_bytes).unwrap_or(0),
-            pids: s.pids,
+            pids: prof.and_then(|p| p.pids).unwrap_or(s.pids),
             open_files: s.open_files,
             workspace: row.conversation_id,
             project: row.project_id,

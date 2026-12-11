@@ -5,6 +5,7 @@ import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
 import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
 import { isOomRestartMessage, OomRestartDivider } from "@/yyc/oom-restart-divider";
+import { parseRollbackMessage, RollbackDivider } from "@/yyc/rollback-divider";
 import { EaseHeight } from "@/components/ui/ease-height";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
 import { withLeaving, type Shown } from "@/components/ui/ease-height-motion";
@@ -1207,12 +1208,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           case "tool_call":
             return renderToolCallItem(layoutItem, item, expandedGroups);
 
-          case "notification":
-            return item.sourceType === "error" && isOomRestartMessage(item.message) ? (
-              <OomRestartDivider />
-            ) : (
-              <Notification level={item.level} message={item.message} />
-            );
+          case "notification": {
+            if (item.sourceType === "error") {
+              if (isOomRestartMessage(item.message)) {
+                return <OomRestartDivider />;
+              }
+              const rb = parseRollbackMessage(item.message);
+              if (rb) {
+                return <RollbackDivider takenAt={rb.takenAt} />;
+              }
+            }
+            return <Notification level={item.level} message={item.message} />;
+          }
 
           case "todo_list":
             return item.hideInline ? null : (

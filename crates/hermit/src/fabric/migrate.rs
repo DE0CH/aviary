@@ -503,6 +503,7 @@ async fn clear_intent(
                 &[&kind_s, &host, &id, &data],
             )
             .await?;
+            let _ = db::bump(t, id).await?;
         }
         Ok(n)
     })

@@ -240,6 +240,8 @@ pub enum SandboxPhase {
 pub enum SandboxWaiting {
     /// Its person's approval outside the chat (hermit's phase `approval`).
     Approval,
+    /// A live sandbox is transiently migrating to another host (Pause > 1 s UI indicator).
+    Migrating,
     /// A value this build does not know (the chip then says it is being prepared).
     #[serde(other)]
     Unknown,
@@ -251,6 +253,7 @@ impl SandboxWaiting {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Approval => "approval",
+            Self::Migrating => "migrating",
             Self::Unknown => "unknown",
         }
     }

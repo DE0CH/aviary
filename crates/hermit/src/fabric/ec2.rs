@@ -51,7 +51,15 @@ pub struct LaunchOverrides<'a> {
     pub instance_type: Option<&'a str>,
 }
 
-/// The three calls hermit makes.
+/// Result of a stateless `CreateFleet(Type = instant)` call: the launched instance plus the subnet & type AWS picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FleetInstance {
+    pub instance: Instance,
+    pub subnet_id: Option<String>,
+    pub instance_type: Option<String>,
+}
+
+/// The calls hermit makes to EC2 and S3/STS.
 pub trait Ec2: Send + Sync + 'static {
     /// `RunInstances` with launch template `template` (`$Default`), `MinCount = MaxCount = 1`, the user data (plain
     /// text; encoded here) and `tags` on the instance and its volume. When `spot` is true, requests a one-time EC2
@@ -73,6 +81,23 @@ pub trait Ec2: Send + Sync + 'static {
         _overrides: LaunchOverrides<'a>,
     ) -> Fut<'a, Result<Instance, Ec2Error>> {
         self.run_instance(template, user_data, tags, spot)
+    }
+    /// Stateless `CreateFleet(Type = instant)` evaluating all `(subnet, instance_type)` candidates in a single
+    /// synchronous API call (`price-capacity-optimized` for Spot, `lowest-price` for On-Demand).
+    fn create_fleet_instant<'a>(
+        &'a self,
+        _template: &'a str,
+        _user_data: &'a str,
+        _tags: &'a [(String, String)],
+        _spot: bool,
+        _candidates: &'a [(&'a str, Option<&'a str>)],
+    ) -> Fut<'a, Result<FleetInstance, Ec2Error>> {
+        Box::pin(async {
+            Err(Ec2Error {
+                code: "not_supported".into(),
+                message: "CreateFleet not supported by this Ec2 impl".into(),
+            })
+        })
     }
     /// Pre-deploy `$0` validation: runs `RunInstances` with `DryRun = true` using the exact same request builder as
     /// [`Ec2::run_instance_with`]. Succeeds only on `DryRunOperation` (or `Ok`); rejects parameter/IAM errors.
@@ -444,6 +469,114 @@ impl Ec2 for Aws {
                     }
                 }
             }
+        })
+    }
+
+    fn create_fleet_instant<'a>(
+        &'a self,
+        template: &'a str,
+        user_data: &'a str,
+        tags: &'a [(String, String)],
+        spot: bool,
+        candidates: &'a [(&'a str, Option<&'a str>)],
+    ) -> Fut<'a, Result<FleetInstance, Ec2Error>> {
+        Box::pin(async move {
+            use aws_sdk_ec2::types::{
+                DefaultTargetCapacityType, FleetLaunchTemplateConfigRequest, FleetLaunchTemplateOverridesRequest,
+                FleetLaunchTemplateSpecificationRequest, FleetOnDemandAllocationStrategy, FleetType, InstanceType,
+                OnDemandOptionsRequest, ResourceType, SpotAllocationStrategy, SpotOptionsRequest, Tag,
+                TagSpecification, TargetCapacitySpecificationRequest,
+            };
+            let tagged = |rt: ResourceType| {
+                tags.iter()
+                    .fold(TagSpecification::builder().resource_type(rt), |b, (k, v)| {
+                        b.tags(Tag::builder().key(k).value(v).build())
+                    })
+                    .build()
+            };
+            let overrides: Vec<FleetLaunchTemplateOverridesRequest> = candidates
+                .iter()
+                .map(|&(sub, ity)| {
+                    let mut b = FleetLaunchTemplateOverridesRequest::builder();
+                    if !sub.is_empty() {
+                        b = b.subnet_id(sub);
+                    }
+                    if let Some(ty) = ity
+                        && !ty.is_empty()
+                    {
+                        b = b.instance_type(InstanceType::from(ty));
+                    }
+                    b.build()
+                })
+                .collect();
+            let lt_spec = FleetLaunchTemplateSpecificationRequest::builder()
+                .launch_template_name(template)
+                .version("$Default")
+                .launch_template_specification_user_data(STANDARD.encode(user_data))
+                .build();
+            let lt_cfg = FleetLaunchTemplateConfigRequest::builder()
+                .launch_template_specification(lt_spec)
+                .set_overrides(Some(overrides))
+                .build();
+            let target = TargetCapacitySpecificationRequest::builder()
+                .total_target_capacity(1)
+                .default_target_capacity_type(if spot {
+                    DefaultTargetCapacityType::Spot
+                } else {
+                    DefaultTargetCapacityType::OnDemand
+                })
+                .build();
+            let mut req = self
+                .client
+                .create_fleet()
+                .r#type(FleetType::Instant)
+                .launch_template_configs(lt_cfg)
+                .target_capacity_specification(target)
+                .tag_specifications(tagged(ResourceType::Instance))
+                .tag_specifications(tagged(ResourceType::Volume));
+            if spot {
+                req = req.spot_options(
+                    SpotOptionsRequest::builder()
+                        .allocation_strategy(SpotAllocationStrategy::PriceCapacityOptimized)
+                        .build(),
+                );
+            } else {
+                req = req.on_demand_options(
+                    OnDemandOptionsRequest::builder()
+                        .allocation_strategy(FleetOnDemandAllocationStrategy::LowestPrice)
+                        .build(),
+                );
+            }
+            let out = req.send().await.map_err(|e| sdk_error(&e))?;
+            if let Some(fi) = out.instances().first()
+                && let Some(id) = fi.instance_ids().first()
+                && !id.is_empty()
+            {
+                let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
+                return Ok(FleetInstance {
+                    instance: Instance {
+                        id: id.clone(),
+                        state: "pending".into(),
+                        private_ip: None,
+                        launched_ms: now_ms,
+                    },
+                    subnet_id: fi.subnet_id().map(ToOwned::to_owned),
+                    instance_type: fi.instance_type().map(|t| t.as_str().to_owned()),
+                });
+            }
+            if let Some(err) = out.errors().first() {
+                return Err(Ec2Error {
+                    code: err.error_code().unwrap_or("CreateFleetError").to_owned(),
+                    message: err
+                        .error_message()
+                        .unwrap_or("CreateFleet launched no instance")
+                        .to_owned(),
+                });
+            }
+            Err(Ec2Error {
+                code: "InsufficientInstanceCapacity".into(),
+                message: "CreateFleet answered no instance".into(),
+            })
         })
     }
 

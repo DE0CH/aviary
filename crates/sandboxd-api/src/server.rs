@@ -92,6 +92,11 @@ pub trait Server: Send + Sync + 'static {
         let _ = (name, frozen);
         async { Err(ApiError::new(501, "freezing is not supported here")) }
     }
+    /// `POST /v1/sandboxes/{name}/checkpoint`. A server that cannot checkpoint answers 501.
+    fn checkpoint(&self, name: String, frozen: Frozen) -> impl Future<Output = Answer<FreezeResult>> + Send {
+        let _ = (name, frozen);
+        async { Err(ApiError::new(501, "checkpointing is not supported here")) }
+    }
     /// `POST /v1/sandboxes/{name}/thaw` (the router has checked `req.spec.name == name`). 501 where unsupported.
     fn thaw(&self, req: ThawRequest) -> impl Future<Output = Answer<Listed>> + Send {
         let _ = req;
@@ -345,6 +350,16 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
                  Path(name): Path<String>,
                  b: Body| async move {
                     s.freeze(name_ok(name)?, body::<Frozen>(b)?).await.map(Json)
+                },
+            ),
+        )
+        .route(
+            routes::SANDBOX_CHECKPOINT,
+            post(
+                |State(s): State<Arc<S>>,
+                 Path(name): Path<String>,
+                 b: Body| async move {
+                    s.checkpoint(name_ok(name)?, body::<Frozen>(b)?).await.map(Json)
                 },
             ),
         )

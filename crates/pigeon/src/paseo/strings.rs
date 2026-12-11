@@ -168,6 +168,10 @@ impl Locale {
                 "這個對話的電腦在回覆途中停止了，回覆未能完成。請再試一次。",
                 "The computer for this conversation stopped during the reply, so it is incomplete. Please try again.",
             ),
+            C::SandboxRollback => self.pick(
+                "主機中斷 — 已回復至先前檢查點。",
+                "Host interrupted — rolled back to checkpoint.",
+            ),
             C::RunExited | C::RunError | C::Internal => {
                 self.pick("這次回覆失敗，請再試一次。", "The reply failed. Please try again.")
             }
@@ -222,7 +226,7 @@ impl Locale {
     #[must_use]
     pub fn error_sentence(self, e: &ErrorInfo) -> String {
         match &e.code {
-            DataCode::ModelBudget if !e.message.trim().is_empty() => e.message.clone(),
+            DataCode::ModelBudget | DataCode::SandboxRollback if !e.message.trim().is_empty() => e.message.clone(),
             DataCode::ModelSafeguards | DataCode::ModelUsageLimit if !e.message.trim().is_empty() => {
                 let sentence = self.code_sentence(&e.code).unwrap_or_default();
                 format!("{sentence}\n\n{}", e.message.trim())
@@ -258,6 +262,7 @@ mod tests {
             DataCode::SandboxFailed,
             DataCode::SandboxTimeout,
             DataCode::SandboxLost,
+            DataCode::SandboxRollback,
             DataCode::RunExited,
             DataCode::RunError,
             DataCode::RunOom,

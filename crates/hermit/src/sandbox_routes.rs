@@ -91,17 +91,36 @@ pub fn descriptor(core: &Core, e: &Entry) -> Option<SandboxSelf> {
         },
         env,
         env_private: Vec::new(),
-        resources: Resources {
-            memory_bytes: cfg.memory_bytes,
-            cpus: cfg.cpus(),
-            pids: s.pids,
-            tmp_bytes: cfg.tmp_bytes,
-            open_files: s.open_files,
-            workspace: WorkspaceResources {
-                path: "/workspace".into(),
-                quota_bytes: cfg.workspace_quota_bytes,
-                quota_inodes: s.workspace.quota_inodes,
-            },
+        resources: {
+            let prof = s.profile_for(&e.person);
+            let mem_bytes = prof
+                .and_then(|p| p.memory.as_deref())
+                .and_then(crate::config::parse_quantity)
+                .filter(|&m| m > 0)
+                .unwrap_or(cfg.memory_bytes);
+            let cpus = prof.and_then(|p| p.cpu).map_or_else(
+                || cfg.cpus(),
+                |c| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let n = c.ceil() as u32;
+                    n.max(1)
+                },
+            );
+            let workspace_quota_bytes = prof
+                .and_then(|p| p.workspace_quota_gib)
+                .map_or(cfg.workspace_quota_bytes, |g| u64::from(g) << 30);
+            Resources {
+                memory_bytes: mem_bytes,
+                cpus,
+                pids: prof.and_then(|p| p.pids).unwrap_or(s.pids),
+                tmp_bytes: cfg.tmp_bytes,
+                open_files: s.open_files,
+                workspace: WorkspaceResources {
+                    path: "/workspace".into(),
+                    quota_bytes: workspace_quota_bytes,
+                    quota_inodes: s.workspace.quota_inodes,
+                },
+            }
         },
         lifecycle: Lifecycle {
             activity_every_seconds: s.activity_every_seconds,

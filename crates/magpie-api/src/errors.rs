@@ -277,6 +277,7 @@ open_enum! {
         SandboxUnreachable = "sandbox.unreachable",
         /// The sandbox died or was released mid-turn.
         SandboxLost = "sandbox.lost",
+        SandboxRollback = "sandbox.rollback",
         /// Claude Code exited abnormally (`message` carries the exit code).
         RunExited = "run.exited",
         /// The supervisor's memory guard killed Claude Code.

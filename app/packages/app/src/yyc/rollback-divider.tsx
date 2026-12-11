@@ -3,6 +3,20 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 
+const ROLLBACK_PATTERN =
+  /(?:rolled back to checkpoint|sandbox\.rollback|已回復至先前檢查點)(?:\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?))?/i;
+
+/**
+ * Recognizes Tier-4 generational rollback notifications from pigeon/magpie and extracts the optional
+ * ISO-8601 checkpoint timestamp so `RollbackDivider` can render the user's local `HH:MM`.
+ */
+export function parseRollbackMessage(message: string | null | undefined): { matched: true; takenAt: string | null } | null {
+  if (!message) return null;
+  const m = ROLLBACK_PATTERN.exec(message);
+  if (!m) return null;
+  return { matched: true, takenAt: m[1] ?? null };
+}
+
 /** Formats an ISO-8601 checkpoint timestamp as local `HH:MM`, or `null` if invalid/absent. */
 export function formatRollbackTime(iso: string | null | undefined): string | null {
   if (!iso) return null;

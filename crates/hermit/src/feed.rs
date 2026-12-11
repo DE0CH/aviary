@@ -129,6 +129,18 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
     let phase: Option<String> = r.try_get("phase")?;
     let version: i32 = r.try_get("version")?;
     let release: Option<serde_json::Value> = r.try_get("release")?;
+    let frozen_val: Option<serde_json::Value> = r.try_get("frozen").ok().flatten();
+    let parsed_phase = phase.and_then(wire);
+    let rollback_since = if parsed_phase == Some(hermit_api::sandbox::SandboxPhase::Rollback) {
+        frozen_val
+            .and_then(|v| serde_json::from_value::<crate::db::Frozen>(v).ok())
+            .and_then(|f| f.rollback_taken_at)
+            .and_then(|s| OffsetDateTime::parse(&s, &time::format_description::well_known::Rfc3339).ok())
+            .map(Timestamp::from)
+            .or_else(|| Some(Timestamp::from(at)))
+    } else {
+        None
+    };
     Ok(SandboxEvent {
         seq: u64::try_from(seq).unwrap_or(0),
         at: Timestamp::from(at),
@@ -136,12 +148,12 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
         conversation_id: r.try_get("conversation_id")?,
         person: r.try_get("person")?,
         state: wire(state).unwrap_or(SandboxState::Unknown),
-        phase: phase.and_then(wire),
+        phase: parsed_phase,
         version: u64::try_from(version).unwrap_or(0),
         busy: r.try_get("busy")?,
         release: release.and_then(|v| serde_json::from_value::<Release>(v).ok()),
         frozen_until: None,
-        frozen_since: None,
+        frozen_since: rollback_since,
         frozen_detail: None,
         frozen_phase: None,
         frozen_waking_since: None,
@@ -199,7 +211,9 @@ pub async fn events(core: &Arc<Core>, q: SandboxEventsQuery) -> Result<SandboxEv
         let c = core.pool.get().await.or_503()?;
         let rows = c
             .query(
-                "select * from sandbox_events where seq > $1 order by seq limit $2",
+                "select e.*, s.frozen from sandbox_events e
+                 left join sandboxes s on s.id = e.sandbox_id
+                 where e.seq > $1 order by e.seq limit $2",
                 &[&after_i, &i64::from(limit)],
             )
             .await

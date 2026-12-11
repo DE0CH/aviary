@@ -396,7 +396,16 @@ jobs:
           # fabric-aws (crates/fabric-aws, which replaced fabric/aws/infra.sh), built from this commit
           rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
           fa=target/release/fabric-aws
-          if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then "$fa" --config "$cfg" publish-image; fi
+          if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then
+            "$fa" --config "$cfg" publish-image
+            bucket=$(jq -r '.fabric.aws.imageBucket' "$cfg")
+            region=$(jq -r '.fabric.aws.region' "$cfg")
+            cur=$(jq -r '.sandbox.image' "$cfg" | sed -n 's/.*@sha256://p')
+            EXTRA_IMAGE_DIGESTS=$(aws s3api list-objects-v2 --region "$region" --bucket "$bucket" --prefix "images/" \
+              --query "reverse(sort_by(Contents[?ends_with(Key, '.tar.zst')], &LastModified))[].Key" --output text 2>/dev/null \
+              | tr '\t' '\n' | sed -E 's|^images/([0-9a-f]{64})\.tar\.zst$|\1|; t; d' | grep -vxF "$cur" | head -n 2 | paste -sd, - || true)
+            export EXTRA_IMAGE_DIGESTS
+          fi
           "$fa" --config "$cfg" sync --host-dir fabric/host
           "$fa" --config "$cfg" check
           "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"

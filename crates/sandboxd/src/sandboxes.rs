@@ -1100,6 +1100,148 @@ impl Sandboxes {
         Ok(st)
     }
 
+    /// `POST …/checkpoint`: non-destructive atomic snapshot of RAM + scratch image to `t` while keeping the sandbox
+    /// running. Pauses the container briefly to capture a byte-consistent RAM stream and sparse local copy of its
+    /// scratch ext4 image, immediately resumes the container, then uploads the scratch copy in the background.
+    pub fn checkpoint(&self, name: &str, t: &crate::freeze::Transfer, sc: &mut Scratch) -> Res<FreezeStats> {
+        struct ResumeGuard<'a> {
+            name: &'a str,
+            armed: bool,
+        }
+        impl Drop for ResumeGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut a = [""; 40];
+                    if let Ok(argv) = runsc::argv(&mut a, &["resume", self.name]) {
+                        quiet(argv);
+                    }
+                }
+            }
+        }
+        let lk = self.lock(name)?;
+        let e = match self.get(name) {
+            Some(e) if e.state == RUNNING && !e.paused => e,
+            _ => return Err(err!(404, "{name} is not running here")),
+        };
+        if e.orphan || e.sending {
+            return Err(err!(409, "a send of {name} runs here"));
+        }
+        self.set_sending(&lk, true);
+        let _sending = Sending { s: self, lk: &lk };
+        let t0 = mono_ms();
+        let port_lease = self.alloc_port()?;
+        let sink_port = port_lease.port + RESTORE_PORT_OFFSET;
+        let mut sink_at: Str<32> = Str::new();
+        let _ = write!(sink_at, "127.0.0.1:{sink_port}");
+        let aws_env = t.aws_env();
+        let aws: [&str; 4] = [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str()];
+        let seal_env = t.seal_env();
+
+        let ckpt_dir = path!("/var/lib/sbx/scratch/.ckpt");
+        let _ = crate::util::mkdir(ckpt_dir.as_str(), 0o700);
+        let img = crate::storage::scratch_img(name);
+        let file = img.as_str().rsplit('/').next().unwrap_or("");
+        let mut ckpt_img: Str<256> = Str::new();
+        let _ = write!(ckpt_img, "{}/{file}", ckpt_dir.as_str());
+        crate::util::remove_file(ckpt_img.as_str());
+
+        let mem = proc::start_pipeline(&[
+            (&["/proc/self/exe", "stream-sink", sink_at.as_str(), RELAY_TIMEOUT], &[]),
+            (&["/proc/self/exe", "seal"], &[seal_env.as_str()]),
+            (&["/proc/self/exe", "s3-put", t.object.as_str()], &aws),
+        ])?;
+        let listen_until = mono_ms() + 5_000;
+        while !listening(sink_port) {
+            if mono_ms() >= listen_until {
+                mem.abort();
+                return Err(err!(409, "checkpoint stream-sink did not start listening on {sink_at}"));
+            }
+            crate::util::sleep_ms(20);
+        }
+
+        let mut a = [""; 40];
+        let pause_argv = runsc::argv(&mut a, &["pause", name])?;
+        let po = run(pause_argv, sc.small, 30_000)?;
+        if po.code != 0 {
+            mem.abort();
+            return Err(err!(409, "checkpoint pause failed: {}", tail_chars(po.err.as_str().trim(), 200)));
+        }
+        let mut guard = ResumeGuard { name, armed: true };
+
+        // Flush mounted scratch filesystem buffers and take a sparse local copy while RAM is paused.
+        let sd = crate::storage::scratch_dir(name);
+        quiet(&["sync", "-f", sd.as_str()]);
+        let cp = run(&["cp", "--reflink=auto", "--sparse=always", img.as_str(), ckpt_img.as_str()], sc.small, 60_000)?;
+        if cp.code != 0 {
+            mem.abort();
+            crate::util::remove_file(ckpt_img.as_str());
+            return Err(err!(409, "checkpoint scratch copy failed: {}", tail_chars(cp.err.as_str().trim(), 200)));
+        }
+
+        // Checkpoint the paused sandbox (runsc leaves a paused container paused).
+        let mut b = [""; 40];
+        let ckpt_argv = runsc::argv(
+            &mut b,
+            &[
+                "checkpoint",
+                "--migrate-to",
+                sink_at.as_str(),
+                "--migrate-downtime",
+                "300ms",
+                "--migrate-max-rounds",
+                "1",
+                name,
+            ],
+        )?;
+        let (co_code, co_err) = {
+            let co = run(ckpt_argv, sc.small, 5 * 60_000)?;
+            let mut err_buf: Str<256> = Str::new();
+            let _ = err_buf.push(tail_chars(co.err.as_str().trim(), 250));
+            (co.code, err_buf)
+        };
+
+        // Resume container immediately before finishing S3 uploads.
+        let mut c = [""; 40];
+        let resume_argv = runsc::argv(&mut c, &["resume", name])?;
+        let ro = run(resume_argv, sc.small, 30_000)?;
+        guard.armed = false;
+
+        if co_code != 0 || ro.code != 0 {
+            mem.abort();
+            crate::util::remove_file(ckpt_img.as_str());
+            let why = if co_code != 0 { co_err.as_str() } else { tail_chars(ro.err.as_str().trim(), 250) };
+            return Err(err!(409, "checkpoint failed: {why}"));
+        }
+        if let Err(x) = mem.finish(5 * 60_000) {
+            crate::util::remove_file(ckpt_img.as_str());
+            return Err(err!(409, "checkpoint memory upload failed: {}", tail_chars(x.msg.as_str(), 250)));
+        }
+        drop(port_lease);
+        let memory_ms = mono_ms() - t0;
+
+        let t1 = mono_ms();
+        let scratch_obj = t.scratch_object();
+        let up = proc::start_pipeline(&[
+            (&["tar", "--sparse", "-C", ckpt_dir.as_str(), "-cf", "-", file], &[]),
+            (&["/proc/self/exe", "seal"], &[seal_env.as_str()]),
+            (&["/proc/self/exe", "s3-put", scratch_obj.as_str()], &aws),
+        ])
+        .and_then(|p| p.finish(30 * 60_000));
+        crate::util::remove_file(ckpt_img.as_str());
+        if let Err(x) = up {
+            return Err(err!(409, "checkpoint scratch upload failed: {}", tail_chars(x.msg.as_str(), 250)));
+        }
+        let scratch_ms = mono_ms() - t1;
+        let st = FreezeStats { ms: mono_ms() - t0, memory_ms, scratch_ms };
+        Log::info("sandbox checkpointed")
+            .s("sandbox", name)
+            .n("ms", st.ms)
+            .n("memoryMs", memory_ms)
+            .n("scratchMs", scratch_ms)
+            .emit();
+        Ok(st)
+    }
+
     /// `POST …/thaw`: a frozen sandbox back, here: its scratch file first (`s3-get <object>.scratch | open | tar -x`), then its network, bundle and storage as for a create, then `runsc restore --migrate-listen` with the
     /// recorded memory replayed into it (`s3-get <object> | open | stream-source`). Nothing is left on a failure.
     pub fn thaw(&self, spec: &Spec, t: &crate::freeze::Transfer, sc: &mut Scratch) -> Res<()> {

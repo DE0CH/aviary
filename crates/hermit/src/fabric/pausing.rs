@@ -307,6 +307,191 @@ async fn evict(
     Ok(Done::Moved)
 }
 
+/// Allocates the S3 object prefix for generational checkpoint `gen` of sandbox `id`.
+#[must_use]
+pub fn checkpoint_object(id: Uuid, generation: i64) -> String {
+    format!("checkpoints/{id}/gen-{generation}-{}", Uuid::new_v4().simple())
+}
+
+/// Spawns non-blocking background generational checkpoints (Priority 1E Tier 4) for up to 2 `ready` sandboxes whose
+/// latest committed checkpoint is missing or older than `checkpoints.interval_seconds`.
+pub async fn schedule_checkpoints(
+    core: &Arc<Core>,
+    clients: &Clients,
+    ec2: Option<&Arc<dyn Ec2>>,
+    key: Option<&FreezeKey>,
+    in_flight: &Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
+) -> usize {
+    let Some(cp_cfg) = core.cfg.file.fabric.checkpoints.as_ref().filter(|c| c.enabled) else {
+        return 0;
+    };
+    let (Some(freeze_cfg), Some(ec2), Some(key)) = (&core.cfg.file.fabric.freeze, ec2, key) else {
+        return 0;
+    };
+    let interval_secs = i64::try_from(cp_cfg.interval_seconds.max(60)).unwrap_or(300);
+    let Ok(c) = core.pool.get().await else {
+        return 0;
+    };
+    let Ok(rows) = c
+        .query(
+            "select s.id, s.conversation_id, s.name, s.host,
+                    coalesce((select max(cp.gen) from sandbox_checkpoints cp where cp.sandbox_id = s.id), 0) as max_gen
+             from sandboxes s
+             where s.status = 'ready' and s.host is not null and s.migrating_to is null
+               and (s.task is null or s.task_until < now())
+               and coalesce(
+                     (select max(cp.taken_at) from sandbox_checkpoints cp where cp.sandbox_id = s.id),
+                     s.ready_at
+                   ) <= now() - ($1::bigint * interval '1 second')
+             order by s.ready_at asc
+             limit 4",
+            &[&interval_secs],
+        )
+        .await
+    else {
+        return 0;
+    };
+
+    let mut spawned = 0usize;
+    for r in rows {
+        let id: Uuid = match r.try_get(0) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let conversation_id: Uuid = match r.try_get(1) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let name: String = match r.try_get(2) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let host: String = match r.try_get(3) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let max_gen: i64 = r.try_get(4).unwrap_or(0);
+        {
+            let mut set = in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if set.len() >= 2 || set.contains(&id) {
+                continue;
+            }
+            set.insert(id);
+        }
+        let core = Arc::clone(core);
+        let clients = clients.clone();
+        let ec2 = Arc::clone(ec2);
+        let key = key.clone();
+        let bucket = freeze_cfg.bucket.clone();
+        let in_flight = Arc::clone(in_flight);
+        tokio::spawn(async move {
+            let res = run_one_checkpoint(
+                &core,
+                &clients,
+                ec2.as_ref(),
+                &key,
+                &bucket,
+                id,
+                conversation_id,
+                &name,
+                &host,
+                max_gen + 1,
+            )
+            .await;
+            if let Err(e) = res {
+                tracing::warn!(sandbox = %id, host = %host, error = %e, "background generational checkpoint skipped");
+            }
+            in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
+        });
+        spawned += 1;
+    }
+    spawned
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_one_checkpoint(
+    core: &Core,
+    clients: &Clients,
+    ec2: &dyn Ec2,
+    key: &FreezeKey,
+    bucket: &str,
+    id: Uuid,
+    conversation_id: Uuid,
+    name: &str,
+    host: &str,
+    next_gen: i64,
+) -> Result<(), String> {
+    let client = client_of(core, clients, host).await.map_err(|e| e.to_string())?;
+    let mut workspace_snapshot_ref = String::new();
+    if let Some((ws_bucket, ws_region)) = core.cfg.file.sandbox.storage.nvme_s3() {
+        let arch_key = crate::nvme_workspaces::workspace_archive_key(conversation_id);
+        let manifest_key = crate::nvme_workspaces::workspace_manifest_key(conversation_id);
+        let ws_creds = ec2
+            .object_credentials(ws_bucket, &[arch_key.clone(), manifest_key.clone()], true)
+            .await
+            .map_err(|e| format!("workspace creds: {e}"))?;
+        let ws_req = sandboxd_api::WorkspaceTransfer {
+            object: format!("s3://{ws_bucket}/{arch_key}"),
+            manifest_object: Some(format!("s3://{ws_bucket}/{manifest_key}")),
+            region: ws_region.unwrap_or(core.cfg.file.fabric.aws.region.as_str()).to_owned(),
+            access_key_id: ws_creds.access_key_id,
+            secret_access_key: ws_creds.secret_access_key,
+            session_token: ws_creds.session_token,
+        };
+        if client.workspace_sync(name, &ws_req).await.is_ok() {
+            workspace_snapshot_ref = format!("s3://{ws_bucket}/{arch_key}");
+        }
+    }
+    let object = checkpoint_object(id, next_gen);
+    let objs = objects(&object);
+    let creds = ec2
+        .object_credentials(bucket, &objs, true)
+        .await
+        .map_err(|e| format!("checkpoint creds: {e}"))?;
+    let (hex, sealed) = key.fresh(id).map_err(|e| e.to_string())?;
+    let req = sandboxd_api::Frozen {
+        object: format!("s3://{bucket}/{object}"),
+        region: core.cfg.file.fabric.aws.region.clone(),
+        access_key_id: creds.access_key_id,
+        secret_access_key: creds.secret_access_key,
+        session_token: creds.session_token,
+        key: hex,
+    };
+    let taken_at = OffsetDateTime::now_utc();
+    let stats = client.checkpoint(name, &req).await.map_err(|e| e.to_string())?;
+    let cp = db::CheckpointRow {
+        sandbox_id: id,
+        generation: next_gen,
+        taken_at,
+        bucket: bucket.to_owned(),
+        ram_object: object.clone(),
+        scratch_object: format!("{object}.scratch"),
+        workspace_snapshot_ref,
+        transcript_cursor: 0,
+        key_sealed: sealed,
+    };
+    let pruned = db::record_checkpoint(&core.pool, &cp)
+        .await
+        .map_err(|e| format!("record_checkpoint: {e}"))?;
+    for old in pruned {
+        let _ = ec2.delete_object(&old.bucket, &old.ram_object).await;
+        let _ = ec2.delete_object(&old.bucket, &old.scratch_object).await;
+    }
+    tracing::info!(
+        sandbox = %id,
+        host,
+        gen = next_gen,
+        ms = stats.ms,
+        memory_ms = stats.memory_ms,
+        scratch_ms = stats.scratch_ms,
+        "generational checkpoint committed"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

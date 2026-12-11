@@ -375,10 +375,40 @@ pub fn scratch_argv<'a>(src: &'a str, url: &'a str, last: bool) -> ([&'a str; 13
     (argv, n + 2)
 }
 
+/// Targeted stopped-phase `--checksum` pass for `MAP_SHARED`-prone files inside scratch (supervisor FUSE journal
+/// slots, SQLite `-shm`/`-wal`, journals) whose `mtime` may not advance on repeated dirty-page writes, without
+/// hashing multi-GiB static build/package caches during the stopped live-migration pause.
+pub fn scratch_mmap_checksum_argv<'a>(src: &'a str, url: &'a str) -> ([&'a str; 20], usize) {
+    let argv = [
+        "rsync",
+        "-aHAX",
+        "--numeric-ids",
+        "--checksum",
+        "--include=*/",
+        "--include=/upper/var/lib/supervisor/fuse-journal/**",
+        "--include=*-shm",
+        "--include=*-wal",
+        "--include=*.sqlite*",
+        "--include=*.db*",
+        "--include=*.journal",
+        "--exclude=*",
+        "--prune-empty-dirs",
+        "--stats",
+        "--timeout=120",
+        "--contimeout=10",
+        "--max-size=64m",
+        "--no-implied-dirs",
+        src,
+        url,
+    ];
+    (argv, argv.len())
+}
+
 /// Copies the sandbox's scratch filesystem to the destination's relay (`to` = its overlay host:port). `last`: the
-/// final delta while the sandbox is stopped (any error fails it; contents compared, `scratch_argv`); before that,
-/// files changing or vanishing under rsync (exit 23/24) are expected and the next round picks them up. overlayfs'
-/// work directory is not copied.
+/// final delta while the sandbox is stopped (fast `mtime`+size pass followed by a targeted `--checksum` pass over
+/// `MAP_SHARED`-prone journal/SQLite files so large 10-50 GiB caches stay well under the `<1s` pause budget);
+/// before that, files changing or vanishing under rsync (exit 23/24) are expected and the next round picks them up.
+/// overlayfs' work directory is not copied.
 pub fn sync_scratch(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<SyncStats> {
     let t0 = crate::util::mono_ms();
     let sd = scratch_dir(name);
@@ -388,7 +418,7 @@ pub fn sync_scratch(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<Syn
     if !(url.push("rsync://") && url.push(to) && url.push("/scratch/")) {
         return Err(Error::new(500, "rsync url too long"));
     }
-    let (a, n) = scratch_argv(src.as_str(), url.as_str(), last);
+    let (a, n) = scratch_argv(src.as_str(), url.as_str(), false);
     let argv = &a[..n];
     let o = crate::proc::run(argv, out, 15 * 60_000)?;
     let ok = o.code == 0 || (!last && (o.code == 23 || o.code == 24));
@@ -396,6 +426,17 @@ pub fn sync_scratch(name: &str, to: &str, last: bool, out: &mut [u8]) -> Res<Syn
         return Err(o.failure(argv));
     }
     let mut st = parse_stats(o.out_str());
+    if last {
+        let (ca, cn) = scratch_mmap_checksum_argv(src.as_str(), url.as_str());
+        let cargv = &ca[..cn];
+        let co = crate::proc::run(cargv, out, 5 * 60_000)?;
+        if co.code != 0 {
+            return Err(co.failure(cargv));
+        }
+        let cst = parse_stats(co.out_str());
+        st.files += cst.files;
+        st.bytes += cst.bytes;
+    }
     st.ms = crate::util::mono_ms() - t0;
     Ok(st)
 }
@@ -621,6 +662,12 @@ mod tests {
         let (a, n) = scratch_argv("/s/", "rsync://10.0.0.2:7100/scratch/", false);
         assert!(!a[..n].contains(&"--checksum"), "the live rounds keep the quick check");
         assert_eq!(&a[n - 2..n], &["/s/", "rsync://10.0.0.2:7100/scratch/"]);
+
+        let (ca, cn) = scratch_mmap_checksum_argv("/s/", "rsync://10.0.0.2:7100/scratch/");
+        assert!(ca[..cn].contains(&"--checksum"));
+        assert!(ca[..cn].contains(&"--include=/upper/var/lib/supervisor/fuse-journal/**"));
+        assert!(ca[..cn].contains(&"--include=*-shm"));
+        assert!(ca[..cn].contains(&"--exclude=*"));
     }
 
     #[test]

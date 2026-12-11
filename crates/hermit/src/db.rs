@@ -481,6 +481,12 @@ impl SandboxRow {
             state: self.status,
             phase: if self.status == SandboxState::Starting {
                 self.phase
+            } else if self.status == SandboxState::Ready && self.migrating_to.is_some() {
+                Some(SandboxPhase::Migrating)
+            } else if self.status == SandboxState::Frozen
+                && self.frozen.as_ref().is_some_and(|f| f.rollback_gen.is_some())
+            {
+                Some(SandboxPhase::Rollback)
             } else {
                 None
             },
@@ -569,6 +575,10 @@ pub async fn bump(t: &Tx<'_>, id: Uuid) -> Result<SandboxRow, aviary_pg::Error> 
     let release = row.release().and_then(|r| serde_json::to_value(r).ok());
     let phase = if row.status == SandboxState::Starting {
         row.phase.map(txt)
+    } else if row.status == SandboxState::Ready && row.migrating_to.is_some() {
+        Some(txt(SandboxPhase::Migrating))
+    } else if row.status == SandboxState::Frozen && row.frozen.as_ref().is_some_and(|f| f.rollback_gen.is_some()) {
+        Some(txt(SandboxPhase::Rollback))
     } else {
         None
     };

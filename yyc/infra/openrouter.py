@@ -24,31 +24,45 @@ import json, os, sys, urllib.request, urllib.error
 
 API = "https://openrouter.ai/api/v1"
 NAME = "yyc-chat"
-LIMIT_USD = 200  # a safety stop per calendar month (CLAUDE.md "Budgets are safety stops"), not a plan
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def _models():
-    ids = set()
+def _load_egress():
     for d in ("deploy", "next"):
         p = os.path.join(HERE, "..", d, "egress", "egress.json")
         if os.path.exists(p):
-            e = json.load(open(p))
-            vertex_ids = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
-            ids |= {m["id"] for m in e["models"] if m["id"] not in vertex_ids} | ({e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)} - vertex_ids)
-            # the conversation search's embedding model: the sandboxes' and pigeon's /v1/embeddings on this key
-            if e.get("embedding"):
-                ids.add(e["embedding"]["id"])
-            # the speech-to-text model: the sandboxes' /v1/audio/transcriptions on this key
-            if e.get("transcription"):
-                ids.add(e["transcription"]["id"])
-            break
+            return json.load(open(p))
+    raise SystemExit("no model list: egress.json not found")
+
+
+def _limit_usd(e):
+    # Monthly OpenRouter safety cap tracks egress.json's budget.limitUsd (default 200 if omitted).
+    b = e.get("budget") or {}
+    val = b.get("limitUsd")
+    if isinstance(val, (int, float)) and val > 0:
+        return val
+    return 200
+
+
+def _models(e):
+    vertex_ids = {m["id"] for m in e["models"] if m.get("upstream") == "vertex"}
+    ids = {m["id"] for m in e["models"] if m["id"] not in vertex_ids} | (
+        {e[k] for k in ("defaultModel", "smallModel", "titleModel") if e.get(k)} - vertex_ids
+    )
+    # the conversation search's embedding model: the sandboxes' and pigeon's /v1/embeddings on this key
+    if e.get("embedding"):
+        ids.add(e["embedding"]["id"])
+    # the speech-to-text model: the sandboxes' /v1/audio/transcriptions on this key
+    if e.get("transcription"):
+        ids.add(e["transcription"]["id"])
     if not ids:
-        raise SystemExit("no model list: egress.json not found")
+        raise SystemExit("no model list: egress.json empty")
     return sorted(ids)
 
 
-MODELS = _models()
+_EGRESS = _load_egress()
+LIMIT_USD = _limit_usd(_EGRESS)
+MODELS = _models(_EGRESS)
 
 
 def call(method, path, body=None):

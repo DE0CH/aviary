@@ -95,6 +95,9 @@ pub mod routes {
     pub const SANDBOX_RESUME: &str = "/v1/sandboxes/{name}/resume";
     /// The axum path of `POST …/freeze`: [`Frozen`](crate::Frozen) → [`FreezeResult`](crate::FreezeResult).
     pub const SANDBOX_FREEZE: &str = "/v1/sandboxes/{name}/freeze";
+    /// The axum path of `POST …/checkpoint`: [`Frozen`](crate::Frozen) → [`FreezeResult`](crate::FreezeResult).
+    /// Non-destructive atomic snapshot of RAM + scratch while keeping the sandbox running.
+    pub const SANDBOX_CHECKPOINT: &str = "/v1/sandboxes/{name}/checkpoint";
     /// The axum path of `POST …/thaw`: [`ThawRequest`](crate::ThawRequest) → [`Listed`](crate::Listed).
     pub const SANDBOX_THAW: &str = "/v1/sandboxes/{name}/thaw";
     /// The axum path of `POST …/workspace/restore`: [`WorkspaceTransfer`](crate::WorkspaceTransfer) → [`WorkspaceRestoreResult`](crate::WorkspaceRestoreResult).

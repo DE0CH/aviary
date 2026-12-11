@@ -457,6 +457,21 @@ impl Client {
         .await
     }
 
+    /// `POST /v1/sandboxes/{name}/checkpoint`: atomic snapshot of memory + scratch to `frozen`, keeping the sandbox running.
+    ///
+    /// # Errors
+    /// [`Error`] (409: checkpoint skipped/aborted, sandbox still running; 501: unsupported).
+    pub async fn checkpoint(&self, name: &str, frozen: &Frozen) -> Result<FreezeResult, Error> {
+        self.call(
+            Pool::Long,
+            Method::POST,
+            &routes::sandbox_part(name, "checkpoint"),
+            Some(frozen),
+            SEND_TIMEOUT,
+        )
+        .await
+    }
+
     /// `POST /v1/sandboxes/{name}/thaw`: a frozen sandbox back, here, running.
     ///
     /// # Errors

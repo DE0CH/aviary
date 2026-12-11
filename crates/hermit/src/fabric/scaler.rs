@@ -416,6 +416,18 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
     let started = moves(g, core, &sizing).await?;
     report.migration = started.first().cloned();
     report.migrations = started;
+
+    // 13. Priority 1E Tier 4: schedule non-blocking generational checkpoints for ready sandboxes when enabled.
+    if g.freezes() {
+        let _ = crate::fabric::pausing::schedule_checkpoints(
+            core,
+            &g.clients,
+            g.ec2.as_ref(),
+            g.freeze_key.as_ref(),
+            &g.in_flight_checkpoints,
+        )
+        .await;
+    }
     Ok(report)
 }
 
@@ -620,18 +632,23 @@ async fn vanished(
                     transcript_cursor: Some(cp.transcript_cursor),
                 };
                 if let Ok(val) = serde_json::to_value(&frozen) {
-                    let updated = core
-                        .pool
-                        .get()
-                        .await?
-                        .execute(
-                            "update sandboxes
-                             set status = 'frozen', host = null, phase = null, frozen = $2, frozen_until = now(),
-                                 task = null, task_owner = null, task_until = null
-                             where id = $1 and status in ('ready', 'frozen')",
-                            &[&id, &val],
-                        )
-                        .await?;
+                    let val_ref = &val;
+                    let updated = aviary_pg::tx!(&core.pool, |t| -> Result<u64, aviary_pg::Error> {
+                        let n = t
+                            .execute(
+                                "update sandboxes
+                                 set status = 'frozen', host = null, phase = null, frozen = $2, frozen_until = now(),
+                                     task = null, task_owner = null, task_until = null
+                                 where id = $1 and status in ('ready', 'frozen')",
+                                &[&id, val_ref],
+                            )
+                            .await?;
+                        if n > 0 {
+                            crate::db::bump(t, id).await?;
+                        }
+                        Ok(n)
+                    })
+                    .await?;
                     if updated > 0 {
                         g.rollbacks.inc();
                         tracing::error!(
@@ -1275,6 +1292,7 @@ pub async fn start_migration(
             &[&id, &to_s],
         )
         .await?;
+        crate::db::bump(t, id).await?;
         t.execute(
             "insert into host_events (kind, host, sandbox_id, data) values ('migration-start', $1, $2, $3)",
             &[

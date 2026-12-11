@@ -527,7 +527,187 @@ pub async fn check_aws_launches(ec2: &dyn ec2::Ec2, aws: &crate::config::AwsJson
     Ok(matrix.len())
 }
 
-#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+struct LaunchOutcome {
+    result: Result<ec2::Instance, ec2::Ec2Error>,
+    subnet: String,
+    instance_type: Option<String>,
+    market: &'static str,
+    spot_fallback: Option<String>,
+}
+
+/// Launches a single host across `candidates` using stateless `CreateFleet(Type = instant)` when multiple
+/// `(subnet, instance_type)` options exist, falling back cleanly to sequential `RunInstances` if `CreateFleet`
+/// is unsupported or unauthorized (e.g. before IAM policy rollout) and to On-Demand when all Spot pools are dry.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn launch_across_candidates(
+    ec2: &dyn ec2::Ec2,
+    aws: &crate::config::AwsJson,
+    host: &str,
+    ud: &str,
+    tags: &[(String, String)],
+    candidates: &[(&str, Option<&str>)],
+    fallback_subnet: &str,
+    fallback_type: Option<&str>,
+) -> LaunchOutcome {
+    let mut chosen_subnet = fallback_subnet.to_owned();
+    let mut chosen_type = fallback_type.map(str::to_owned);
+    if !aws.spot {
+        let ov = launch_overrides(
+            &aws.subnet,
+            aws.instance_type.as_deref(),
+            aws.security_group.as_deref(),
+            &chosen_subnet,
+            chosen_type.as_deref(),
+        );
+        let result = ec2.run_instance_with(&aws.launch_template, ud, tags, false, ov).await;
+        return LaunchOutcome {
+            result,
+            subnet: chosen_subnet,
+            instance_type: chosen_type,
+            market: "on-demand",
+            spot_fallback: None,
+        };
+    }
+
+    let mut last_fallback_code: Option<String> = None;
+    let mut try_sequential = true;
+    if candidates.len() > 1 {
+        match ec2
+            .create_fleet_instant(&aws.launch_template, ud, tags, true, candidates)
+            .await
+        {
+            Ok(fi) => {
+                if let Some(sub) = fi.subnet_id {
+                    chosen_subnet = sub;
+                }
+                if let Some(ty) = fi.instance_type {
+                    chosen_type = Some(ty);
+                }
+                return LaunchOutcome {
+                    result: Ok(fi.instance),
+                    subnet: chosen_subnet,
+                    instance_type: chosen_type,
+                    market: "spot",
+                    spot_fallback: None,
+                };
+            }
+            Err(e) if ec2::is_spot_fallback_error(&e.code) => {
+                tracing::warn!(
+                    host,
+                    code = %e.code,
+                    error = %e.message,
+                    "EC2 CreateFleet(instant) Spot capacity unavailable across candidates; falling back to on-demand fleet"
+                );
+                last_fallback_code = Some(e.code);
+                try_sequential = false;
+                if let Ok(fi) = ec2
+                    .create_fleet_instant(&aws.launch_template, ud, tags, false, candidates)
+                    .await
+                {
+                    if let Some(sub) = fi.subnet_id {
+                        chosen_subnet = sub;
+                    }
+                    if let Some(ty) = fi.instance_type {
+                        chosen_type = Some(ty);
+                    }
+                    return LaunchOutcome {
+                        result: Ok(fi.instance),
+                        subnet: chosen_subnet,
+                        instance_type: chosen_type,
+                        market: "on-demand",
+                        spot_fallback: last_fallback_code,
+                    };
+                }
+            }
+            Err(e) if e.code == "not_supported" || e.code == "UnauthorizedOperation" => {
+                tracing::debug!(
+                    host,
+                    code = %e.code,
+                    "EC2 CreateFleet(instant) unavailable; falling back to RunInstances candidate loop"
+                );
+            }
+            Err(e) => {
+                return LaunchOutcome {
+                    result: Err(e),
+                    subnet: chosen_subnet,
+                    instance_type: chosen_type,
+                    market: "spot",
+                    spot_fallback: None,
+                };
+            }
+        }
+    }
+
+    if try_sequential {
+        for &(sub, ity) in candidates {
+            let ov = launch_overrides(
+                &aws.subnet,
+                aws.instance_type.as_deref(),
+                aws.security_group.as_deref(),
+                sub,
+                ity,
+            );
+            match ec2.run_instance_with(&aws.launch_template, ud, tags, true, ov).await {
+                Ok(inst) => {
+                    chosen_subnet = sub.to_owned();
+                    chosen_type = ity.map(str::to_owned);
+                    return LaunchOutcome {
+                        result: Ok(inst),
+                        subnet: chosen_subnet,
+                        instance_type: chosen_type,
+                        market: "spot",
+                        spot_fallback: None,
+                    };
+                }
+                Err(e) if ec2::is_spot_fallback_error(&e.code) => {
+                    tracing::warn!(
+                        host,
+                        subnet = sub,
+                        instance_type = ity.unwrap_or("template-default"),
+                        code = %e.code,
+                        error = %e.message,
+                        "AWS Spot launch failed on candidate; trying next AZ/type"
+                    );
+                    last_fallback_code = Some(e.code);
+                }
+                Err(e) => {
+                    return LaunchOutcome {
+                        result: Err(e),
+                        subnet: chosen_subnet,
+                        instance_type: chosen_type,
+                        market: "spot",
+                        spot_fallback: None,
+                    };
+                }
+            }
+        }
+    }
+
+    let spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
+    let ov = launch_overrides(
+        &aws.subnet,
+        aws.instance_type.as_deref(),
+        aws.security_group.as_deref(),
+        &chosen_subnet,
+        chosen_type.as_deref(),
+    );
+    tracing::warn!(
+        host,
+        subnet = %chosen_subnet,
+        reason = spot_fallback.as_deref().unwrap_or("unknown"),
+        "all Spot candidates failed or cooled down; falling back to on-demand"
+    );
+    let result = ec2.run_instance_with(&aws.launch_template, ud, tags, false, ov).await;
+    LaunchOutcome {
+        result,
+        subnet: chosen_subnet,
+        instance_type: chosen_type,
+        market: "on-demand",
+        spot_fallback,
+    }
+}
+
+#[allow(clippy::many_single_char_names)]
 async fn run_instance(
     g: &Gvisor,
     core: &Core,
@@ -543,92 +723,48 @@ async fn run_instance(
     let ud = user_data(&core.cfg, &p.name, p.wg_ip, &p.keys.private_key, gw_key, secrets).to_string();
     let mut tags: Vec<(String, String)> = f.aws.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     tags.push(("Name".into(), format!("hermit-host-{}", p.name)));
-    let mut market = if f.aws.spot { "spot" } else { "on-demand" };
-    let mut spot_fallback: Option<String> = None;
     let subnets = f.aws.effective_subnets();
     let instance_types = f.aws.effective_instance_types();
-    let mut chosen_subnet = subnets.first().copied().unwrap_or(f.aws.subnet.as_str()).to_owned();
-    let mut chosen_type = instance_types.first().copied().flatten().map(str::to_owned);
+    let default_subnet = subnets.first().copied().unwrap_or(f.aws.subnet.as_str());
+    let default_type = instance_types.first().copied().flatten();
     let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
-    let r = if ud.len() > USER_DATA_MAX {
-        Err(ec2::Ec2Error {
-            code: "UserDataTooLarge".into(),
-            message: format!("{} bytes of user data", ud.len()),
-        })
-    } else if f.aws.spot {
-        let candidates = g
-            .spot_cooldowns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .spot_candidates(&subnets, &instance_types, now_ms);
-        let mut spot_res: Option<Result<ec2::Instance, ec2::Ec2Error>> = None;
-        let mut last_fallback_code: Option<String> = None;
-        for (sub, ity) in candidates {
-            let ov = launch_overrides(
-                &f.aws.subnet,
-                f.aws.instance_type.as_deref(),
-                f.aws.security_group.as_deref(),
-                sub,
-                ity,
-            );
-            match ec2
-                .run_instance_with(&f.aws.launch_template, &ud, &tags, true, ov)
-                .await
-            {
-                Ok(inst) => {
-                    chosen_subnet = sub.to_owned();
-                    chosen_type = ity.map(str::to_owned);
-                    spot_res = Some(Ok(inst));
-                    break;
-                }
-                Err(e) if ec2::is_spot_fallback_error(&e.code) => {
-                    tracing::warn!(
-                        host = %p.name,
-                        subnet = sub,
-                        instance_type = ity.unwrap_or("template-default"),
-                        code = %e.code,
-                        error = %e.message,
-                        "AWS Spot launch failed on candidate; trying next AZ/type"
-                    );
-                    last_fallback_code = Some(e.code);
-                }
-                Err(e) => {
-                    spot_res = Some(Err(e));
-                    break;
-                }
-            }
-        }
-        if let Some(res) = spot_res {
-            res
-        } else {
-            market = "on-demand";
-            spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
-            let ov = launch_overrides(
-                &f.aws.subnet,
-                f.aws.instance_type.as_deref(),
-                f.aws.security_group.as_deref(),
-                &chosen_subnet,
-                chosen_type.as_deref(),
-            );
-            tracing::warn!(
-                host = %p.name,
-                subnet = %chosen_subnet,
-                reason = spot_fallback.as_deref().unwrap_or("unknown"),
-                "all Spot candidates failed or cooled down; falling back to on-demand"
-            );
-            ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
-                .await
+    let LaunchOutcome {
+        result: r,
+        subnet: chosen_subnet,
+        instance_type: chosen_type,
+        market,
+        spot_fallback,
+    } = if ud.len() > USER_DATA_MAX {
+        LaunchOutcome {
+            result: Err(ec2::Ec2Error {
+                code: "UserDataTooLarge".into(),
+                message: format!("{} bytes of user data", ud.len()),
+            }),
+            subnet: default_subnet.to_owned(),
+            instance_type: default_type.map(str::to_owned),
+            market: if f.aws.spot { "spot" } else { "on-demand" },
+            spot_fallback: None,
         }
     } else {
-        let ov = launch_overrides(
-            &f.aws.subnet,
-            f.aws.instance_type.as_deref(),
-            f.aws.security_group.as_deref(),
-            &chosen_subnet,
-            chosen_type.as_deref(),
-        );
-        ec2.run_instance_with(&f.aws.launch_template, &ud, &tags, false, ov)
-            .await
+        let candidates = if f.aws.spot {
+            g.spot_cooldowns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .spot_candidates(&subnets, &instance_types, now_ms)
+        } else {
+            Vec::new()
+        };
+        launch_across_candidates(
+            ec2.as_ref(),
+            &f.aws,
+            &p.name,
+            &ud,
+            &tags,
+            &candidates,
+            default_subnet,
+            default_type,
+        )
+        .await
     };
     let c = core.pool.get().await?;
     match r {
@@ -1074,5 +1210,194 @@ mod tests {
             err.contains("InvalidParameterCombination"),
             "error should include AWS code: {err}"
         );
+    }
+
+    struct FleetFakeEc2 {
+        spot_fleet_err: Option<&'static str>,
+        ondemand_fleet_ok: bool,
+        fleet_calls: std::sync::Mutex<Vec<(bool, usize)>>,
+        run_calls: std::sync::Mutex<Vec<(bool, Option<String>, Option<String>)>>,
+    }
+
+    impl ec2::Ec2 for FleetFakeEc2 {
+        fn run_instance<'a>(
+            &'a self,
+            _template: &'a str,
+            _user_data: &'a str,
+            _tags: &'a [(String, String)],
+            spot: bool,
+        ) -> crate::fabric::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
+            self.run_instance_with(_template, _user_data, _tags, spot, ec2::LaunchOverrides::default())
+        }
+
+        fn run_instance_with<'a>(
+            &'a self,
+            _template: &'a str,
+            _user_data: &'a str,
+            _tags: &'a [(String, String)],
+            spot: bool,
+            overrides: ec2::LaunchOverrides<'a>,
+        ) -> crate::fabric::Fut<'a, Result<ec2::Instance, ec2::Ec2Error>> {
+            self.run_calls.lock().unwrap().push((
+                spot,
+                overrides.subnet_id.map(ToOwned::to_owned),
+                overrides.instance_type.map(ToOwned::to_owned),
+            ));
+            Box::pin(async {
+                Ok(ec2::Instance {
+                    id: "i-run".into(),
+                    state: "pending".into(),
+                    private_ip: None,
+                    launched_ms: 1,
+                })
+            })
+        }
+
+        fn create_fleet_instant<'a>(
+            &'a self,
+            _template: &'a str,
+            _user_data: &'a str,
+            _tags: &'a [(String, String)],
+            spot: bool,
+            candidates: &'a [(&'a str, Option<&'a str>)],
+        ) -> crate::fabric::Fut<'a, Result<ec2::FleetInstance, ec2::Ec2Error>> {
+            self.fleet_calls.lock().unwrap().push((spot, candidates.len()));
+            let spot_err = self.spot_fleet_err;
+            let od_ok = self.ondemand_fleet_ok;
+            Box::pin(async move {
+                if spot {
+                    if let Some(code) = spot_err {
+                        return Err(ec2::Ec2Error {
+                            code: code.into(),
+                            message: "fleet error".into(),
+                        });
+                    }
+                    Ok(ec2::FleetInstance {
+                        instance: ec2::Instance {
+                            id: "i-fleet-spot".into(),
+                            state: "pending".into(),
+                            private_ip: None,
+                            launched_ms: 1,
+                        },
+                        subnet_id: Some("subnet-1b".into()),
+                        instance_type: Some("r6id.xlarge".into()),
+                    })
+                } else if od_ok {
+                    Ok(ec2::FleetInstance {
+                        instance: ec2::Instance {
+                            id: "i-fleet-od".into(),
+                            state: "pending".into(),
+                            private_ip: None,
+                            launched_ms: 1,
+                        },
+                        subnet_id: Some("subnet-1c".into()),
+                        instance_type: Some("m6id.xlarge".into()),
+                    })
+                } else {
+                    Err(ec2::Ec2Error {
+                        code: "InsufficientInstanceCapacity".into(),
+                        message: "no od".into(),
+                    })
+                }
+            })
+        }
+
+        fn terminate<'a>(&'a self, _ids: &'a [String]) -> crate::fabric::Fut<'a, Result<(), ec2::Ec2Error>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn describe<'a>(
+            &'a self,
+            _tags: &'a [(String, String)],
+        ) -> crate::fabric::Fut<'a, Result<Vec<ec2::Instance>, ec2::Ec2Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn has_object<'a>(
+            &'a self,
+            _bucket: &'a str,
+            _key: &'a str,
+        ) -> crate::fabric::Fut<'a, Result<bool, ec2::Ec2Error>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_across_candidates_uses_create_fleet_instant_with_fallback() {
+        let aws = crate::config::AwsJson {
+            region: "eu-central-1".into(),
+            launch_template: "hermit-host".into(),
+            max_hosts: 5,
+            subnet: "subnet-1a".into(),
+            subnets: vec!["subnet-1a".into(), "subnet-1b".into()],
+            security_group: Some("sg-123".into()),
+            instance_type: Some("m6id.xlarge".into()),
+            instance_types: vec!["m6id.xlarge".into(), "r6id.xlarge".into()],
+            rebalance_cooldown_seconds: 1800,
+            tags: std::collections::BTreeMap::new(),
+            fallback_host: crate::config::FallbackHost {
+                memory: "15Gi".into(),
+                reserve: "1Gi".into(),
+                cpus: 4,
+            },
+            disk_gib: Some(220),
+            image_bucket: None,
+            prune_images: false,
+            spot: true,
+        };
+        let cands = [("subnet-1a", Some("m6id.xlarge")), ("subnet-1b", Some("r6id.xlarge"))];
+
+        // 1. Happy path: single CreateFleet(instant) Spot call selects subnet-1b/r6id.xlarge
+        let ok = FleetFakeEc2 {
+            spot_fleet_err: None,
+            ondemand_fleet_ok: true,
+            fleet_calls: std::sync::Mutex::new(Vec::new()),
+            run_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let out =
+            launch_across_candidates(&ok, &aws, "aws-1", "{}", &[], &cands, "subnet-1a", Some("m6id.xlarge")).await;
+        assert_eq!(out.result.unwrap().id, "i-fleet-spot");
+        assert_eq!(out.subnet, "subnet-1b");
+        assert_eq!(out.instance_type.as_deref(), Some("r6id.xlarge"));
+        assert_eq!(out.market, "spot");
+        assert_eq!(*ok.fleet_calls.lock().unwrap(), vec![(true, 2)]);
+        assert!(ok.run_calls.lock().unwrap().is_empty());
+
+        // 2. Spot dry: immediate On-Demand CreateFleet(instant) fallback in 2nd call
+        let od = FleetFakeEc2 {
+            spot_fleet_err: Some("InsufficientInstanceCapacity"),
+            ondemand_fleet_ok: true,
+            fleet_calls: std::sync::Mutex::new(Vec::new()),
+            run_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let out =
+            launch_across_candidates(&od, &aws, "aws-2", "{}", &[], &cands, "subnet-1a", Some("m6id.xlarge")).await;
+        assert_eq!(out.result.unwrap().id, "i-fleet-od");
+        assert_eq!(out.market, "on-demand");
+        assert_eq!(out.spot_fallback.as_deref(), Some("InsufficientInstanceCapacity"));
+        assert_eq!(*od.fleet_calls.lock().unwrap(), vec![(true, 2), (false, 2)]);
+        assert!(od.run_calls.lock().unwrap().is_empty());
+
+        // 3. UnauthorizedOperation before IAM rollout: falls back to sequential RunInstances
+        let unauth = FleetFakeEc2 {
+            spot_fleet_err: Some("UnauthorizedOperation"),
+            ondemand_fleet_ok: false,
+            fleet_calls: std::sync::Mutex::new(Vec::new()),
+            run_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let out = launch_across_candidates(
+            &unauth,
+            &aws,
+            "aws-3",
+            "{}",
+            &[],
+            &cands,
+            "subnet-1a",
+            Some("m6id.xlarge"),
+        )
+        .await;
+        assert_eq!(out.result.unwrap().id, "i-run");
+        assert_eq!(out.market, "spot");
+        assert_eq!(unauth.run_calls.lock().unwrap().len(), 1);
     }
 }

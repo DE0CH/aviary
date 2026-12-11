@@ -149,10 +149,86 @@ pub async fn apply(tx: &Tx<'_>, ev: &SandboxEvent) -> Result<()> {
         Seen::Feed,
     )
     .await?;
+    if ev.state == SandboxState::Frozen && ev.phase == Some(hermit_api::sandbox::SandboxPhase::Rollback) {
+        reconcile_rollback(tx, &c, ev.conversation_id, ev).await?;
+        return Ok(());
+    }
     if ev.state != SandboxState::Gone {
         return Ok(());
     }
     gone(tx, &c, ev.conversation_id, ev.sandbox_id, ev).await
+}
+
+/// Reconciles a Tier-4 generational rollback event from hermit: ends any interrupted active turn with
+/// `sandbox.rollback` (carrying the checkpoint timestamp so the UI renders `RollbackDivider`), and automatically
+/// replays any user message sent after the checkpoint with `rollback_system_notice` prepended (idempotent per seq).
+async fn reconcile_rollback(
+    tx: &Tx<'_>,
+    c: &crate::turns::driver::Conv,
+    conversation: Uuid,
+    ev: &SandboxEvent,
+) -> Result<()> {
+    let taken_ts = ev.frozen_since.unwrap_or(ev.at);
+    let taken_dt = taken_ts.datetime();
+    let taken_rfc = taken_dt
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| taken_ts.to_string());
+    let hhmm = format!("{:02}:{:02}", taken_dt.hour(), taken_dt.minute());
+
+    let mut replay_text: Option<String> = None;
+    if let Some(turn) = active(tx, conversation).await?.filter(|t| !t.state.is_ended()) {
+        if let Ok(Some(r)) = tx
+            .query_opt(
+                "select data->>'text' from events
+                 where conversation_id = $1 and kind = 'user.sent' and (turn_id = $2 or at >= $3)
+                 order by seq desc limit 1",
+                &[&conversation, &turn.id, &taken_dt],
+            )
+            .await
+        {
+            replay_text = r.get::<_, Option<String>>(0).filter(|s| !s.trim().is_empty());
+        }
+        let err = magpie_api::errors::ErrorInfo {
+            code: magpie_api::errors::DataCode::SandboxRollback,
+            message: format!("Host interrupted — rolled back to checkpoint {taken_rfc}"),
+            status: None,
+            detail: Some(taken_rfc.clone()),
+            retry_after_s: None,
+        };
+        end::end(tx, &c.person, &turn, Ending::failed(err)).await?;
+    } else if let Ok(Some(r)) = tx
+        .query_opt(
+            "select data->>'text' from events
+             where conversation_id = $1 and kind = 'user.sent' and at > $2
+             order by seq desc limit 1",
+            &[&conversation, &taken_dt],
+        )
+        .await
+    {
+        replay_text = r.get::<_, Option<String>>(0).filter(|s| !s.trim().is_empty());
+    }
+
+    if let Some(user_text) = replay_text {
+        let notice = crate::turns::rollback_system_notice(&hhmm);
+        let person = crate::conversations::Person {
+            email: c.person.clone(),
+            viewer: None,
+        };
+        let req = magpie_api::turns::SendRequest {
+            client_message_id: format!("rollback-replay-{}", ev.seq),
+            text: format!("[System notice: {notice}]\n\n{user_text}"),
+            images: Vec::new(),
+            files: Vec::new(),
+        };
+        if let Err(e) = crate::turns::admit_first(tx, conversation, &person, &req).await {
+            tracing::warn!(
+                conversation = %conversation,
+                error = %e,
+                "rollback user-message replay skipped"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn gone(
