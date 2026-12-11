@@ -164,8 +164,8 @@ jobs:
           docker push -q "$t"
           echo "digest=$(docker image inspect "$t" --format '{{index .RepoDigests 0}}' | cut -d@ -f2)" >> "$GITHUB_OUTPUT"
       - if: needs.part.outputs.have == 'false'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with: {subject-name: ghcr.io/de0ch/hermit-jarvis, subject-digest: "${{ steps.push.outputs.digest }}", push-to-registry: true}
+        uses: ./.github/actions/attest-retry
+        with: {subject-name: ghcr.io/de0ch/hermit-jarvis, subject-digest: "${{ steps.push.outputs.digest }}"}
       - name: aviary-gateway, the release jarvis-<sha12>
         # built in the image's builder (the same Rust and glibc as Jarvis 4's session image, which runs it); the tag
         # goes up with the release-tag deploy key (a workflow token may not make a ref whose commit's workflows differ

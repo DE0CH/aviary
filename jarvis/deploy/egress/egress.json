@@ -1,0 +1,138 @@
+{
+  "product": {
+    "name": "Jarvis 4",
+    "locale": "en"
+  },
+  "models": [
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "label": "DeepSeek V4.1 Flash",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "providers": [
+        "deepseek"
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3",
+      "label": "GLM 5.3",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "high",
+        "max"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "providers": [
+        "z-ai/fp8"
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3-flash",
+      "label": "GLM 5.3 Flash",
+      "harness": "claude",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "high",
+        "max"
+      ],
+      "modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "providers": [
+        "z-ai/fp8"
+      ]
+    }
+  ],
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
+  "smallModel": "deepseek/deepseek-v4.1-flash-1017",
+  "titleModel": "deepseek/deepseek-v4.1-flash-1017",
+  "titleReasoning": "none",
+  "contextTokens": 1000000,
+  "embedding": {
+    "id": "qwen/qwen3-embedding-8b",
+    "queryInstruction": "Instruct: Given a search query, retrieve the messages of a person's chat conversations that are relevant to it\nQuery: "
+  },
+  "routes": [
+    {
+      "name": "model",
+      "upstream": "https://openrouter.ai/api",
+      "model": true,
+      "inject": {
+        "Authorization": "Bearer ${OPENROUTER_API_KEY}"
+      },
+      "allowPaths": [
+        "/v1/messages",
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/v1/audio/transcriptions"
+      ],
+      "timeoutSeconds": 600
+    },
+    {
+      "name": "tools",
+      "upstream": "http://tools",
+      "allowPaths": [
+        "/v1/"
+      ],
+      "inject": {
+        "Authorization": "Bearer ${EGRESS_TOKEN_TOOLS}"
+      },
+      "timeoutSeconds": 180
+    },
+    {
+      "name": "kernel",
+      "upstream": "http://secrets.jarvis4-kernel.svc.cluster.local:8080",
+      "allowPaths": [
+        "/v1/"
+      ],
+      "inject": {},
+      "allowedRoles": [
+        "dev"
+      ],
+      "timeoutSeconds": 180
+    }
+  ],
+  "roles": {
+    "chendeyao000@gmail.com": [
+      "dev"
+    ]
+  },
+  "devPolicy": "blocklist",
+  "devPorts": [
+    22,
+    80,
+    443,
+    6443,
+    50000
+  ],
+  "selfHosts": [
+    "10.204.1.1",
+    "egress",
+    "egress.services",
+    "egress.services.svc",
+    "egress.services.svc.cluster.local"
+  ],
+  "generatedAllowlist": false,
+  "defaultAllowedHosts": [],
+  "denyHosts": [],
+  "blockCidrs": [],
+  "maxUploadBytes": 8388608,
+  "cacheGiB": 5
+}

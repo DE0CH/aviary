@@ -23,6 +23,8 @@ pub struct Config {
     pub pin_runsc: String,
     /// `fabric.aws.instanceType` (hermit spec 13.1's host size when absent)
     pub instance_type: String,
+    /// `fabric.aws.instanceTypes` (defaults to `[instance_type]` when absent/empty)
+    pub instance_types: Vec<String>,
     /// `fabric.aws.diskGiB`: every sandbox's scratch in full beside the system and the image (40 when absent)
     pub disk_gib: u32,
     /// `fabric.aws.imageBucket`
@@ -77,6 +79,22 @@ impl Config {
             }
             _ => None,
         };
+        let instance_type = aws["instanceType"].as_str().unwrap_or("m7i.xlarge").to_owned();
+        let mut instance_types = Vec::new();
+        if let Some(arr) = aws["instanceTypes"].as_array() {
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("fabric.aws.instanceTypes entries must be non-empty strings"))?;
+                if !instance_types.iter().any(|x| x == s) {
+                    instance_types.push(s.to_owned());
+                }
+            }
+        }
+        if instance_types.is_empty() {
+            instance_types.push(instance_type.clone());
+        }
         Ok(Config {
             region: text(v, &["fabric", "aws", "region"])?,
             subnet: text(v, &["fabric", "aws", "subnet"])?,
@@ -86,7 +104,8 @@ impl Config {
             pin_image: text(v, &["sandbox", "image"])?,
             pin_sandboxd: text(v, &["fabric", "sandboxd"])?,
             pin_runsc: text(v, &["fabric", "runsc"])?,
-            instance_type: aws["instanceType"].as_str().unwrap_or("m7i.xlarge").to_owned(),
+            instance_type,
+            instance_types,
             disk_gib,
             image_bucket,
         })

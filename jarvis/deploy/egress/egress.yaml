@@ -1,0 +1,96 @@
+# Staged Priority 1F Jarvis 4 egress Deployment (NOT yet included in jarvis/deploy/kustomization.yaml).
+# Enables unified multi-protocol egress (blocklist + devPorts for dev role, role-gated `kernel` Vault route)
+# so `directEgress` and `hermit-jarvis` can be retired cleanly after verification without touching YYC AI.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egress
+  namespace: services
+  labels: {app: egress}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  minReadySeconds: 5
+  selector:
+    matchLabels: {app: egress}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: egress}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 625
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway,
+           labelSelector: {matchLabels: {app: egress}}, matchLabelKeys: [pod-template-hash]}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: egress
+          image: egress
+          args: [egress]
+          ports:
+            - {name: proxy, containerPort: 3128}
+            - {name: api, containerPort: 8082}
+            - {name: ops, containerPort: 9090}
+          env:
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+            - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+            - {name: EGRESS_DATABASE_URL, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_DATABASE_URL}}}
+            - {name: OPENROUTER_API_KEY, valueFrom: {secretKeyRef: {name: egress, key: OPENROUTER_API_KEY}}}
+            - {name: EGRESS_ACCEPT_PIGEON, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_ACCEPT_PIGEON}}}
+            - {name: EGRESS_ACCEPT_HERMIT, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_ACCEPT_HERMIT}}}
+            - {name: EGRESS_ACCEPT_ADMIN, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_ACCEPT_ADMIN}}}
+            - {name: EGRESS_TOKEN_MAGPIE, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_TOKEN_MAGPIE}}}
+            - {name: EGRESS_TOKEN_HERMIT, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_TOKEN_HERMIT}}}
+            - {name: EGRESS_TOKEN_TOOLS, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_TOKEN_TOOLS}}}
+          readinessProbe:
+            httpGet: {path: /readyz, port: ops}
+            periodSeconds: 3
+            failureThreshold: 1
+          livenessProbe:
+            httpGet: {path: /healthz, port: ops}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: {seconds: 10}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 1Gi}
+            limits: {cpu: "1", memory: 256Mi, ephemeral-storage: 7Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/egress, readOnly: true}
+            - {name: cache, mountPath: /cache}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: egress-config}
+        - name: cache
+          emptyDir: {sizeLimit: 6Gi}
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress
+  namespace: services
+  labels: {app: egress}
+spec:
+  selector: {app: egress}
+  ports:
+    - {name: proxy, port: 3128, targetPort: proxy}
+    - {name: api, port: 8082, targetPort: api}
+    - {name: ops, port: 9090, targetPort: ops}

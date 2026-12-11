@@ -1,0 +1,61 @@
+name: Attest build provenance with retry
+description: Wraps actions/attest-build-provenance with retries for transient Sigstore Rekor 5xx errors.
+inputs:
+  subject-name:
+    description: OCI image name (e.g. ghcr.io/de0ch/magpie)
+    required: true
+  subject-digest:
+    description: OCI image digest (sha256:...)
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: a1
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: true
+    - if: steps.a1.outcome != 'success'
+      shell: bash
+      run: echo "attest attempt 1 failed for ${{ inputs.subject-name }}; retrying in 10s" && sleep 10
+    - id: a2
+      if: steps.a1.outcome != 'success'
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: true
+    - if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success'
+      shell: bash
+      run: echo "attest attempt 2 failed for ${{ inputs.subject-name }}; retrying in 20s" && sleep 20
+    - id: a3
+      if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success'
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: true
+    - if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success' && steps.a3.outcome != 'success'
+      shell: bash
+      run: echo "attest attempt 3 failed for ${{ inputs.subject-name }}; retrying in 30s" && sleep 30
+    - id: a4
+      if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success' && steps.a3.outcome != 'success'
+      continue-on-error: true
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: true
+    - if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success' && steps.a3.outcome != 'success' && steps.a4.outcome != 'success'
+      shell: bash
+      run: echo "attest attempt 4 failed for ${{ inputs.subject-name }}; retrying in 45s" && sleep 45
+    - if: steps.a1.outcome != 'success' && steps.a2.outcome != 'success' && steps.a3.outcome != 'success' && steps.a4.outcome != 'success'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ inputs.subject-digest }}
+        push-to-registry: true

@@ -132,6 +132,43 @@ pub fn policy_values<'a>(cfg: &'a Config, account: &'a str, lt_id: &'a str) -> [
     ]
 }
 
+/// Fills `scaler-policy.json` for `cfg`, expanding `ec2:InstanceType` to all configured `fabric.aws.instanceTypes`
+/// when multiple Spot/on-demand families are configured.
+///
+/// # Errors
+/// The template is invalid JSON, a config value is not a plain name, or the resulting inline policy exceeds
+/// AWS IAM's 2048-character inline user policy limit.
+pub fn fill_scaler_policy(template: &str, cfg: &Config, account: &str, lt_id: &str) -> Result<Value> {
+    for t in &cfg.instance_types {
+        if !plain_name(t) {
+            bail!("not a plain name in the config: INSTANCE_TYPES ({t})");
+        }
+    }
+    let mut v = fill_policy(template, &policy_values(cfg, account, lt_id))?;
+    if cfg.instance_types.len() > 1
+        && let Some(stmts) = v.get_mut("Statement").and_then(Value::as_array_mut)
+    {
+        for st in stmts {
+            if let Some(eq) = st
+                .get_mut("Condition")
+                .and_then(|c| c.get_mut("StringEquals"))
+                .and_then(Value::as_object_mut)
+                && eq.contains_key("ec2:InstanceType")
+            {
+                eq.insert(
+                    "ec2:InstanceType".to_owned(),
+                    Value::Array(cfg.instance_types.iter().cloned().map(Value::String).collect()),
+                );
+            }
+        }
+    }
+    let len = serde_json::to_string(&v)?.len();
+    if len > 2048 {
+        bail!("scaler inline policy is {len} bytes (> AWS IAM 2048-byte inline user policy limit)");
+    }
+    Ok(v)
+}
+
 /// The image bucket's policy: anyone may read `images/*` through the hosts' S3 endpoint only (the hosts have no
 /// instance profile; sandboxd fetches with plain curl), the scaler user may read (hermit asks whether an image is
 /// there), the AMI workflow's user may write.
@@ -301,5 +338,45 @@ mod tests {
         cfg.image_bucket = None;
         assert_eq!(builder_disk_gib(&cfg), 20);
         assert_eq!(image_bucket_url(&cfg, "abcd"), None);
+    }
+
+    #[test]
+    fn scaler_policy_supports_multi_family_instance_types_within_inline_limit() {
+        let cfg = Config::from_value(&json!({
+            "sandbox": {"image": "ghcr.io/x/s@sha256:aa"},
+            "fabric": {
+                "sandboxd": "aviary-0123456789ab",
+                "runsc": "r1",
+                "aws": {
+                    "region": "eu-central-1",
+                    "subnet": "subnet-1",
+                    "launchTemplate": "jarvis4-fabric-host",
+                    "instanceType": "m6id.xlarge",
+                    "instanceTypes": [
+                        "m6id.xlarge",
+                        "r6id.xlarge",
+                        "m6idn.xlarge",
+                        "r6idn.xlarge",
+                        "c6id.2xlarge"
+                    ],
+                    "tags": {"app": "jarvis4-fabric-host"}
+                }
+            }
+        }))
+        .unwrap();
+        let pol = fill_scaler_policy(crate::SCALER_POLICY, &cfg, "795109470764", "lt-09e36aaeb5096d39b").unwrap();
+        let raw = serde_json::to_string(&pol).unwrap();
+        assert!(raw.len() <= 2048, "policy too long: {} bytes", raw.len());
+        let types = &pol["Statement"][0]["Condition"]["StringEquals"]["ec2:InstanceType"];
+        assert_eq!(
+            types,
+            &json!([
+                "m6id.xlarge",
+                "r6id.xlarge",
+                "m6idn.xlarge",
+                "r6idn.xlarge",
+                "c6id.2xlarge"
+            ])
+        );
     }
 }

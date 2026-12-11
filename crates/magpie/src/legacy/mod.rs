@@ -6,6 +6,7 @@
 //! - [`metrics`]: `magpie_legacy_path_total` (A7 waits for 30 days without one) and
 //!   `magpie_unknown_upload_total{legacy}`.
 
+pub mod import;
 pub mod metrics;
 pub mod paths;
 

@@ -437,7 +437,7 @@ pub fn prune_amis(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()
 pub fn iam(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()> {
     let acct = account(aws)?;
     let (lt, _) = template_id(aws, cfg)?.context("no launch template: run `template` first")?;
-    let pol = plan::fill_policy(crate::SCALER_POLICY, &plan::policy_values(cfg, &acct, &lt))?;
+    let pol = plan::fill_scaler_policy(crate::SCALER_POLICY, cfg, &acct, &lt)?;
     if call(aws, ["iam", "get-user", "--user-name", plan::SCALER_USER]).is_err() {
         call(
             aws,
