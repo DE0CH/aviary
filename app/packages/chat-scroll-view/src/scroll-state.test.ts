@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   computeScrollBounds,
+  computeVisibleRowRange,
+  diffVisibleRowRanges,
   distanceFromBottom,
   distanceFromTop,
+  findAnchorRowIndex,
   isOffsetNearBottom,
   reconcileLayoutOffset,
   shouldDisarmPinOnUserScroll,
+  type RowVerticalSpan,
   type ScrollGeometry,
 } from "./scroll-state";
 
@@ -213,5 +217,51 @@ describe("ChatScrollView scroll-state", () => {
     });
     expect(res.didChangeOffset).toBe(true);
     expect(res.nextOffsetY).toBe(1200);
+  });
+
+  it("finds anchor row and visible overscan range in O(log N) on long lists", () => {
+    const rows: RowVerticalSpan[] = [];
+    for (let i = 0; i < 500; i += 1) {
+      rows.push({ minY: i * 100, maxY: (i + 1) * 100 });
+    }
+    // Insert a zero-height row at index 100 boundary
+    rows.splice(100, 0, { minY: 10000, maxY: 10000 });
+
+    expect(findAnchorRowIndex(rows, 0)).toBe(0);
+    expect(findAnchorRowIndex(rows, 9999)).toBe(101); // skips zero-height row at 100
+    expect(findAnchorRowIndex(rows, 49950)).toBe(500);
+    expect(findAnchorRowIndex(rows, 50000)).toBe(-1);
+
+    const range = computeVisibleRowRange(rows, 10000, 10700);
+    expect(range).toEqual({ start: 101, end: 108 });
+
+    const topRange = computeVisibleRowRange(rows, -500, 350);
+    expect(topRange).toEqual({ start: 0, end: 4 });
+
+    const bottomRange = computeVisibleRowRange(rows, 49500, 52000);
+    expect(bottomRange).toEqual({ start: 496, end: 501 });
+  });
+
+  it("diffs overlapping and disjoint visible ranges with O(delta) transitions", () => {
+    // Scroll down by 2 rows
+    expect(diffVisibleRowRanges({ start: 10, end: 25 }, { start: 12, end: 27 })).toEqual({
+      hide: [{ start: 10, end: 12 }],
+      show: [{ start: 25, end: 27 }],
+    });
+    // Scroll up by 1 row
+    expect(diffVisibleRowRanges({ start: 10, end: 25 }, { start: 9, end: 24 })).toEqual({
+      hide: [{ start: 24, end: 25 }],
+      show: [{ start: 9, end: 10 }],
+    });
+    // No change
+    expect(diffVisibleRowRanges({ start: 10, end: 25 }, { start: 10, end: 25 })).toEqual({
+      hide: [],
+      show: [],
+    });
+    // Disjoint jump (e.g. jump to bottom)
+    expect(diffVisibleRowRanges({ start: 0, end: 15 }, { start: 480, end: 500 })).toEqual({
+      hide: [{ start: 0, end: 15 }],
+      show: [{ start: 480, end: 500 }],
+    });
   });
 });

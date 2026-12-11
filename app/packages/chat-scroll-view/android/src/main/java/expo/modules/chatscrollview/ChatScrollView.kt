@@ -62,6 +62,8 @@ class ChatScrollView(
   private var lastFlingCheckScrollY: Int = -1
   private var lastReportedContentW: Int = -1
   private var lastReportedContentH: Int = -1
+  private var lastEmittedScrollTimeMs: Long = 0L
+  private var lastEmittedNearTop: Boolean = false
 
   private var observedContentChild: View? = null
   private var anchorViewRef: WeakReference<View>? = null
@@ -203,6 +205,8 @@ class ChatScrollView(
     lastEmittedPinned = null
     lastReportedContentW = -1
     lastReportedContentH = -1
+    lastEmittedScrollTimeMs = 0L
+    lastEmittedNearTop = false
     anchorViewRef = null
     lastAnchorTopInHost = 0
     syncContentAndReconcile()
@@ -468,21 +472,36 @@ class ChatScrollView(
 
   private fun captureCurrentAnchor() {
     val rowList = findRowListContainer()
-    if (rowList == null) {
+    if (rowList == null || rowList.childCount == 0) {
       anchorViewRef = null
       lastAnchorTopInHost = 0
       return
     }
     val visibleTop = scrollView.scrollY + topInsetPx
-    for (i in 0 until rowList.childCount) {
-      val child = rowList.getChildAt(i)
-      if (child.visibility != View.VISIBLE || child.height <= 0) continue
-      val topInHost = topInContentHost(child)
-      if (topInHost + child.height > visibleTop + 1) {
+    val rowListTopInHost = topInContentHost(rowList)
+    val visibleTopInRowList = visibleTop - rowListTopInHost
+    val count = rowList.childCount
+
+    // O(log N) binary search over monotonically ordered top-down rows.
+    var lo = 0
+    var hi = count
+    while (lo < hi) {
+      val mid = (lo + hi) ushr 1
+      val child = rowList.getChildAt(mid)
+      if (child.bottom <= visibleTopInRowList + 1) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    while (lo < count) {
+      val child = rowList.getChildAt(lo)
+      if (child.visibility == View.VISIBLE && child.height > 0) {
         anchorViewRef = WeakReference(child)
-        lastAnchorTopInHost = topInHost
+        lastAnchorTopInHost = rowListTopInHost + child.top
         return
       }
+      lo += 1
     }
     anchorViewRef = null
     lastAnchorTopInHost = 0
@@ -556,11 +575,17 @@ class ChatScrollView(
         captureCurrentAnchor()
         emitPinnedIfChanged(false)
       }
-    } else if (!pinnedToBottom) {
-      captureCurrentAnchor()
     }
     lastObservedScrollY = scrollY
-    onChatScroll(scrollPayload())
+
+    val now = android.os.SystemClock.uptimeMillis()
+    val isNearTop = scrollY < (200f * density).roundToInt()
+    val throttleMs = if (topInsetPx > 0 || isNearTop) 16L else 32L
+    if (isNearTop != lastEmittedNearTop || (now - lastEmittedScrollTimeMs) >= throttleMs) {
+      lastEmittedNearTop = isNearTop
+      lastEmittedScrollTimeMs = now
+      onChatScroll(scrollPayload())
+    }
   }
 
   private fun settleUserScroll() {
@@ -572,6 +597,8 @@ class ChatScrollView(
     } else if (!near) {
       captureCurrentAnchor()
     }
+    lastEmittedScrollTimeMs = android.os.SystemClock.uptimeMillis()
+    onChatScroll(scrollPayload())
   }
 
   // MARK: - Choreographer Jitter Probe
