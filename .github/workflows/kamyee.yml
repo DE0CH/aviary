@@ -80,6 +80,6 @@ jobs:
           set -euo pipefail
           base=$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1)
           yyc-apply check --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --sealed-as "$SEALED_AS" \
-            --access kamyee/cluster/kamyee-chat-access.yaml --secrets kamyee/secrets.txt --commits "$base..HEAD"
+            --deployer gha:kamyee-chat --access kamyee/cluster/kamyee-chat-access.yaml --secrets kamyee/secrets.txt --commits "$base..HEAD"
       - name: zero data retention guard
         run: python3 kamyee/tests/test_zdr.py
