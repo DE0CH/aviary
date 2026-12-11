@@ -718,6 +718,7 @@ impl FakeHermit {
             frozen_detail: None,
             frozen_phase: None,
             frozen_waking_since: None,
+            thaw_fallback: false,
         };
         Self::event(&mut m, &s);
         m.sandboxes.push(Sbx {

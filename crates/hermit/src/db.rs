@@ -49,7 +49,8 @@ pub async fn migrate(pool: &Pool) -> Result<Vec<i32>, aviary_pg::Error> {
         "0009_frozen.sql",
         "0010_freeze_tasks.sql",
         "0011_project_id.sql",
-        "0012_sandbox_checkpoints.sql"
+        "0012_sandbox_checkpoints.sql",
+        "0013_thaw_fallback.sql"
     ]?;
     aviary_pg::migrate(pool, &LOCK_MIGRATIONS, &list).await
 }
@@ -247,6 +248,8 @@ pub struct SandboxRow {
     pub frozen: Option<Frozen>,
     /// The conversation's project (migration 0011): mounts `projects/<id>` at `/project` in the sandbox.
     pub project_id: Option<Uuid>,
+    /// True when the sandbox's most recent thaw fell back to a fresh boot from `/workspace` (migration 0013).
+    pub thaw_fallback: bool,
 }
 
 /// Where a frozen sandbox is: its memory is `object`, its scratch file `object` + `.scratch`, both sealed under a key
@@ -432,6 +435,7 @@ impl SandboxRow {
                 .try_get::<_, Option<Value>>("frozen")?
                 .and_then(|v| serde_json::from_value(v).ok()),
             project_id: r.try_get("project_id")?,
+            thaw_fallback: r.try_get("thaw_fallback")?,
         })
     }
 
@@ -503,6 +507,7 @@ impl SandboxRow {
             frozen_detail: None,
             frozen_phase: None,
             frozen_waking_since: None,
+            thaw_fallback: self.thaw_fallback,
         }
     }
 

@@ -269,6 +269,10 @@ pub struct Sandbox {
     /// While thawing from `frozen`: when the thaw began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_waking_since: Option<Timestamp>,
+    /// True when the sandbox's most recent thaw fell back to a fresh boot from `/workspace` because restoring
+    /// frozen RAM failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thaw_fallback: bool,
 }
 
 /// `POST /v1/conversations/{cid}/sandbox/freeze` body: freeze it, until `until` when given (it thaws then by itself;

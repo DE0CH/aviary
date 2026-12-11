@@ -812,6 +812,7 @@ impl Sandboxes {
         let r = (|| -> Res<()> {
             let bundle = self.prepare(spec, true, sc)?;
             let log = log_file(name, false)?;
+            let log_offset = log.metadata().map_or(0, |m| m.len());
             use std::os::fd::AsRawFd;
             let mut a = [""; 40];
             // --detach: runsc returns once the sandbox runs; the sandbox keeps the log file, not a pipe of ours
@@ -821,7 +822,12 @@ impl Sandboxes {
             let mut none = [0u8; 0];
             let o = collect(&c, &mut none, 5 * 60_000);
             if o.code != 0 {
-                return Err(err!(500, "runsc run exited {} (see /var/log/sbx/{name}.log)", o.code));
+                let tail = runsc_log_tail(name, log_offset);
+                return if tail.is_empty() {
+                    Err(err!(500, "runsc run exited {} (no stderr output)", o.code))
+                } else {
+                    Err(err!(500, "runsc run exited {}: {}", o.code, tail.as_str()))
+                };
             }
             configure_memory_cgroup(name, spec.memory);
             let e = Entry {
@@ -1141,6 +1147,7 @@ impl Sandboxes {
             crate::util::mkdir(dir.as_str(), 0o700)?;
             let out = log_file(name, true)?;
             let errf = log_file(name, false)?;
+            let err_offset = errf.metadata().map_or(0, |m| m.len());
             let mut a = [""; 40];
             let argv = runsc::argv(
                 &mut a,
@@ -1182,7 +1189,12 @@ impl Sandboxes {
             replayed
                 .map_err(|x| err!(502, "the frozen memory did not come back: {}", tail_chars(x.msg.as_str(), 300)))?;
             if o.code != 0 {
-                return Err(err!(502, "runsc restore exited {} (see /var/log/sbx/{name}.log)", o.code));
+                let tail = runsc_log_tail(name, err_offset);
+                return if tail.is_empty() {
+                    Err(err!(502, "runsc restore exited {} (no stderr output)", o.code))
+                } else {
+                    Err(err!(502, "runsc restore exited {}: {}", o.code, tail.as_str()))
+                };
             }
             quiet(&["rm", "-rf", dir.as_str()]);
             configure_memory_cgroup(name, spec.memory);
@@ -1408,7 +1420,12 @@ impl Sandboxes {
                         if timed_out {
                             let _ = write!(error, "the restore did not finish within {RESTORE_AFTER_END_MS} ms of End");
                         } else {
-                            let _ = write!(error, "restore exited {code}");
+                            let tail = runsc_log_tail(name, 0);
+                            if tail.is_empty() {
+                                let _ = write!(error, "restore exited {code}");
+                            } else {
+                                let _ = write!(error, "restore exited {code}: {}", tail.as_str());
+                            }
                         }
                         Log::error("sandbox receive failed").s("error", error.as_str()).s("sandbox", name).emit();
                         let ip = e.map(|e| e.spec.ip);
@@ -2003,6 +2020,62 @@ fn log_file(name: &str, restore_out: bool) -> Res<std::fs::File> {
     o.open(p.as_str()).map_err(|e| crate::util::at(p.as_str(), e))
 }
 
+/// Flattens the tail of `runsc`'s stderr into a single concise line (zero heap allocations) so `sandboxd` returns
+/// the actual failure cause instead of only a file path that upstream redactors mask.
+fn format_runsc_tail(raw: &[u8]) -> Str<380> {
+    let text = core::str::from_utf8(raw).unwrap_or_else(|e| {
+        // If slicing the last N bytes cut a multi-byte UTF-8 sequence at the front, advance past it.
+        let valid_from = if e.valid_up_to() == 0 { e.error_len().unwrap_or(raw.len()) } else { 0 };
+        core::str::from_utf8(&raw[valid_from..]).unwrap_or("")
+    });
+    let mut out: Str<380> = Str::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !out.push(" | ") {
+            break;
+        }
+        out.push_lossy(trimmed);
+        if out.len() >= 376 {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads up to the last 512 bytes written to `path` at or after `since_offset`, returning a single-line summary.
+fn read_runsc_log_tail(path: &str, since_offset: u64) -> Str<380> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Str::new();
+    };
+    let len = f.metadata().map_or(0, |m| m.len());
+    if len <= since_offset {
+        return Str::new();
+    }
+    let start = len.saturating_sub(512).max(since_offset);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return Str::new();
+    }
+    let mut buf = [0u8; 512];
+    let mut total = 0usize;
+    while total < buf.len() {
+        match f.read(&mut buf[total..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n,
+        }
+    }
+    format_runsc_tail(&buf[..total])
+}
+
+/// Returns the formatted stderr tail written by `runsc` to `/var/log/sbx/{name}.log` since `since_offset`.
+fn runsc_log_tail(name: &str, since_offset: u64) -> Str<380> {
+    let p = path!("/var/log/sbx/{name}.log");
+    read_runsc_log_tail(p.as_str(), since_offset)
+}
+
 /// The stream statistics line ({"from"...) the restore printed.
 fn restore_stats(name: &str, buf: &mut [u8]) -> Str<1024> {
     let p = path!("/var/log/sbx/{name}.restore.out");
@@ -2514,5 +2587,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runsc_log_tail_formats_stderr_since_offset() {
+        let path = std::env::temp_dir().join(format!("sbx-runsc-tail-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, "old line from previous run\n").unwrap();
+        let offset = std::fs::metadata(&path).unwrap().len();
+
+        let empty = read_runsc_log_tail(path.to_str().unwrap(), offset);
+        assert!(empty.is_empty());
+
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "restoring container failed: mount /run/sbx-sup mismatch\n\n  detail: exit 128  ").unwrap();
+        drop(f);
+
+        let tail = read_runsc_log_tail(path.to_str().unwrap(), offset);
+        assert_eq!(tail.as_str(), "restoring container failed: mount /run/sbx-sup mismatch | detail: exit 128");
+        assert!(!tail.as_str().contains("old line"));
+        let _ = std::fs::remove_file(&path);
     }
 }

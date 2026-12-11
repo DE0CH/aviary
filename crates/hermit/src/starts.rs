@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::db::{self, SandboxRow, bump, txt};
-use crate::fabric::{CreateError, CreateSpec, Launch, Place};
+use crate::fabric::{CreateError, CreateSpec, Launch, Place, ThawOutcome};
 use crate::sandboxes::{self, ReleaseKind};
 use crate::supervisor_client::{self, Alive};
 use crate::tasks::{self, Claim, Kind};
@@ -558,6 +558,29 @@ impl Start {
         Some(env)
     }
 
+    async fn start_or_thaw(&self, row: &SandboxRow, spec: &CreateSpec) -> Result<bool, CreateError> {
+        match &row.frozen {
+            Some(f) if f.host.is_some() => match row.host.as_deref() {
+                Some(h) => self.core.providers.fabric.resume(h, &spec.name).await.map(|()| false),
+                None => self
+                    .core
+                    .providers
+                    .fabric
+                    .thaw(spec, f)
+                    .await
+                    .map(|o| o == ThawOutcome::FreshBootFallback),
+            },
+            Some(f) => self
+                .core
+                .providers
+                .fabric
+                .thaw(spec, f)
+                .await
+                .map(|o| o == ThawOutcome::FreshBootFallback),
+            None => self.core.providers.fabric.create(spec).await.map(|()| false),
+        }
+    }
+
     async fn creating(&mut self, row: &SandboxRow) -> Step {
         let (Some(host), Some(ip)) = (row.host.clone(), row.ip) else {
             return self.next(SandboxPhase::Placing, "", vec![]).await;
@@ -594,22 +617,22 @@ impl Start {
             project: row.project_id,
         };
         self.was_thaw = row.frozen.is_some();
-        // a frozen sandbox is thawed in place of a create (jarvis4 docs/PLAN-fabric.md); one still paused on its host
-        // (frozen.host: the placement kept that host and its address) is resumed there, an evicted one restored from
-        // the bucket. Once it runs it is frozen no more.
-        let made = match &row.frozen {
-            Some(f) if f.host.is_some() => match row.host.as_deref() {
-                Some(h) => self.core.providers.fabric.resume(h, &spec.name).await,
-                None => self.core.providers.fabric.thaw(&spec, f).await,
-            },
-            Some(f) => self.core.providers.fabric.thaw(&spec, f).await,
-            None => self.core.providers.fabric.create(&spec).await,
-        };
+        let made = self.start_or_thaw(row, &spec).await;
+        if matches!(made, Ok(true)) {
+            self.was_thaw = false;
+        }
         if made.is_err() && !pinned_on_host && self.host_draining_urgently(&spec.host).await {
             return self.relocate_from_draining_host(row, &spec.host).await;
         }
         match made {
-            Ok(()) => self.next(SandboxPhase::Supervisor, "frozen = null", vec![]).await,
+            Ok(thaw_fallback) => {
+                let extra = if thaw_fallback {
+                    "frozen = null, thaw_fallback = true"
+                } else {
+                    "frozen = null"
+                };
+                self.next(SandboxPhase::Supervisor, extra, vec![]).await
+            }
             Err(CreateError::Busy) => {
                 tokio::time::sleep(self.core.timings.busy_retry).await;
                 Step::Next

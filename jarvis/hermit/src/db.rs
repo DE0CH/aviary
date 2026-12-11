@@ -249,6 +249,7 @@ impl SandboxRow {
             frozen_detail: frozen.detail,
             frozen_phase: frozen.phase,
             frozen_waking_since: frozen.waking_since,
+            thaw_fallback: false,
         }
     }
 

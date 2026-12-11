@@ -94,6 +94,14 @@ impl std::fmt::Debug for CreateSpec {
     }
 }
 
+/// Result of [`Fabric::thaw`]: either frozen RAM restored cleanly, or a fatal restore error fell back to a fresh
+/// container boot from `/workspace`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThawOutcome {
+    Restored,
+    FreshBootFallback,
+}
+
 /// Why a create failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CreateError {
@@ -209,8 +217,13 @@ pub trait Fabric: Send + Sync + 'static {
     }
     /// A thaw's create step: the frozen sandbox `frozen` brought back as `spec` describes it (its name and address
     /// as before; a start places it on any host). Like [`Fabric::create`], plus deleting the frozen objects once it
-    /// runs. A fabric that does not freeze answers `Failed`.
-    fn thaw<'a>(&'a self, _spec: &'a CreateSpec, _frozen: &'a crate::db::Frozen) -> Fut<'a, Result<(), CreateError>> {
+    /// runs. Returns [`ThawOutcome::FreshBootFallback`] when frozen RAM could not be restored and the sandbox booted
+    /// fresh on `/workspace` instead. A fabric that does not freeze answers `Failed`.
+    fn thaw<'a>(
+        &'a self,
+        _spec: &'a CreateSpec,
+        _frozen: &'a crate::db::Frozen,
+    ) -> Fut<'a, Result<ThawOutcome, CreateError>> {
         Box::pin(async {
             Err(CreateError::Failed {
                 class: "not_supported".into(),

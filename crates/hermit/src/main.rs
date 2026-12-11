@@ -146,6 +146,10 @@ async fn check_aws(file: PathBuf) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(e) = hermit::config::validate_aws_instance_sizing(&parsed) {
+        tracing::error!(path = %file.display(), error = %e, "check-aws: instance sizing validation failed");
+        return ExitCode::FAILURE;
+    }
     let key_id = env::try_required("HERMIT_AWS_ACCESS_KEY_ID").or_else(|_| env::try_required("AWS_ACCESS_KEY_ID"));
     let secret =
         env::try_required("HERMIT_AWS_SECRET_ACCESS_KEY").or_else(|_| env::try_required("AWS_SECRET_ACCESS_KEY"));
