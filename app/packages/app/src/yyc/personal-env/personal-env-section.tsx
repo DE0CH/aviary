@@ -317,7 +317,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   deleteBtnText: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
   },
   skillEditor: {
     gap: theme.spacing[1],
