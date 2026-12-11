@@ -1,0 +1,38 @@
+name: kamyee-socks
+on:
+  push:
+    branches: ['**']
+    paths: [kamyee/socks/**, .github/workflows/kamyee-socks.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: kamyee-socks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch kamyee-socks
+        uses: docker/build-push-action@v6
+        with:
+          context: kamyee/socks
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/de0ch/kamyee-socks:latest
+            ghcr.io/de0ch/kamyee-socks:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/DE0CH/aviary
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

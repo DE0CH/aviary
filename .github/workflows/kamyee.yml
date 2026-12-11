@@ -1,0 +1,85 @@
+name: kamyee
+on:
+  push:
+    branches: ['**']
+    paths: [kamyee/deploy/**, kamyee/cluster/**, kamyee/infra/**, kamyee/tests/**, kamyee/secrets.txt, deploy/images.json, tools/aviary-deploy/**, .github/workflows/kamyee.yml]
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: kamyee-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CURL_HOME: ${{ github.workspace }}/.github/ci
+  FOLDER: kamyee/deploy
+  SEALED: kamyee/deploy/sealed
+  NAMESPACES: kamyee-chat,kamyee-chat-fabric
+  SEALED_AS: system:serviceaccount:kamyee-deploy:sealed-secrets-applier
+  CRDS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    environment: checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, filter: "blob:none"}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+      - uses: ./yyc-code/.github/actions/k8s-tools
+      - name: toolchain (rust-toolchain.toml, exactly)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {workspaces: "tools/aviary-deploy\nyyc-code/tools/yyc-apply"}
+      - name: aviary-deploy and yyc-apply
+        run: |
+          cargo build --locked --release --manifest-path tools/aviary-deploy/Cargo.toml
+          cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp tools/aviary-deploy/target/release/aviary-deploy yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: this commit's tags in the folder
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          aviary-deploy tags deploy/images.json "$GITHUB_SHA" > "$RUNNER_TEMP/tags.json"
+          cat "$RUNNER_TEMP/tags.json"
+          jq 'del(."pigeon-app")' "$RUNNER_TEMP/tags.json" > "$RUNNER_TEMP/branch-tags.json"
+          aviary-deploy wait-built deploy/images.json "$GITHUB_SHA" --except pigeon-app
+          aviary-deploy digests "$RUNNER_TEMP/branch-tags.json" > "$RUNNER_TEMP/digests.json"
+          aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/tags.json"
+      - name: render and schema check (kubeconform)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          kubectl kustomize "$FOLDER" > "$RUNNER_TEMP/render.yaml"
+          kubectl kustomize "$SEALED" > "$RUNNER_TEMP/sealed.yaml"
+          kubeconform -strict -summary -schema-location default -schema-location "$CRDS" "$RUNNER_TEMP/render.yaml" "$RUNNER_TEMP/sealed.yaml"
+      - name: sealed folder check
+        run: python3 kamyee/tests/check_sealed.py
+      - name: catalogue check (hermit)
+        env:
+          CATALOGUE: ${{ secrets.KAMYEE_CATALOGUE_JSON }}
+        run: |
+          set -euo pipefail
+          [ -n "$CATALOGUE" ] || { echo "::error::KAMYEE_CATALOGUE_JSON not set (environment checks)"; exit 1; }
+          tag=$(jq -r .hermit "$RUNNER_TEMP/tags.json")
+          mkdir -p "$RUNNER_TEMP/hermit"
+          crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
+          (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
+          code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/catalogue-check.txt" 2>&1 || code=$?
+          sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/catalogue-check.txt"
+          rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/catalogue-check.txt"
+          exit "$code"
+      - name: deployer rights, sealed folder, no cluster-level objects
+        run: |
+          set -euo pipefail
+          base=$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1)
+          yyc-apply check --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --sealed-as "$SEALED_AS" \
+            --access kamyee/cluster/kamyee-chat-access.yaml --secrets kamyee/secrets.txt --commits "$base..HEAD"
+      - name: zero data retention guard
+        run: python3 kamyee/tests/test_zdr.py

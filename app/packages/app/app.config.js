@@ -96,6 +96,16 @@ const variants = {
     cameraPermission: "Allow $(PRODUCT_NAME) to use the camera to take photos for a message.",
     photosPermission: "Allow $(PRODUCT_NAME) to read your photos to attach images to a message.",
   },
+  "kamyee-chat": {
+    name: "Kam Yee Chat",
+    packageId: "dev.de0ch.kamyeechat",
+    productName: "Kam Yee Chat",
+    icon: "./assets/images/kamyee-chat-icon.png",
+    androidIcon: { foreground: "./assets/images/kamyee-chat-android-icon-foreground.png", background: "#0D241D" },
+    splash: "./assets/images/kamyee-chat-splash.png",
+    cameraPermission: "允許 $(PRODUCT_NAME) 使用相機，以拍攝相片並附加到訊息。",
+    photosPermission: "允許 $(PRODUCT_NAME) 讀取相片，以將圖片附加到訊息。",
+  },
 };
 
 const variant = variants[appVariant] ?? variants.production;
@@ -218,7 +228,7 @@ export default {
       yycSite: process.env.YYC_SITE,
       // The product's name until the server says it (yyc/product.ts), and the bundled logo (yyc/native-brand.ts)
       productName: variant.productName,
-      brand: appVariant === "jarvis-chat" ? "jarvis-chat" : "yyc",
+      brand: appVariant === "jarvis-chat" ? "jarvis-chat" : appVariant === "kamyee-chat" ? "kamyee-chat" : "yyc",
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,

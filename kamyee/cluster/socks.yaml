@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: socks
+  namespace: egress
+spec:
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: {app: socks}
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1}}
+  template:
+    metadata:
+      labels: {app: socks}
+    spec:
+      hostNetwork: true
+      dnsPolicy: Default
+      nodeSelector: {pool: apps, kamyee.hetzner/network: "kamyee"}
+      priorityClassName: serving
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 630
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: socks
+          image: ghcr.io/de0ch/kamyee-socks:latest
+          env:
+            - {name: HOST_IP, valueFrom: {fieldRef: {fieldPath: status.hostIP}}}
+            - {name: SOCKS_PORT, value: "1080"}
+            - {name: HEALTH_PORT, value: "1081"}
+            - {name: FAMILIES, value: ipv4}
+            - {name: SANDBOX_DNS, value: "1.1.1.2,1.0.0.2,9.9.9.9,149.112.112.112"}
+          ports:
+            - {name: socks, containerPort: 1080, protocol: TCP}
+            - {name: health, containerPort: 1081, protocol: TCP}
+          readinessProbe: {httpGet: {path: /readyz, port: 1081}, periodSeconds: 5, failureThreshold: 1, successThreshold: 1}
+          livenessProbe: {httpGet: {path: /healthz, port: 1081}, periodSeconds: 10, failureThreshold: 3}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: socks
+  namespace: egress
+spec:
+  selector: {app: socks}
+  sessionAffinity: ClientIP
+  sessionAffinityConfig: {clientIP: {timeoutSeconds: 10800}}
+  ports:
+    - {name: socks, port: 1080, targetPort: 1080, protocol: TCP}

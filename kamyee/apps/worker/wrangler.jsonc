@@ -1,0 +1,16 @@
+// Worker kamyee-chat-apps: serves Kam Yee Chat's Android APK at chat.kamyeegroup.com/apps/android.apk from R2 bucket
+// kamyee-chat-apps behind Cloudflare Access ("Kam Yee Chat apps").
+{
+  "name": "kamyee-chat-apps",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "ACCESS_TEAM": "de0ch",
+    "ACCESS_AUD": "c29244cec64b87df575be0d621c28adf11f2cebf1ae66e1c74a80dce9e242ef3",
+    "DOWNLOAD_NAME": "Kam-Yee-Chat.apk"
+  },
+  "r2_buckets": [{ "binding": "APPS", "bucket_name": "kamyee-chat-apps" }],
+  "observability": { "enabled": true }
+}

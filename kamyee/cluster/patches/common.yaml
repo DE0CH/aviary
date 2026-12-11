@@ -1,0 +1,24 @@
+apiVersion: v1alpha1
+kind: KubeNetworkConfig
+podSubnets: [10.210.0.0/16]
+serviceSubnets: [10.211.0.0/16]
+nodeCIDRMaskSizeIPv4: 24
+---
+apiVersion: v1alpha1
+kind: KubeFlannelCNIConfig
+$patch: delete
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+nodeIP:
+  validSubnets: [10.0.0.0/16]
+---
+apiVersion: v1alpha1
+kind: KubeSpanConfig
+enabled: true
+advertiseKubernetesNetworks: false
+mtu: 1370
+---
+cluster:
+  externalCloudProvider:
+    enabled: true
