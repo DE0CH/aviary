@@ -513,6 +513,142 @@ pub struct Config {
     pub title_system: String,
 }
 
+/// Conservative kernel-usable memory fraction for EC2 Linux hosts (`MemTotal` is ~95% of nominal instance RAM).
+const HOST_USABLE_MEM_NUM: u64 = 95;
+const HOST_USABLE_MEM_DEN: u64 = 100;
+
+/// Returns `(vcpus, nominal_memory_bytes)` for known AWS EC2 instance types (used to reject undersized
+/// `fabric.aws.instanceTypes` entries that would boot with 0 placeable sandbox slots).
+#[must_use]
+pub fn aws_instance_specs(instance_type: &str) -> Option<(u32, u64)> {
+    const GIB: u64 = 1 << 30;
+    let (family, size) = instance_type.trim().split_once('.')?;
+    if family.starts_with("t3") || family.starts_with("t4g") {
+        let (vcpus, gib) = match size {
+            "micro" => (2, 1),
+            "small" => (2, 2),
+            "medium" => (2, 4),
+            "large" => (2, 8),
+            "xlarge" => (4, 16),
+            "2xlarge" => (8, 32),
+            _ => return None,
+        };
+        return Some((vcpus, gib * GIB));
+    }
+    let vcpus: u32 = match size {
+        "medium" => 1,
+        "large" => 2,
+        "xlarge" => 4,
+        "2xlarge" => 8,
+        "3xlarge" => 12,
+        "4xlarge" => 16,
+        "6xlarge" => 24,
+        "8xlarge" => 32,
+        "9xlarge" => 36,
+        "12xlarge" => 48,
+        "16xlarge" => 64,
+        "18xlarge" => 72,
+        "24xlarge" => 96,
+        "32xlarge" => 128,
+        "48xlarge" => 192,
+        _ => return None,
+    };
+    let gib_per_vcpu: u64 = if family.starts_with("x2iedn") {
+        32
+    } else if family.starts_with("x2idn") || family.starts_with("x2gd") || family.starts_with("x2iezn") {
+        16
+    } else if family.starts_with('r')
+        || family.starts_with("i3")
+        || family.starts_with("i4")
+        || family.starts_with("im4")
+    {
+        8
+    } else if family.starts_with('m') {
+        4
+    } else if family.starts_with('c') {
+        2
+    } else {
+        return None;
+    };
+    Some((vcpus, u64::from(vcpus) * gib_per_vcpu * GIB))
+}
+
+/// Validates that `fabric.aws.fallbackHost` and every known instance type in `fabric.aws.instanceType` /
+/// `fabric.aws.instanceTypes` can place at least 1 sandbox after subtracting `fallbackHost.reserve` (accounting for
+/// Linux kernel `MemTotal` overhead). Prevents booting hosts with 0 placeable slots (e.g. 8 GiB `c6id.xlarge` for
+/// 7 GiB sandboxes + 1 GiB reserve).
+///
+/// # Errors
+/// Returns [`ConfigError::Invalid`] naming the undersized host/instance type.
+pub fn validate_aws_instance_sizing(file: &HermitJson) -> Result<(), ConfigError> {
+    const MIB: u64 = 1 << 20;
+    let s = &file.sandbox;
+    let mut need_mem = parse_quantity(&s.memory).ok_or_else(|| invalid("sandbox.memory: a quantity like 1Gi"))?;
+    if need_mem == 0 {
+        return Err(invalid("sandbox.memory must be positive"));
+    }
+    let mut need_cpu = s.cpu;
+    for (name, p) in &s.profiles {
+        if let Some(m) = p.memory.as_deref() {
+            let pm =
+                parse_quantity(m).ok_or_else(|| invalid(format!("sandbox.profiles.{name}.memory: bad quantity")))?;
+            if pm > need_mem {
+                need_mem = pm;
+            }
+        }
+        if let Some(c) = p.cpu
+            && c > need_cpu
+        {
+            need_cpu = c;
+        }
+    }
+    let fb = &file.fabric.aws.fallback_host;
+    let fb_mem = parse_quantity(&fb.memory).ok_or_else(|| invalid("fabric.aws.fallbackHost.memory: bad quantity"))?;
+    let reserve =
+        parse_quantity(&fb.reserve).ok_or_else(|| invalid("fabric.aws.fallbackHost.reserve: bad quantity"))?;
+    let fb_avail = fb_mem.saturating_sub(reserve);
+    if fb_avail < need_mem {
+        return Err(invalid(format!(
+            "fabric.aws.fallbackHost has 0 memory slots: {} MiB - {} MiB reserve = {} MiB < {} MiB sandbox memory",
+            fb_mem / MIB,
+            reserve / MIB,
+            fb_avail / MIB,
+            need_mem / MIB
+        )));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fb_cpu_slots =
+        (f64::from(fb.cpus) * f64::from(file.fabric.cpu_overcommit) / f64::from(need_cpu)).floor() as u64;
+    if fb_cpu_slots == 0 {
+        return Err(invalid(format!(
+            "fabric.aws.fallbackHost has 0 CPU slots ({} vCPUs * {}x overcommit < {} sandbox CPU)",
+            fb.cpus, file.fabric.cpu_overcommit, need_cpu
+        )));
+    }
+    for ty in file.fabric.aws.effective_instance_types().into_iter().flatten() {
+        let Some((vcpus, nominal_bytes)) = aws_instance_specs(ty) else {
+            continue;
+        };
+        let usable = nominal_bytes / HOST_USABLE_MEM_DEN * HOST_USABLE_MEM_NUM;
+        let avail = usable.saturating_sub(reserve);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cpu_slots = (f64::from(vcpus) * f64::from(file.fabric.cpu_overcommit) / f64::from(need_cpu)).floor() as u64;
+        if avail < need_mem || cpu_slots == 0 {
+            return Err(invalid(format!(
+                "fabric.aws instance type {ty:?} has 0 placeable slots: nominal {} GiB (~{} MiB usable) - {} MiB reserve = {} MiB for {} MiB sandbox ({vcpus} vCPUs * {}x overcommit / {} CPU)",
+                nominal_bytes >> 30,
+                usable / MIB,
+                reserve / MIB,
+                avail / MIB,
+                need_mem / MIB,
+                file.fabric.cpu_overcommit,
+                need_cpu,
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     /// Reads and checks `hermit.json` and the files it names.
     ///
@@ -619,6 +755,7 @@ impl Config {
         ] {
             parse_quantity(m).ok_or_else(|| invalid(format!("fabric: {m:?} is not a quantity")))?;
         }
+        validate_aws_instance_sizing(&file)?;
         if s.drive.as_deref().is_some_and(|d| !valid_drive(d)) {
             return Err(invalid(
                 "sandbox.drive must be lowercase letters, digits and -, and not ws",
@@ -1203,5 +1340,37 @@ mod tests {
         assert_eq!(immediate.sandbox().idle_ms(), 0);
         let fast = load_edited(&|v| v["sandbox"]["idleSeconds"] = serde_json::json!(15)).unwrap();
         assert_eq!(fast.sandbox().idle_ms(), 15_000);
+    }
+
+    #[test]
+    fn instance_type_ram_validation_rejects_zero_slot_hosts() {
+        assert_eq!(aws_instance_specs("c6id.xlarge"), Some((4, 8 << 30)));
+        assert_eq!(aws_instance_specs("m6id.xlarge"), Some((4, 16 << 30)));
+        assert_eq!(aws_instance_specs("r6id.xlarge"), Some((4, 32 << 30)));
+        assert_eq!(aws_instance_specs("m6idn.xlarge"), Some((4, 16 << 30)));
+        assert_eq!(aws_instance_specs("r6idn.xlarge"), Some((4, 32 << 30)));
+        assert_eq!(aws_instance_specs("c6id.2xlarge"), Some((8, 16 << 30)));
+
+        // 8 GiB c6id.xlarge (~7.6 GiB usable) - 1 GiB reserve = ~6.6 GiB < 7 GiB sandbox -> 0 slots -> rejected.
+        let err = load_edited(&|v| {
+            v["sandbox"]["memory"] = serde_json::json!("7Gi");
+            v["sandbox"]["cpu"] = serde_json::json!(2);
+            v["fabric"]["aws"]["instanceTypes"] = serde_json::json!(["m6id.xlarge", "c6id.xlarge"]);
+            v["fabric"]["aws"]["fallbackHost"] = serde_json::json!({"memory": "15.5Gi", "reserve": "1Gi", "cpus": 4});
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("c6id.xlarge"), "{err}");
+
+        // 16 GiB m6id.xlarge and 32 GiB r6id.xlarge fit 7 GiB + 1 GiB reserve cleanly.
+        assert!(
+            load_edited(&|v| {
+                v["sandbox"]["memory"] = serde_json::json!("7Gi");
+                v["sandbox"]["cpu"] = serde_json::json!(2);
+                v["fabric"]["aws"]["instanceTypes"] = serde_json::json!(["m6id.xlarge", "r6id.xlarge"]);
+                v["fabric"]["aws"]["fallbackHost"] =
+                    serde_json::json!({"memory": "15.5Gi", "reserve": "1Gi", "cpus": 4});
+            })
+            .is_ok()
+        );
     }
 }

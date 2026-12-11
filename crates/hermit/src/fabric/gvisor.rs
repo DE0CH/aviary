@@ -19,7 +19,8 @@ use crate::fabric::hosts::{self, HostRow, HostStatus, Sizing};
 use crate::fabric::network::{self, EgressSource};
 use crate::fabric::sandboxd::{self, Clients, Connect};
 use crate::fabric::{
-    CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, infra_pool, migrate, placement, scaler,
+    CreateError, CreateSpec, Fabric, FabricError, Fut, Launch, Place, ThawOutcome, infra_pool, migrate, placement,
+    scaler,
 };
 use crate::tasks::Claim;
 
@@ -505,7 +506,11 @@ impl Fabric for Gvisor {
         })
     }
 
-    fn thaw<'a>(&'a self, spec: &'a CreateSpec, frozen: &'a crate::db::Frozen) -> Fut<'a, Result<(), CreateError>> {
+    fn thaw<'a>(
+        &'a self,
+        spec: &'a CreateSpec,
+        frozen: &'a crate::db::Frozen,
+    ) -> Fut<'a, Result<ThawOutcome, CreateError>> {
         Box::pin(async move {
             let core = self.core().map_err(|e| CreateError::Unreachable(e.0))?;
             let fail = |class: &str, message: String| CreateError::Failed {
@@ -543,8 +548,8 @@ impl Fabric for Gvisor {
                     key: hex,
                 },
             };
-            match client.thaw(&req).await {
-                Ok(_) => {}
+            let outcome = match client.thaw(&req).await {
+                Ok(_) => ThawOutcome::Restored,
                 Err(e) if sandboxd::is_already_here(&e) => {
                     if !is_running_on_host(&client, &spec.name, Some(spec.ip)).await {
                         return Err(sandboxd::create_error(&e));
@@ -554,24 +559,33 @@ impl Fabric for Gvisor {
                         host = %spec.host,
                         "sandbox already running on host after thaw takeover; adopting"
                     );
+                    ThawOutcome::Restored
                 }
-                Err(e) if frozen.rollback_gen.is_some() => {
-                    // Tier-4B fallback: RAM snapshot failed to restore — boot a fresh container on the latest
-                    // committed workspace snapshot and resume the agent harness from the durable transcript.
+                Err(e) if frozen.rollback_gen.is_some() || sandboxd::is_fatal_restore_error(&e) => {
+                    // Frozen RAM failed to restore (e.g. runsc restore 128 across bundle/mount changes or corrupt
+                    // checkpoint): boot a fresh container on `/workspace` instead of stranding the session.
+                    let event = if frozen.rollback_gen.is_some() {
+                        "sandbox_rollback_tier4b_fallback"
+                    } else {
+                        "sandbox_thaw_fresh_boot_fallback"
+                    };
                     tracing::error!(
-                        event = "sandbox_rollback_tier4b_fallback",
+                        event,
                         sandbox = %spec.sandbox_id,
                         host = %spec.host,
-                        rollback_gen = frozen.rollback_gen.unwrap_or(0),
+                        rollback_gen = ?frozen.rollback_gen,
                         error = %e,
-                        "rollback RAM restore failed; falling back to Tier-4B fresh boot"
+                        "frozen RAM restore failed; falling back to fresh boot from /workspace"
                     );
-                    self.rollbacks.inc();
+                    if frozen.rollback_gen.is_some() {
+                        self.rollbacks.inc();
+                    }
                     let s = Self::sandboxd_spec(&core, spec);
                     client.create(&s).await.map_err(|ce| sandboxd::create_error(&ce))?;
+                    ThawOutcome::FreshBootFallback
                 }
                 Err(e) => return Err(sandboxd::create_error(&e)),
-            }
+            };
             if let Err(e) = self.push_gateway_peers(&core).await {
                 tracing::warn!(sandbox = %spec.sandbox_id, error = %e, "gateway peers after a thaw (the next pass pushes them)");
             }
@@ -583,7 +597,7 @@ impl Fabric for Gvisor {
                     }
                 }
             }
-            Ok(())
+            Ok(outcome)
         })
     }
 

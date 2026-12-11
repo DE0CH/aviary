@@ -117,6 +117,14 @@ pub fn is_not_paused(e: &Error) -> bool {
     matches!(e, Error::Status { status: 409, body } if body.contains("is not paused"))
 }
 
+/// Whether `e` is a fatal restore error from `sandboxd` (`500` / `502`, e.g. `runsc restore exited 128` due to an
+/// incompatible bundle/checkpoint or corrupt frozen image), where retrying the same frozen snapshot will keep failing
+/// and falling back to a fresh container boot from `/workspace` is the safe recovery path.
+#[must_use]
+pub fn is_fatal_restore_error(e: &Error) -> bool {
+    matches!(e, Error::Status { status: 500 | 502, .. })
+}
+
 /// A create's failure as the start reads it (11.2 step 5): 503 busy (a fixed table full, the shared filesystem not
 /// mounted) is retried; 409 `ip … is used by <name>` names the stale sandbox; no answer is `Unreachable`; any
 /// other answer fails the start with its class.
@@ -168,5 +176,12 @@ mod tests {
         assert!(!is_already_here(&st(500, "sbx-0a1b is already here")));
         assert!(is_not_paused(&st(409, "sbx-0a1b is not paused")));
         assert!(!is_not_paused(&st(404, "sbx-0a1b is not running here")));
+        assert!(is_fatal_restore_error(&st(
+            502,
+            "runsc restore exited 128: mount mismatch"
+        )));
+        assert!(is_fatal_restore_error(&st(500, "internal error")));
+        assert!(!is_fatal_restore_error(&st(503, "busy")));
+        assert!(!is_fatal_restore_error(&st(409, "sbx-0a1b is already here")));
     }
 }
