@@ -52,6 +52,9 @@ spec:
             - {name: TOOLS_ACCEPT_GATEWAY, valueFrom: {secretKeyRef: {name: tools, key: TOOLS_ACCEPT_GATEWAY}}}
             - {name: TOOLS_TOKEN_HERMIT, valueFrom: {secretKeyRef: {name: tools, key: TOOLS_TOKEN_HERMIT}}}
             # the variables tools.json names (keyEnv, tokenEnv, ${VAR} in upstream headers)
+            - {name: EXA_API_KEY, valueFrom: {secretKeyRef: {name: tools, key: EXA_API_KEY}}}
+            - {name: TIKHUB_API, valueFrom: {secretKeyRef: {name: tools, key: TIKHUB_API}}}
+            - {name: ANYAPI_API_KEY, valueFrom: {secretKeyRef: {name: tools, key: ANYAPI_API_KEY}}}
           readinessProbe:
             httpGet: {path: /readyz, port: ops}
             periodSeconds: 3

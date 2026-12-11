@@ -65,6 +65,6 @@ patches:
   - target: {kind: Deployment, name: egress}
     patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
   - target: {kind: Deployment, name: tools}
-    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
+    patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "2026-12-11-tools-keys"}}]'
   - target: {kind: Deployment, name: cloudflared}
     patch: '[{"op": "add", "path": "/spec/template/metadata/annotations", "value": {"kamyee/secrets-rev": "initial"}}]'
