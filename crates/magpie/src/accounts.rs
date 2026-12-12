@@ -39,7 +39,7 @@ impl KeyType for KeyLen32 {
 /// (e.g. `MAGPIE_TOKEN_HERMIT`) under the dedicated HKDF domain `"aviary/user-oauth-v1"`.
 #[must_use]
 pub fn derive_key(fallback_secret: &str) -> [u8; 32] {
-    let raw = std::env::var("MAGPIE_OAUTH_KEY")
+    let raw = aviary_core::env::try_required("MAGPIE_OAUTH_KEY")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| fallback_secret.to_owned());
@@ -72,10 +72,11 @@ fn seal_token(key: &[u8; 32], person: &str, provider: OAuthProvider, token: &str
         .map_err(|_| Error::Internal("oauth nonce generation failed".to_owned()))?;
     let unbound =
         UnboundKey::new(&AES_256_GCM, key).map_err(|_| Error::Internal("oauth key init failed".to_owned()))?;
-    let aead = LessSafeKey::new(unbound);
+    let cipher = LessSafeKey::new(unbound);
     let aad = aad_bytes(person, provider);
     let mut buf = token.as_bytes().to_vec();
-    aead.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(&aad), &mut buf)
+    cipher
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(&aad), &mut buf)
         .map_err(|_| Error::Internal("oauth token encryption failed".to_owned()))?;
     let mut out = Vec::with_capacity(NONCE_LEN + buf.len());
     out.extend_from_slice(&nonce_bytes);
@@ -93,10 +94,10 @@ fn open_token(key: &[u8; 32], person: &str, provider: OAuthProvider, blob: &[u8]
         .map_err(|_| Error::Internal("stored oauth nonce length".to_owned()))?;
     let unbound =
         UnboundKey::new(&AES_256_GCM, key).map_err(|_| Error::Internal("oauth key init failed".to_owned()))?;
-    let aead = LessSafeKey::new(unbound);
+    let cipher = LessSafeKey::new(unbound);
     let aad = aad_bytes(person, provider);
     let mut ct = blob[NONCE_LEN..].to_vec();
-    let pt = aead
+    let pt = cipher
         .open_in_place(Nonce::assume_unique_for_key(nonce_arr), Aad::from(&aad), &mut ct)
         .map_err(|_| Error::Internal("oauth token authentication failed".to_owned()))?;
     String::from_utf8(pt.to_vec()).map_err(|_| Error::Internal("oauth token is not valid utf-8".to_owned()))

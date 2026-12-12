@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo } from "react";
 import { Platform, View, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
-import { requireNativeView } from "expo-modules-core";
+import { requireNativeViewManager } from "expo-modules-core";
 
 export interface NativeModelMenuThinkingLevel {
   id: string;
@@ -69,7 +69,7 @@ function getNativeView(): React.ComponentType<RawNativeModelMenuButtonProps> | n
   if (Platform.OS !== "ios") return null;
   if (cachedNativeView) return cachedNativeView;
   try {
-    cachedNativeView = requireNativeView<RawNativeModelMenuButtonProps>("NativeUIKit", "NativeModelMenuButton");
+    cachedNativeView = requireNativeViewManager<RawNativeModelMenuButtonProps>("NativeModelMenuButton");
     return cachedNativeView;
   } catch {
     return null;

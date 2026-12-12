@@ -1,11 +1,11 @@
 import ExpoModulesCore
 import UIKit
 
-public final class NativeUIKitModule: Module {
+/// Stage 1: Native UIButton + UIMenu model & thinking-level selector (Option B STRICT)
+public final class NativeModelMenuButtonModule: Module {
   public func definition() -> ModuleDefinition {
-    Name("NativeUIKit")
+    Name("NativeModelMenuButton")
 
-    // Stage 1: Native UIButton + UIMenu model & thinking-level selector (Option B STRICT)
     View(NativeModelMenuButton.self) {
       Events("onSelectModel", "onSelectThinkingLevel")
 
@@ -25,8 +25,14 @@ public final class NativeUIKitModule: Module {
         view.setDisabled(value)
       }
     }
+  }
+}
 
-    // Stage 2: Native UICollectionView + DiffableDataSource sidebar conversation list
+/// Stage 2: Native UICollectionView + DiffableDataSource sidebar conversation list
+public final class NativeSidebarListModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("NativeSidebarList")
+
     View(NativeSidebarListView.self) {
       Events("onSelectItem", "onSwipeAction", "onContextAction")
 
@@ -38,8 +44,14 @@ public final class NativeUIKitModule: Module {
         view.setSelectedId(value)
       }
     }
+  }
+}
 
-    // Stage 3: Native UITextView composer input with image paste, clamped auto-height, and keep-keyboard-open Send
+/// Stage 3: Native UITextView composer input with image paste, clamped auto-height, and keep-keyboard-open Send
+public final class NativeComposerInputModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("NativeComposerInput")
+
     View(NativeComposerInputView.self) {
       Events("onChangeText", "onContentHeightChange", "onSubmitEditing", "onPasteImages", "onFocusChange")
 
@@ -97,8 +109,14 @@ public final class NativeUIKitModule: Module {
         }
       }
     }
+  }
+}
 
-    // Stage 4: Native UISheetPresentationController host
+/// Stage 4: Native UISheetPresentationController host
+public final class NativeSheetModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("NativeSheet")
+
     View(NativeSheetView.self) {
       Events("onDismiss")
 
@@ -118,8 +136,14 @@ public final class NativeUIKitModule: Module {
         view.setSheetTitle(value)
       }
     }
+  }
+}
 
-    // Stage 4: Native UIContextMenuInteraction wrapper
+/// Stage 4: Native UIContextMenuInteraction wrapper
+public final class NativeContextMenuModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("NativeContextMenu")
+
     View(NativeContextMenuView.self) {
       Events("onSelectAction")
 

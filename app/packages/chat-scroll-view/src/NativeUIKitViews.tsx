@@ -1,6 +1,6 @@
 import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef } from "react";
 import { Platform, View, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
-import { requireNativeView } from "expo-modules-core";
+import { requireNativeViewManager } from "expo-modules-core";
 
 // --- Stage 2: NativeSidebarListView ---
 
@@ -152,10 +152,10 @@ interface RawNativeContextMenuProps {
   children?: React.ReactNode;
 }
 
-function tryRequireIosView<P>(viewName: string): React.ComponentType<P> | null {
+function tryRequireIosView<P>(moduleName: string): React.ComponentType<P> | null {
   if (Platform.OS !== "ios") return null;
   try {
-    return requireNativeView<P>("NativeUIKit", viewName);
+    return requireNativeViewManager<P>(moduleName);
   } catch {
     return null;
   }
@@ -168,7 +168,7 @@ let cachedContextMenu: React.ComponentType<RawNativeContextMenuProps> | null | u
 
 export function isNativeUIKitSupported(): boolean {
   if (Platform.OS !== "ios") return false;
-  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarListView");
+  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarList");
   return cachedSidebar !== null;
 }
 
@@ -181,7 +181,7 @@ export function NativeSidebarListView({
   onSwipeAction,
   onContextAction,
 }: NativeSidebarListViewProps): React.ReactElement | null {
-  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarListView");
+  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarList");
   const NativeView = cachedSidebar;
   const sectionsJson = useMemo(() => JSON.stringify(sections), [sections]);
   const handleSelect = useCallback(
@@ -234,7 +234,7 @@ export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, Nat
     },
     ref,
   ) {
-    if (cachedComposer === undefined) cachedComposer = tryRequireIosView("NativeComposerInputView");
+    if (cachedComposer === undefined) cachedComposer = tryRequireIosView("NativeComposerInput");
     const NativeView = cachedComposer;
     const innerRef = useRef<RawNativeComposerRef | null>(null);
 
@@ -308,7 +308,7 @@ export function NativeSheetView({
   onDismiss,
   children,
 }: NativeSheetViewProps): React.ReactElement | null {
-  if (cachedSheet === undefined) cachedSheet = tryRequireIosView("NativeSheetView");
+  if (cachedSheet === undefined) cachedSheet = tryRequireIosView("NativeSheet");
   const NativeView = cachedSheet;
   const handleDismiss = useCallback(() => onDismiss?.(), [onDismiss]);
   if (!NativeView) return null;
@@ -334,7 +334,7 @@ export function NativeContextMenuView({
   onSelectAction,
   children,
 }: NativeContextMenuViewProps): React.ReactElement {
-  if (cachedContextMenu === undefined) cachedContextMenu = tryRequireIosView("NativeContextMenuView");
+  if (cachedContextMenu === undefined) cachedContextMenu = tryRequireIosView("NativeContextMenu");
   const NativeView = cachedContextMenu;
   const actionsJson = useMemo(() => JSON.stringify(actions), [actions]);
   const handleSelect = useCallback(

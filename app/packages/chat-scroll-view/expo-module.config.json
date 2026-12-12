@@ -1,9 +1,13 @@
 {
-  "platforms": ["ios", "android"],
-  "ios": {
-    "modules": ["ChatScrollViewModule", "NativeUIKitModule"]
-  },
-  "android": {
-    "modules": ["expo.modules.chatscrollview.ChatScrollViewModule"]
+  "platforms": ["apple"],
+  "apple": {
+    "modules": [
+      "ChatScrollViewModule",
+      "NativeModelMenuButtonModule",
+      "NativeSidebarListModule",
+      "NativeComposerInputModule",
+      "NativeSheetModule",
+      "NativeContextMenuModule"
+    ]
   }
 }
