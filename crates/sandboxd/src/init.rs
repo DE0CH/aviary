@@ -388,16 +388,26 @@ fn apply_sysctls_and_limits() {
     }
 }
 
+/// Picks the first hardware NIC (one backed by `/sys/class/net/<iface>/device`) in sorted order,
+/// ignoring virtual interfaces such as `lo`, `dummy0`, `wg0`, `veth*`, and `sit0`.
+fn select_primary_nic(entries: &[(String, bool)]) -> Option<String> {
+    let mut names: Vec<&str> = entries.iter().filter(|(_, has_dev)| *has_dev).map(|(n, _)| n.as_str()).collect();
+    names.sort_unstable();
+    names.first().map(|s| (*s).to_owned())
+}
+
 fn find_primary_nic() -> Option<(String, String)> {
     for _ in 0..50 {
         if let Ok(rd) = fs::read_dir("/sys/class/net") {
-            let mut names: Vec<String> = rd
+            let entries: Vec<(String, bool)> = rd
                 .flatten()
                 .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n != "lo" && !n.starts_with("wg") && !n.starts_with("veth"))
+                .map(|n| {
+                    let has_dev = Path::new(&format!("/sys/class/net/{n}/device")).exists();
+                    (n, has_dev)
+                })
                 .collect();
-            names.sort();
-            if let Some(iface) = names.into_iter().next() {
+            if let Some(iface) = select_primary_nic(&entries) {
                 let mac =
                     fs::read_to_string(format!("/sys/class/net/{iface}/address")).unwrap_or_default().trim().to_owned();
                 return Some((iface, mac));
@@ -471,7 +481,7 @@ fn setup_network_and_userdata() -> Option<ParsedUserData> {
         log(&format!("udhcpc on {iface} did not get initial lease"));
     }
     let _ = Command::new("udhcpc")
-        .args(["-i", &iface, "-s", UDHCPC_SCRIPT, "-b", "-q"])
+        .args(["-i", &iface, "-s", UDHCPC_SCRIPT, "-b"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -969,5 +979,17 @@ mod tests {
         let body = b"fe80::1\n2600:1f18:1234:5678::42\n";
         assert_eq!(parse_imds_ipv6(body).as_deref(), Some("2600:1f18:1234:5678::42"));
         assert_eq!(parse_imds_ipv6(b"fe80::1\n"), None);
+    }
+
+    #[test]
+    fn selects_hardware_nic_over_virtual_dummy0() {
+        let entries = vec![
+            ("dummy0".into(), false),
+            ("eth0".into(), true),
+            ("lo".into(), false),
+            ("wg0".into(), false),
+        ];
+        assert_eq!(select_primary_nic(&entries).as_deref(), Some("eth0"));
+        assert_eq!(select_primary_nic(&[("dummy0".into(), false), ("lo".into(), false)]), None);
     }
 }
