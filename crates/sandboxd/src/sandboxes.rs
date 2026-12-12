@@ -1083,13 +1083,13 @@ impl Sandboxes {
         quiet(&["umount", root.as_str()]);
         quiet(&["umount", sd.as_str()]);
         let scratch_obj = t.scratch_object();
-        let file = img.as_str().rsplit('/').next().unwrap_or("");
-        let scratch_root = path!("/var/lib/sbx/scratch");
-        let up = proc::start_pipeline(&[
-            (&["tar", "--sparse", "-C", scratch_root.as_str(), "-cf", "-", file], &[]),
-            (&["/proc/self/exe", "seal"], &[seal_env.as_str()]),
-            (&["/proc/self/exe", "s3-put", scratch_obj.as_str()], &aws),
-        ])
+        let manifest_path = crate::storage::scratch_manifest(name);
+        let scratch_env: [&str; 5] =
+            [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str(), seal_env.as_str()];
+        let up = proc::start_pipeline(&[(
+            &["/proc/self/exe", "scratch-put", img.as_str(), scratch_obj.as_str(), manifest_path.as_str()],
+            &scratch_env,
+        )])
         .and_then(|p| p.finish(30 * 60_000));
         if let Err(x) = up {
             return Err(lost(self, x.msg.as_str()));
@@ -1227,11 +1227,13 @@ impl Sandboxes {
 
         let t1 = mono_ms();
         let scratch_obj = t.scratch_object();
-        let up = proc::start_pipeline(&[
-            (&["tar", "--sparse", "-C", ckpt_dir.as_str(), "-cf", "-", file], &[]),
-            (&["/proc/self/exe", "seal"], &[seal_env.as_str()]),
-            (&["/proc/self/exe", "s3-put", scratch_obj.as_str()], &aws),
-        ])
+        let manifest_path = crate::storage::scratch_manifest(name);
+        let scratch_env: [&str; 5] =
+            [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str(), seal_env.as_str()];
+        let up = proc::start_pipeline(&[(
+            &["/proc/self/exe", "scratch-put", ckpt_img.as_str(), scratch_obj.as_str(), manifest_path.as_str()],
+            &scratch_env,
+        )])
         .and_then(|p| p.finish(30 * 60_000));
         crate::util::remove_file(ckpt_img.as_str());
         if let Err(x) = up {
@@ -1269,11 +1271,14 @@ impl Sandboxes {
             let scratch_root = path!("/var/lib/sbx/scratch");
             crate::util::mkdir(scratch_root.as_str(), 0o700)?;
             let scratch_obj = t.scratch_object();
-            proc::start_pipeline(&[
-                (&["/proc/self/exe", "s3-get", scratch_obj.as_str()], &aws),
-                (&["/proc/self/exe", "open"], &[seal_env.as_str()]),
-                (&["tar", "--sparse", "-C", scratch_root.as_str(), "-xf", "-"], &[]),
-            ])?
+            let img = crate::storage::scratch_img(name);
+            let manifest_path = crate::storage::scratch_manifest(name);
+            let scratch_env: [&str; 5] =
+                [aws_env[0].as_str(), aws_env[1].as_str(), aws_env[2].as_str(), aws_env[3].as_str(), seal_env.as_str()];
+            proc::start_pipeline(&[(
+                &["/proc/self/exe", "scratch-get", scratch_obj.as_str(), img.as_str(), manifest_path.as_str()],
+                &scratch_env,
+            )])?
             .finish(30 * 60_000)
             .map_err(|x| err!(502, "the scratch file did not come back: {}", tail_chars(x.msg.as_str(), 300)))?;
             if std::fs::metadata(crate::storage::scratch_img(name).as_str()).is_err() {

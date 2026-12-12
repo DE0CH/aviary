@@ -36,6 +36,9 @@ pub fn mkfs_argv(img: &str) -> [&str; 10] {
 pub fn scratch_img(name: &str) -> P {
     path!("/var/lib/sbx/scratch/{name}.img")
 }
+pub fn scratch_manifest(name: &str) -> P {
+    path!("/var/lib/sbx/scratch/{name}.manifest")
+}
 pub fn scratch_dir(name: &str) -> P {
     path!("/var/lib/sbx/scratch/{name}")
 }
@@ -596,6 +599,7 @@ pub fn teardown(name: &str) {
     quiet(&["umount", "-l", sd.as_str()]);
     quiet(&["rmdir", root.as_str(), sd.as_str()]);
     crate::util::remove_file(scratch_img(name).as_str());
+    crate::util::remove_file(scratch_manifest(name).as_str());
     if std::fs::symlink_metadata(ws.as_str()).is_ok() {
         quiet(&["rm", "-rf", ws.as_str()]);
     }

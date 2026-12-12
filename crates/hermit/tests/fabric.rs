@@ -2663,8 +2663,11 @@ async fn frozen_sandboxes_are_evicted_only_when_their_slot_is_needed() {
     assert!(!sim.sandboxes.lock().unwrap().contains_key(&x_name));
     assert_eq!(
         rig.ec2.credentials.lock().unwrap().clone(),
-        vec![format!("write frozen-images {o},{o}.scratch", o = fx.object)],
-        "the eviction's credentials name its two objects only, to write"
+        vec![format!(
+            "write frozen-images {o},{o}.scratch,frozen/{x}/chunks/*",
+            o = fx.object
+        )],
+        "the eviction's credentials name its objects and chunk prefix only, to write"
     );
     assert!(frozen_here(&rig, y).await, "y (less time left) was evicted too");
     assert_eq!(
