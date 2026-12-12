@@ -42,9 +42,7 @@ export const RetainedPanel = memo(function RetainedPanel({
 }: RetainedPanelProps) {
   const visibleStyle = StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.root, style);
   const panelStyle = active
-    ? Platform.OS === "ios"
-      ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.active)
-      : visibleStyle
+    ? visibleStyle
     : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(
         visibleStyle,
         Platform.OS === "ios" ? styles.hiddenIos : styles.hiddenDefault,
@@ -70,11 +68,8 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  active: {
-    opacity: 1,
-    zIndex: 1,
-  },
   // Zero-relayout overlay stacking on iOS: avoids Yoga full-tree relayout on conversation/panel switch.
+  // Active panels intentionally keep default zIndex (unset) so sibling floating headers/overlays stay on top.
   hiddenIos: {
     position: "absolute",
     top: 0,
