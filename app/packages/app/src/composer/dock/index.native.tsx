@@ -17,6 +17,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withTiming,
+  type AnimatedProps,
   type SharedValue,
 } from "react-native-reanimated";
 import {
@@ -85,7 +86,7 @@ function ComposerViewportContent({
   style,
   fullscreen = false,
   ...props
-}: ViewProps & { fullscreen?: boolean }) {
+}: AnimatedProps<ViewProps> & { fullscreen?: boolean }) {
   const compact = useIsCompactFormFactor();
   const sizing = useContext(ViewportSizing);
   if (!sizing) throw new Error("ComposerViewportContent requires ComposerViewport");
