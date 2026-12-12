@@ -1655,6 +1655,7 @@ function ActiveAgentComposer({
         renderInlineDrawer={false}
       />
       <Composer
+        key={`${serverId}:${agentId}`}
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}

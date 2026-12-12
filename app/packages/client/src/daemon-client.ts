@@ -3870,7 +3870,13 @@ export class DaemonClient {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      const err = new Error(payload.error ?? "sendAgentMessage rejected") as Error & {
+        retryable?: boolean;
+      };
+      if (payload.retryable) {
+        err.retryable = true;
+      }
+      throw err;
     }
     return payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {};
   }

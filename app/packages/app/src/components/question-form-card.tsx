@@ -246,12 +246,14 @@ function QuestionNavButton({
       onPress={handlePress}
       disabled={isResponding}
     >
-      {isAnswered ? (
-        <Check
-          size={12}
-          color={isActive ? theme.colors.foreground : theme.colors.foregroundMuted}
-        />
-      ) : null}
+      <View style={styles.questionNavCheckSlot}>
+        {isAnswered ? (
+          <Check
+            size={12}
+            color={isActive ? theme.colors.foreground : theme.colors.foregroundMuted}
+          />
+        ) : null}
+      </View>
       <Text style={textStyle} numberOfLines={1}>
         {header}
       </Text>
@@ -707,7 +709,7 @@ export function QuestionFormCard({
             <View style={styles.optionsWrap} {...optionsGroupAccessibility}>
               {activeQuestion.options.map((opt, optIndex) => (
                 <QuestionOptionRow
-                  key={optIndex}
+                  key={`${activeQuestion.header}:${optIndex}`}
                   qIndex={resolvedActiveQuestionIndex}
                   optIndex={optIndex}
                   option={opt}
@@ -847,6 +849,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
+  },
+  questionNavCheckSlot: {
+    width: 12,
+    height: 12,
+    alignItems: "center",
+    justifyContent: "center",
   },
   questionNavText: {
     fontSize: theme.fontSize.base,

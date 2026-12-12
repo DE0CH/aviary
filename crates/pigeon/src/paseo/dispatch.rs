@@ -719,11 +719,17 @@ impl Handler {
 
     async fn send(&self) {
         let agent = str_field(&self.m, "agentId").unwrap_or("").to_owned();
-        let answer = |accepted: bool, error: Option<String>| json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error});
+        let answer = |accepted: bool, error: Option<String>, retryable: bool| {
+            if retryable {
+                json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error, "retryable": true})
+            } else {
+                json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error})
+            }
+        };
         let Some(id) = self.agent_id() else {
             return self.reply(
                 "send_agent_message_response",
-                &answer(false, Some(strings::NOT_FOUND.into())),
+                &answer(false, Some(strings::NOT_FOUND.into()), false),
             );
         };
         if self.app.identities().people_pick_model()
@@ -734,13 +740,13 @@ impl Handler {
                     if let Some(picked) = c.picked_model.as_deref().filter(|s| !s.is_empty())
                         && let Some(err) = retired_model_error(&models, picked, self.locale())
                     {
-                        return self.reply("send_agent_message_response", &answer(false, Some(err)));
+                        return self.reply("send_agent_message_response", &answer(false, Some(err), false));
                     }
                 }
                 Err(Fail::NotFound) => {
                     return self.reply(
                         "send_agent_message_response",
-                        &answer(false, Some(strings::NOT_FOUND.into())),
+                        &answer(false, Some(strings::NOT_FOUND.into()), false),
                     );
                 }
                 Err(_) => {}
@@ -748,7 +754,7 @@ impl Handler {
         }
         let images = match self.upload_images(self.m.get("images")).await {
             Ok(i) => i,
-            Err(e) => return self.reply("send_agent_message_response", &answer(false, Some(e))),
+            Err(e) => return self.reply("send_agent_message_response", &answer(false, Some(e), false)),
         };
         let req = SendRequest {
             client_message_id: str_field(&self.m, "messageId")
@@ -759,10 +765,14 @@ impl Handler {
             files: Self::files(self.m.get("attachments")),
         };
         match self.turn_calls().send_turn(id, &req).await {
-            Ok(_) => self.reply("send_agent_message_response", &answer(true, None)),
+            Ok(_) => self.reply("send_agent_message_response", &answer(true, None, false)),
             Err(e) => {
                 let f = fail(e);
-                self.reply("send_agent_message_response", &answer(false, Some(self.send_error(&f))));
+                let retryable = matches!(f, Fail::Unreachable);
+                self.reply(
+                    "send_agent_message_response",
+                    &answer(false, Some(self.send_error(&f)), retryable),
+                );
             }
         }
     }
@@ -1272,7 +1282,7 @@ impl Handler {
     }
 
     /// 7.5.9: the answer goes to magpie with its answers keyed as Claude Code reads them ([`answers_by_question`]);
-    /// the protocol has no reply.
+    /// replies `agent_permission_resolved` on acceptance or idempotent `409 already_resolved` so retries never time out.
     async fn answer(&self) {
         let (Some(id), Some(ask)) = (self.agent_id(), str_field(&self.m, "requestId")) else {
             return;
@@ -1288,8 +1298,22 @@ impl Handler {
         if let Some(input) = response.updated_input.as_mut() {
             answers_by_question(input);
         }
-        if let Err(e) = self.calls().answer_ask(id, ask, &response).await {
-            tracing::warn!(error = %e, "ask answer failed");
+        match self.calls().answer_ask(id, ask, &response).await {
+            Ok(()) => {
+                self.reply(
+                    "agent_permission_resolved",
+                    &json!({"agentId": id.to_string(), "requestId": ask, "resolution": &response}),
+                );
+            }
+            Err(e) if e.code() == Some(&ErrorCode::AlreadyResolved) => {
+                self.reply(
+                    "agent_permission_resolved",
+                    &json!({"agentId": id.to_string(), "requestId": ask, "resolution": &response}),
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "ask answer failed");
+            }
         }
     }
 

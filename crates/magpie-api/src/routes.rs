@@ -239,6 +239,8 @@ pub const CONVERSATION_SCHEDULES: &str = "/v1/conversations/{id}/schedules";
 pub const CONVERSATION_COMMANDS: &str = "/v1/conversations/{id}/commands";
 /// `DELETE` a message that waits for the running turn to end (`pendingMessages` with `held`): taken back.
 pub const CONVERSATION_PENDING: &str = "/v1/conversations/{id}/pending/{clientMessageId}";
+/// `POST` promote a queued mid-turn message to send immediately and stop the running turn.
+pub const CONVERSATION_PENDING_SEND_NOW: &str = "/v1/conversations/{id}/pending/{clientMessageId}/send-now";
 /// `GET` the conversation's tasks (the app's activity panel).
 pub const CONVERSATION_TASKS: &str = "/v1/conversations/{id}/tasks";
 /// `POST` stop one of them.
@@ -394,6 +396,7 @@ pub const ROUTES: &[Route] = &[
     pigeon_extra("conversation_schedules", Get, CONVERSATION_SCHEDULES, &[200]),
     pigeon_extra("conversation_commands", Get, CONVERSATION_COMMANDS, &[200]),
     pigeon_extra("withdraw_pending", Delete, CONVERSATION_PENDING, &[200]),
+    pigeon_extra("send_pending_now", Post, CONVERSATION_PENDING_SEND_NOW, &[200]),
     pigeon_extra("conversation_tasks", Get, CONVERSATION_TASKS, &[200]),
     pigeon_extra("stop_task", Post, CONVERSATION_TASK_STOP, &[202]),
     pigeon_extra("list_projects", Get, PROJECTS, &[200]),
@@ -712,7 +715,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 128);
+        assert_eq!(ROUTES.len(), 129);
     }
 
     #[test]

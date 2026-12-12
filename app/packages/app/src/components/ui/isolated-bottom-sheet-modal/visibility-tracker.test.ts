@@ -244,6 +244,34 @@ describe("bottom sheet visibility tracker", () => {
 
     expect(context.backPress.press()).toBe(false);
   });
+
+  it("re-presents after an in-flight programmatic dismiss when rapidly reopened", () => {
+    const { sheet, tracker, closeCount } = setup();
+    tracker.attachController(sheet);
+    tracker.syncDesired({ visible: true });
+    tracker.handleSheetIndexChange(0);
+
+    tracker.syncDesired({ visible: false });
+    tracker.syncDesired({ visible: true });
+    tracker.handleSheetDismiss();
+
+    expect(closeCount()).toBe(0);
+    expect(sheet.events).toEqual([
+      { type: "present" },
+      { type: "dismiss" },
+      { type: "present" },
+    ]);
+  });
+
+  it("dismisses and releases Back when disabled while presented", () => {
+    const context = setup();
+    openSheet(context);
+
+    context.tracker.syncDesired({ visible: true, isEnabled: false });
+
+    expect(context.backPress.press()).toBe(false);
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+  });
 });
 
 it("does not cancel the owner's editor when the compact sheet leaves the tree on resize", () => {

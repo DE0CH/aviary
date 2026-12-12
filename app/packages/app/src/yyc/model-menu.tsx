@@ -152,7 +152,15 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     () => ({ modelId: agent?.model, level: agent?.thinkingOptionId }),
     [agent?.model, agent?.thinkingOptionId],
   );
-  const [pending, setPending] = useState<PendingPick | null>(null);
+  const pending = useHarnessSwitchStore((state) => state.pendingPicks[agentId] ?? null);
+  const setPending = useCallback(
+    (next: PendingPick | null | ((before: PendingPick | null) => PendingPick | null)) => {
+      const current = useHarnessSwitchStore.getState().pendingPicks[agentId] ?? null;
+      const resolved = typeof next === "function" ? next(current) : next;
+      useHarnessSwitchStore.getState().setPendingPick(agentId, resolved);
+    },
+    [agentId],
+  );
   useEffect(() => {
     if (!pending) return undefined;
     if (pickSettled(server, pending)) {
@@ -161,14 +169,14 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     }
     const timer = setTimeout(() => setPending(null), PICK_SHOWN_MS);
     return () => clearTimeout(timer);
-  }, [pending, server]);
+  }, [pending, server, setPending]);
   const refused = useCallback(
     (error: unknown) => {
       setPending(null);
       useHarnessSwitchStore.getState().clear(agentId);
       toast.error(toErrorMessage(error));
     },
-    [agentId, toast],
+    [agentId, setPending, toast],
   );
   const shown = shownChoice(server, pending);
   const hasMessages = agent?.lastUserMessageAt != null;
@@ -197,7 +205,7 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
         .then(() => (level ? client.setAgentThinkingOption(agentId, level) : undefined))
         .catch(refused);
     },
-    [agentId, client, isRunning, models, refused, shown.modelId],
+    [agentId, client, isRunning, models, refused, setPending, shown.modelId],
   );
 
   const selectModel = useCallback(
@@ -219,7 +227,7 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
       setPending((before) => ({ ...before, level }));
       client.setAgentThinkingOption(agentId, level).catch(refused);
     },
-    [agentId, client, models, refused, shown.modelId],
+    [agentId, client, models, refused, setPending, shown.modelId],
   );
   const running = runningModel(models, agent?.status === "running", agent?.runtimeInfo?.model, shown.modelId);
   return {

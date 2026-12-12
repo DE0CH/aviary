@@ -543,6 +543,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .withdraw_pending(param_uuid(&f, "id"), &param_str(&f, "clientMessageId"))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
+        "send_pending_now" => c
+            .person(PERSON)
+            .send_pending_now(param_uuid(&f, "id"), &param_str(&f, "clientMessageId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
         "conversation_tasks" => c
             .person(PERSON)
             .conversation_tasks(param_uuid(&f, "id"))

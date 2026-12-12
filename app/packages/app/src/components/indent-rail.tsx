@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, useUnistyles } from "react-native-unistyles";
 
 /**
  * Collapsed chat rows badge their summary with an icon whose center sits 7px into the content
@@ -19,7 +19,19 @@ export function IndentRail({
   children?: ReactNode;
   style?: StyleProp<ViewStyle>;
 }) {
-  return <View style={[styles.rail, style]}>{children}</View>;
+  const { theme } = useUnistyles();
+  return (
+    <View
+      collapsable={false}
+      style={[
+        styles.rail,
+        { borderLeftWidth: RAIL_WIDTH, borderLeftColor: theme.colors.border },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({

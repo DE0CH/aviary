@@ -32,8 +32,9 @@ export function ConversationSidePanel({
   useEffect(() => {
     // a conversation left with its panel chosen: the next one starts without it
     return () => {
-      if (useSidePanel.getState().shown?.sessionId === sessionId)
-        useSidePanel.setState({ shown: null });
+      if (useSidePanel.getState().shown?.sessionId === sessionId) {
+        closeSidePanel();
+      }
     };
   }, [sessionId]);
   // the phone's overlay and the chosen panel move together: folding with a panel beside the chat slides it over the
@@ -43,13 +44,16 @@ export function ConversationSidePanel({
   useEffect(() => {
     const was = previous.current;
     previous.current = { compact, target };
-    if (!kind || !compact) return;
+    if (!isWorkspaceActive || !kind || !compact) return;
     if (!was.compact) usePanelStore.getState().showMobileFileExplorer();
     else if (was.target === "file-explorer" && target !== "file-explorer")
       useSidePanel.setState({ shown: null });
-  }, [compact, kind, target]);
+  }, [compact, isWorkspaceActive, kind, target]);
   // on screen: beside the chat, or on a phone while the overlay is out (yyc/side-panel-state.ts)
-  useSidePanelBack(kind !== null && (!compact || target === "file-explorer"), closeSidePanel);
+  useSidePanelBack(
+    isWorkspaceActive && kind !== null && (!compact || target === "file-explorer"),
+    closeSidePanel,
+  );
   if (!sessionId || !persistenceKey) return null;
   return (
     <ExplorerFrame

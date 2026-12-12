@@ -124,9 +124,17 @@ pub struct Extracted {
 /// Applies the rules to one complete line (its final `\n` included).
 #[must_use]
 pub fn extract(line: &[u8]) -> Extracted {
+    #[derive(Clone, Copy)]
+    enum ProseKind {
+        None,
+        /// Claude Code (`message.content[*].{text,thinking}`) and Qwen Code (`message.parts[*].text`).
+        Assistant,
+        /// Antigravity `PLANNER_RESPONSE` top-level `content` / `thinking`.
+        PlannerResponse,
+    }
     struct Candidate {
         range: Range<usize>,
-        prose: bool,
+        prose: ProseKind,
     }
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut type_range: Option<Range<usize>> = None;
@@ -135,15 +143,22 @@ pub fn extract(line: &[u8]) -> Extracted {
             type_range = Some(r.clone());
         }
         if r.len() >= MEDIA_MIN {
-            let prose = matches!(
-                path,
+            let prose = match path {
                 [
                     Seg::Key(b"message"),
                     Seg::Key(b"content"),
                     Seg::Index(_),
-                    Seg::Key(b"text" | b"thinking")
+                    Seg::Key(b"text" | b"thinking"),
                 ]
-            );
+                | [
+                    Seg::Key(b"message"),
+                    Seg::Key(b"parts"),
+                    Seg::Index(_),
+                    Seg::Key(b"text"),
+                ] => ProseKind::Assistant,
+                [Seg::Key(b"content" | b"thinking")] => ProseKind::PlannerResponse,
+                _ => ProseKind::None,
+            };
             candidates.push(Candidate { range: r, prose });
         }
     });
@@ -157,10 +172,17 @@ pub fn extract(line: &[u8]) -> Extracted {
             json: false,
         };
     }
-    let assistant = type_range.is_some_and(|r| &line[r] == b"assistant");
+    let line_type = type_range.map(|r| &line[r]);
+    let assistant = line_type == Some(b"assistant");
+    let planner_response = line_type == Some(b"PLANNER_RESPONSE");
     let mut blobs = Vec::new();
     for c in candidates {
         let content = &line[c.range.clone()];
+        let exempt = match c.prose {
+            ProseKind::None => false,
+            ProseKind::Assistant => assistant,
+            ProseKind::PlannerResponse => planner_response,
+        };
         if let Some((mime, dims)) = media(content) {
             blobs.push(Blob {
                 sha: sha(content),
@@ -170,7 +192,7 @@ pub fn extract(line: &[u8]) -> Extracted {
                 width: dims.map(|d| d.0),
                 height: dims.map(|d| d.1),
             });
-        } else if content.len() >= TEXT_MIN && !(assistant && c.prose) {
+        } else if content.len() >= TEXT_MIN && !exempt {
             blobs.push(Blob {
                 sha: sha(content),
                 range: c.range,
@@ -610,6 +632,52 @@ mod tests {
         let s = sha(b"x");
         assert_eq!(unhex(&hex(&s)), Some(s));
         assert_eq!(unhex("zz"), None);
+    }
+
+    #[test]
+    fn antigravity_and_qwen_long_assistant_prose_is_not_truncated_to_blob() {
+        let long_reply = "a".repeat(TEXT_MIN + 2048);
+        let long_thinking = "t".repeat(TEXT_MIN + 1024);
+        let agy = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "step": 4,
+            "thinking": long_thinking,
+            "content": long_reply,
+            "extra": "x".repeat(TEXT_MIN + 512),
+        });
+        let mut agy_line = serde_json::to_vec(&agy).unwrap();
+        agy_line.push(b'\n');
+        let ex = extract(&agy_line);
+        // Only `extra` should be extracted; `content` and `thinking` stay inline untruncated.
+        assert_eq!(ex.blobs.len(), 1, "expected only non-prose field extracted");
+        let parsed: serde_json::Value = serde_json::from_slice(&ex.stub).unwrap();
+        assert_eq!(parsed["content"].as_str().unwrap().len(), TEXT_MIN + 2048);
+        assert_eq!(parsed["thinking"].as_str().unwrap().len(), TEXT_MIN + 1024);
+        let norm = crate::ccfs::antigravity::normalise(&parsed).expect("normalised planner response");
+        assert_eq!(
+            norm["message"]["content"][0]["thinking"].as_str().unwrap().len(),
+            TEXT_MIN + 1024
+        );
+        assert_eq!(
+            norm["message"]["content"][1]["text"].as_str().unwrap().len(),
+            TEXT_MIN + 2048
+        );
+
+        let qwen = serde_json::json!({
+            "type": "assistant",
+            "uuid": "q1",
+            "message": {
+                "role": "model",
+                "parts": [
+                    {"text": long_thinking, "thought": true},
+                    {"text": long_reply}
+                ]
+            }
+        });
+        let mut qwen_line = serde_json::to_vec(&qwen).unwrap();
+        qwen_line.push(b'\n');
+        let qex = extract(&qwen_line);
+        assert!(qex.blobs.is_empty(), "qwen assistant prose must stay inline");
     }
 
     fn big_strings() -> impl Strategy<Value = String> {

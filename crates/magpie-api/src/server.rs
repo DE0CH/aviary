@@ -1296,6 +1296,16 @@ pub trait Server: Send + Sync + 'static {
         async move { Err(not_implemented("withdraw_pending")) }
     }
 
+    /// Route `send_pending_now`.
+    fn send_pending_now(
+        &self,
+        ctx: Ctx,
+        id: Uuid,
+        client_message_id: String,
+    ) -> impl Future<Output = Result<Conversation, ApiError>> + Send {
+        async move { Err(not_implemented("send_pending_now")) }
+    }
+
     /// Route `conversation_commands`.
     fn conversation_commands(
         &self,
@@ -1820,6 +1830,14 @@ async fn h_withdraw_pending<S: Server>(
     reply("withdraw_pending", s.withdraw_pending(ctx, id, client_message_id).await)
 }
 
+async fn h_send_pending_now<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    P((id, client_message_id)): P<(Uuid, String)>,
+) -> Response {
+    reply("send_pending_now", s.send_pending_now(ctx, id, client_message_id).await)
+}
+
 async fn h_conversation_commands<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
     reply("conversation_commands", s.conversation_commands(ctx, id).await)
 }
@@ -1972,6 +1990,7 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .route(CONVERSATION_SCHEDULES, get(h_conversation_schedules::<S>))
         .route(CONVERSATION_COMMANDS, get(h_conversation_commands::<S>))
         .route(CONVERSATION_PENDING, delete(h_withdraw_pending::<S>))
+        .route(CONVERSATION_PENDING_SEND_NOW, post(h_send_pending_now::<S>))
         .route(CONVERSATION_TASKS, get(h_conversation_tasks::<S>))
         .route(CONVERSATION_TASK_STOP, post(h_stop_task::<S>))
         .route(ADMIN_SCHEDULES, get(h_admin_schedules::<S>))

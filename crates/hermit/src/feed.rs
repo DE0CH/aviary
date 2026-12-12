@@ -130,7 +130,9 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
     let version: i32 = r.try_get("version")?;
     let release: Option<serde_json::Value> = r.try_get("release")?;
     let frozen_val: Option<serde_json::Value> = r.try_get("frozen").ok().flatten();
+    let parsed_state = wire(state).unwrap_or(SandboxState::Unknown);
     let parsed_phase = phase.and_then(wire);
+    let has_frozen = frozen_val.is_some();
     let rollback_since = if parsed_phase == Some(hermit_api::sandbox::SandboxPhase::Rollback) {
         frozen_val
             .and_then(|v| serde_json::from_value::<crate::db::Frozen>(v).ok())
@@ -141,13 +143,15 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
     } else {
         None
     };
+    let frozen_phase = db::thaw_phase(parsed_state, parsed_phase, has_frozen);
+    let frozen_waking_since = frozen_phase.is_some().then(|| Timestamp::from(at));
     Ok(SandboxEvent {
         seq: u64::try_from(seq).unwrap_or(0),
         at: Timestamp::from(at),
         sandbox_id: r.try_get("sandbox_id")?,
         conversation_id: r.try_get("conversation_id")?,
         person: r.try_get("person")?,
-        state: wire(state).unwrap_or(SandboxState::Unknown),
+        state: parsed_state,
         phase: parsed_phase,
         version: u64::try_from(version).unwrap_or(0),
         busy: r.try_get("busy")?,
@@ -155,8 +159,8 @@ fn event_of(r: &aviary_pg::Row) -> Result<SandboxEvent, aviary_pg::Error> {
         frozen_until: None,
         frozen_since: rollback_since,
         frozen_detail: None,
-        frozen_phase: None,
-        frozen_waking_since: None,
+        frozen_phase,
+        frozen_waking_since,
     })
 }
 

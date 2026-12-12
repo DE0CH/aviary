@@ -254,6 +254,39 @@ async fn gone(
     {
         changes::upserted(tx, &c.person, conversation).await?;
     }
+    // Close any open person-wait cards durably when the sandbox dies so sidebar dot and inline chat card stay in sync.
+    let open_waits = tx
+        .query(
+            "select p.data->>'waitId' from events p
+             where p.conversation_id = $1 and p.kind = 'wait.pending'
+               and not exists (
+                 select 1 from events e
+                 where e.conversation_id = $1 and e.kind = 'wait.ended'
+                   and e.data->>'waitId' = p.data->>'waitId'
+               )",
+            &[&conversation],
+        )
+        .await?;
+    let mut closed_waits = false;
+    for r in open_waits {
+        if let Some(wait_id) = r.get::<_, Option<String>>(0) {
+            let body = magpie_api::events::EventBody::WaitEnded(magpie_api::events::WaitEnded {
+                wait_id,
+                outcome: "gone".to_owned(),
+            });
+            crate::events::append(tx, conversation, crate::events::NewEvent::of(&body)?).await?;
+            closed_waits = true;
+        }
+    }
+    let cleared_wait = tx
+        .execute(
+            "update conversations set waiting_on_person = false where id = $1 and waiting_on_person = true",
+            &[&conversation],
+        )
+        .await?;
+    if closed_waits || cleared_wait > 0 {
+        changes::upserted(tx, &c.person, conversation).await?;
+    }
     if let Some(turn) = active(tx, conversation).await?.filter(|t| !t.state.is_ended()) {
         // a parked turn has no sandbox: the one that went is the one it let go (DECISIONS 17)
         if turn.state == crate::turns::State::Parked || turn.sandbox != Some(sandbox) {

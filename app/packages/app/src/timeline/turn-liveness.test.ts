@@ -67,6 +67,24 @@ describe("turn activity", () => {
     });
   });
 
+  it("overwrites startedAt authoritatively on snapshot for the same turn", () => {
+    const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
+      type: "stream_open",
+      turn: { turnId: "turn-1", startedAt },
+    });
+    const paused = reduceTurnLiveness(open, {
+      type: "snapshot",
+      activeTurn: { turnId: "turn-1", startedAt: null },
+    });
+    expect(paused.startedAt).toBeNull();
+    const shifted = new Date("2026-07-31T10:01:30.000Z");
+    const resumed = reduceTurnLiveness(paused, {
+      type: "snapshot",
+      activeTurn: { turnId: "turn-1", startedAt: shifted },
+    });
+    expect(resumed.startedAt).toEqual(shifted);
+  });
+
   it("keeps submission-only activity untimed", () => {
     expect(resolveTurnPresentation(TURN_LIVENESS_IDLE, true)).toEqual({
       isActive: true,

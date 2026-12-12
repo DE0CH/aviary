@@ -698,6 +698,19 @@ impl PersonCalls<'_> {
             .await
     }
 
+    /// Promotes a queued mid-turn message to send immediately and stops the running turn.
+    pub async fn send_pending_now(&self, id: Uuid, client_message_id: &str) -> Result<Conversation, ClientError> {
+        self.client
+            .exec_json(
+                &self.scope,
+                route("send_pending_now"),
+                &[&id.to_string(), client_message_id],
+                NO_QUERY,
+                Body::None,
+            )
+            .await
+    }
+
     /// The slash commands the conversation's Claude Code names.
     pub async fn conversation_commands(&self, id: Uuid) -> Result<crate::sandbox::CommandsList, ClientError> {
         self.get("conversation_commands", &[&id.to_string()], NO_QUERY).await

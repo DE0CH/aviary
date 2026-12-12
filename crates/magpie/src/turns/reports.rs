@@ -566,6 +566,11 @@ pub async fn person_wait_open(pool: &Pool, caller: &Sandbox, key: &str, r: Perso
             marker: r.marker.clone(),
         });
         events::append(t, c.id, NewEvent::of(&body)?).await?;
+        t.execute(
+            "update conversations set waiting_on_person = true where id = $1",
+            &[&c.id],
+        )
+        .await?;
         changes::upserted(t, &c.person, c.id).await?;
         Ok(PersonWaitOpened { wait_id })
     })
@@ -596,6 +601,19 @@ pub async fn person_wait_ended(pool: &Pool, caller: &Sandbox, key: &str, r: Pers
             outcome: outcome.clone(),
         });
         events::append(t, c.id, NewEvent::of(&body)?).await?;
+        t.execute(
+            "update conversations set waiting_on_person = exists (
+                select 1 from events p
+                where p.conversation_id = $1 and p.kind = 'wait.pending'
+                  and not exists (
+                    select 1 from events e
+                    where e.conversation_id = $1 and e.kind = 'wait.ended'
+                      and e.data->>'waitId' = p.data->>'waitId'
+                  )
+            ) where id = $1",
+            &[&c.id],
+        )
+        .await?;
         changes::upserted(t, &c.person, c.id).await?;
         Ok(())
     })

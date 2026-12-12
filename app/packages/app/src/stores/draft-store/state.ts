@@ -159,6 +159,8 @@ export function normalizeAttachmentMetadata(image: AttachmentMetadata): Attachme
     ...(typeof image.byteSize === "number" || image.byteSize === null
       ? { byteSize: image.byteSize }
       : {}),
+    ...(typeof image.uploadId === "string" ? { uploadId: image.uploadId } : {}),
+    ...(typeof image.uploadedAtMs === "number" ? { uploadedAtMs: image.uploadedAtMs } : {}),
   };
 }
 

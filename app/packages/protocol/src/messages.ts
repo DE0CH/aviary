@@ -5144,6 +5144,7 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     accepted: z.boolean(),
     deliveryStatus: z.literal("queued").optional(),
     error: z.string().nullable(),
+    retryable: z.boolean().optional(),
   }),
 });
 

@@ -1742,13 +1742,20 @@ async fn the_hold_supersede_stop_tasks_and_a_task_that_ends() {
     let d = sup.driver.clone();
     until("held", || d.status().borrow().state == ActivityState::Held).await;
     assert!(sup.driver.status().borrow().busy());
-    // a send supersedes the hold: stop_task, then the message
+    // a follow-up send on the same generation preserves running background tasks instead of killing them
     let (t2, _) = w.turn_with("say:next", Some(w.cid.to_string()), vec![], vec![]);
     assert_eq!(w.ended(t2).await["state"], "completed");
     let log = texts(&w);
-    let stop = log.find("control stop_task").expect("stop_task sent");
-    let prompt = log.find("prompt say:next").unwrap();
-    assert!(stop < prompt, "{log}");
+    assert!(log.contains("prompt say:next"), "{log}");
+    assert!(
+        !log.contains("control stop_task"),
+        "follow-up StartTurn on Held generation must not blindly kill background tasks: {log}"
+    );
+    // explicit StopTasks stops the preserved task and returns to idle
+    let s0 = w
+        .magpie
+        .push_command(w.cid, None, CommandBody::StopTasks(magpie_api::Empty {}));
+    assert_eq!(w.acked(s0).await.stopped, Some(1));
     w.idle(&sup).await;
 
     // a cancel while held: stop_tasks

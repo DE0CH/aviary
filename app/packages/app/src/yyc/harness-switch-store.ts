@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { PendingPick } from "@/yyc/model-menu-state";
 
 // A model pick that moves a conversation to another harness (yyc/model-menu.tsx): the question asked first,
 // the last model used on the previous harness (for 1-tap Undo), and the conversations whose next reply begins
@@ -43,15 +44,25 @@ export function moveAfter(move: Move | null, running: boolean, now: number): Mov
 export const useHarnessSwitchStore = create<{
   question: HarnessSwitchQuestion | null;
   moves: Record<string, Move>;
+  pendingPicks: Record<string, PendingPick>;
   ask: (question: HarnessSwitchQuestion) => void;
   answer: (confirmed: boolean) => void;
+  setPendingPick: (agentId: string, pick: PendingPick | null) => void;
   recordMove: (agentId: string, opts: { runningNow: boolean; previousModelId?: string }) => void;
   clear: (agentId: string) => void;
   seen: (agentId: string, running: boolean) => void;
 }>((set, get) => ({
   question: null,
   moves: {},
+  pendingPicks: {},
   ask: (question) => set({ question }),
+  setPendingPick: (agentId, pick) =>
+    set((state) => {
+      const pendingPicks = { ...state.pendingPicks };
+      if (pick) pendingPicks[agentId] = pick;
+      else delete pendingPicks[agentId];
+      return { pendingPicks };
+    }),
   answer: (confirmed) => {
     const question = get().question;
     if (!question) return;

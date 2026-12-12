@@ -344,6 +344,74 @@ pub async fn withdraw(pool: &Pool, person: &Person, id: Uuid, client_message_id:
     load_owned(&conn, &person.email, id).await
 }
 
+/// Promotes a queued mid-turn message (`pending`, `written`, or `redeliver`) to send immediately ahead of any other
+/// queued messages (`state = 'redeliver', hold = true`) and stops the running turn so [`pass`] admits it as a turn
+/// of its own within 1 s instead of waiting `LOST_AFTER` (30 s).
+///
+/// # Errors
+/// 403 `view_as_read_only`, 404 `not_found` (no such waiting message); a statement error.
+pub async fn send_now(pool: &Pool, person: &Person, id: Uuid, client_message_id: &str) -> Result<Conversation> {
+    person.refuse_view_as()?;
+    aviary_pg::tx!(pool, |t| -> Result<()> {
+        lock(t, &person.email, id).await?;
+        let row = t
+            .query_opt(
+                &format!(
+                    "select cmd_seq from pending_messages
+                     where conversation_id = $1 and client_message_id = $2 and state in {OPEN}"
+                ),
+                &[&id, &client_message_id],
+            )
+            .await?;
+        let Some(row) = row else {
+            return Err(Error::not_found());
+        };
+        let cmd_seq: Option<i64> = row.get(0);
+        if let Some(seq) = cmd_seq {
+            t.execute(
+                "update commands set canceled_at = now()
+                 where conversation_id = $1 and cmd_seq = $2 and acked_at is null and canceled_at is null",
+                &[&id, &seq],
+            )
+            .await?;
+        }
+        t.execute(
+            &format!(
+                "update pending_messages
+                 set state = 'redeliver',
+                     hold = true,
+                     cmd_seq = null,
+                     at = now(),
+                     created_at = least(
+                         created_at,
+                         coalesce(
+                             (select min(created_at) - interval '1 millisecond'
+                              from pending_messages
+                              where conversation_id = $1
+                                and client_message_id <> $2
+                                and state in {OPEN}),
+                             created_at
+                         )
+                     )
+                 where conversation_id = $1 and client_message_id = $2"
+            ),
+            &[&id, &client_message_id],
+        )
+        .await?;
+        if let Err(e) = super::cancel::stop(t, person, id).await
+            && !e.is(&ErrorCode::BadTransition)
+            && !e.is(&ErrorCode::NotFound)
+        {
+            return Err(e);
+        }
+        changes::upserted(t, &person.email, id).await?;
+        Ok(())
+    })
+    .await?;
+    let conn = pool.get().await?;
+    load_owned(&conn, &person.email, id).await
+}
+
 /// Queues the `send_message` that writes the message into `turn`.
 async fn write(tx: &Tx<'_>, conversation: Uuid, turn: Uuid, text: &str) -> Result<i64> {
     let payload = SendMessage { text: text.to_owned() };

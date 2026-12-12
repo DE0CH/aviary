@@ -2316,6 +2316,11 @@ impl Server for FakeMagpie {
         scripted!(self, "withdraw_pending", ctx, params, None, None, typed)
     }
 
+    async fn send_pending_now(&self, ctx: Ctx, id_: Uuid, client_message_id: String) -> Result<Conversation, ApiError> {
+        let params = json!({"id": id_.to_string(), "clientMessageId": client_message_id});
+        scripted!(self, "send_pending_now", ctx, params, None, None, typed)
+    }
+
     async fn conversation_commands(&self, ctx: Ctx, id_: Uuid) -> Result<magpie_api::sandbox::CommandsList, ApiError> {
         scripted!(self, "conversation_commands", ctx, id(id_), None, None, typed)
     }

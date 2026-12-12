@@ -179,6 +179,22 @@ pub async fn answer(
             o.insert("resolution".to_owned(), serde_json::to_value(resp)?);
         }
         command(t, id, "answer_ask", None, &payload).await?;
+        let body = EventBody::AskResolved(AskResolved {
+            ask_id: ask_id.to_owned(),
+            resolution: resp.clone(),
+        });
+        events::append(t, id, NewEvent::of(&body)?).await?;
+        changes::emit(
+            t,
+            &person.email,
+            id,
+            &ChangeBody::AskResolved(AskResolvedChange {
+                ask_id: ask_id.to_owned(),
+                resolution: resp.clone(),
+            }),
+        )
+        .await?;
+        changes::upserted(t, &person.email, id).await?;
         Ok(None)
     })
     .await

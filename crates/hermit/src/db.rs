@@ -511,8 +511,9 @@ impl SandboxRow {
             },
             frozen_since: None,
             frozen_detail: None,
-            frozen_phase: None,
-            frozen_waking_since: None,
+            frozen_phase: thaw_phase(self.status, self.phase, self.frozen.is_some()),
+            frozen_waking_since: (self.status == SandboxState::Starting && self.frozen.is_some())
+                .then(|| self.last_active_at.into()),
             thaw_fallback: self.thaw_fallback,
         }
     }
@@ -522,6 +523,23 @@ impl SandboxRow {
     pub fn claimed(&self, now: OffsetDateTime) -> bool {
         self.task.is_some() && self.task_until.is_some_and(|u| u > now)
     }
+}
+
+/// Maps a thawing sandbox's `(state, phase, has_frozen)` to its UI thaw phase (`"host"`, `"restoring"`, `"ready"`),
+/// returning `None` when the sandbox is not actively thawing from a frozen checkpoint.
+#[must_use]
+pub fn thaw_phase(state: SandboxState, phase: Option<SandboxPhase>, has_frozen: bool) -> Option<String> {
+    if state != SandboxState::Starting || !has_frozen {
+        return None;
+    }
+    Some(
+        match phase {
+            Some(SandboxPhase::Creating) => "restoring",
+            Some(SandboxPhase::Supervisor) => "ready",
+            _ => "host",
+        }
+        .into(),
+    )
 }
 
 /// Text of a `SandboxState`/`SandboxPhase`/`ReleaseReason` for SQL.

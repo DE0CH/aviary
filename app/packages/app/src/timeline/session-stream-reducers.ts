@@ -754,32 +754,65 @@ function mergeOlderTimelinePage(input: {
   return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
 }
 
-function replaceLiveAssistantWithProjectedText(params: {
+function replaceLiveBlockWithProjectedText(params: {
   head: StreamItem[];
   event: AgentStreamEventPayload;
   timestamp: Date;
   timelineCursor: { epoch: string; seq: number };
 }): StreamItem[] | null {
   const { head, event, timestamp, timelineCursor } = params;
-  if (event.type !== "timeline" || event.item.type !== "assistant_message") {
+  if (event.type !== "timeline") {
     return null;
   }
-  const index = head.findLastIndex((item) => item.kind === "assistant_message");
-  const current = head[index];
-  if (!current || current.kind !== "assistant_message") {
-    return null;
+  if (event.item.type === "assistant_message") {
+    const incomingText = event.item.text;
+    const incomingId = event.item.messageId;
+    const index = head.findLastIndex((item) => {
+      if (item.kind !== "assistant_message") return false;
+      if (incomingId && item.messageId === incomingId) return true;
+      return !item.timelineCursor && incomingText.trim().startsWith(item.text.trim());
+    });
+    const current = head[index];
+    if (!current || current.kind !== "assistant_message") {
+      return null;
+    }
+    if (!incomingText.startsWith(current.text) && !(incomingId && current.messageId === incomingId)) {
+      if (!incomingText.trim().startsWith(current.text.trim())) {
+        return null;
+      }
+    }
+    const next = [...head];
+    next[index] = {
+      ...current,
+      text: incomingText,
+      timestamp,
+      timelineCursor,
+    };
+    return next;
   }
-  if (!event.item.text.startsWith(current.text)) {
-    return null;
+  if (event.item.type === "reasoning") {
+    const incomingText = event.item.text;
+    const index = head.findLastIndex(
+      (item) =>
+        item.kind === "thought" &&
+        !item.timelineCursor &&
+        (incomingText.startsWith(item.text) || incomingText.trim().startsWith(item.text.trim())),
+    );
+    const current = head[index];
+    if (!current || current.kind !== "thought") {
+      return null;
+    }
+    const next = [...head];
+    next[index] = {
+      ...current,
+      text: incomingText,
+      timestamp,
+      status: "ready",
+      timelineCursor,
+    };
+    return next;
   }
-  const next = [...head];
-  next[index] = {
-    ...current,
-    text: event.item.text,
-    timestamp,
-    timelineCursor,
-  };
-  return next;
+  return null;
 }
 
 function reconcileOverlappingProjectedAssistant(params: {
@@ -971,7 +1004,7 @@ function applyCanonicalForwardUnit(params: {
       acknowledgedClientMessageIds: [],
     };
   }
-  const replacedHead = replaceLiveAssistantWithProjectedText({
+  const replacedHead = replaceLiveBlockWithProjectedText({
     head: params.head,
     event,
     timestamp,
@@ -979,6 +1012,28 @@ function applyCanonicalForwardUnit(params: {
   });
   if (replacedHead) {
     return { tail: params.tail, head: replacedHead, acknowledgedClientMessageIds: [] };
+  }
+
+  // Enforce canonical seq ordering when unsequenced live blocks sit at the end of `head` (e.g. live assistant reply
+  // streamed before a preceding canonical Reasoning row arrives): insert the canonical row before unsequenced live
+  // items instead of appending seq N after an item that will become seq N+1.
+  const firstUnsequencedIdx = params.head.findIndex((item) => !item.timelineCursor);
+  if (firstUnsequencedIdx !== -1 && event.type === "timeline") {
+    const sequencedPrefix = params.head.slice(0, firstUnsequencedIdx);
+    const unsequencedSuffix = params.head.slice(firstUnsequencedIdx);
+    const appliedPrefix = applyStreamEvent({
+      tail: params.tail,
+      head: sequencedPrefix,
+      event,
+      timestamp,
+      source: "canonical",
+      timelineCursor,
+    });
+    return {
+      tail: appliedPrefix.tail,
+      head: [...appliedPrefix.head, ...unsequencedSuffix],
+      acknowledgedClientMessageIds: appliedPrefix.acknowledgedClientMessageIds ?? [],
+    };
   }
 
   const activeAssistant = params.head.findLast(

@@ -131,6 +131,7 @@ import {
   leavingQueueItems,
   queuedIdsOnTimeline,
   serverQueueItems,
+  sendQueuedMessageNow,
   withdrawQueuedMessage,
   type LeavingQueueItem,
   type QueueAttachmentPreview,
@@ -483,7 +484,7 @@ interface RenderQueueTrackArgs {
   /** The server's queue of the conversation (yyc/server-queue.ts); empty on a server that keeps none. */
   serverQueue: readonly ServerQueueItem[];
   handleTakeBack: (id: string) => void;
-  handleStopForQueue: () => void;
+  handleSendServerQueueNow: (id: string) => void;
   takeBackLabel: string;
   cancelPendingLabel: string;
   queuedMessages: readonly QueuedMessage[];
@@ -504,7 +505,7 @@ function renderQueueTrack(args: RenderQueueTrackArgs): ReactElement | null {
           key={item.id}
           item={item}
           onTakeBack={args.handleTakeBack}
-          onSendNow={args.handleStopForQueue}
+          onSendNow={args.handleSendServerQueueNow}
           takeBackLabel={args.takeBackLabel}
           sendNowLabel={sendNowLabel}
           cancelLabel={args.cancelPendingLabel}
@@ -2210,8 +2211,18 @@ function ComposerContentImpl({
         if (reason === "refused") {
           setSendError(error?.message ?? t("composer.errors.failedToSend"));
         }
-        if (textSourceRef.current.getSnapshot().trim().length > 0) return;
-        replaceUserInput(entry.text);
+        const existingText = textSourceRef.current.getSnapshot();
+        if (existingText.trim().length > 0) {
+          // Never silently drop a refused or returned message when the user already started typing:
+          // prepend the returned text above the new draft and preserve its attachments.
+          if (reason === "refused" && entry.text.trim().length > 0) {
+            replaceUserInput(`${entry.text}\n\n${existingText}`);
+          } else if (reason !== "refused") {
+            return;
+          }
+        } else {
+          replaceUserInput(entry.text);
+        }
         if (entry.images.length > 0 || entry.attachments.length > 0) {
           const restoredFiles: UserComposerAttachment[] = entry.attachments
             .filter((att): att is Extract<typeof att, { type: "uploaded_file" }> => att.type === "uploaded_file")
@@ -2273,6 +2284,16 @@ function ComposerContentImpl({
         });
     },
     [agentId, composerWorkspaceAttachment, replaceUserInput, serverQueueList, setSelectedAttachments, t],
+  );
+
+  const handleSendServerQueueNow = useCallback(
+    (id: string) => {
+      if (viewAsReadOnly()) return;
+      void sendQueuedMessageNow(agentId, id).catch((error) => {
+        setSendError(error instanceof Error ? error.message : t("composer.errors.failedToSend"));
+      });
+    },
+    [agentId, t],
   );
 
   const handleSendQueuedNow = useCallback(
@@ -2703,7 +2724,7 @@ function ComposerContentImpl({
       renderQueueTrack({
         serverQueue: serverQueueList,
         handleTakeBack,
-        handleStopForQueue: handleCancelAgent,
+        handleSendServerQueueNow,
         takeBackLabel: t("composer.attachments.editQueuedMessage"),
         cancelPendingLabel: t("message.pending.cancel"),
         queuedMessages,
@@ -2713,9 +2734,9 @@ function ComposerContentImpl({
         sendNowLabel: t("composer.attachments.sendQueuedMessageNow"),
       }),
     [
-      handleCancelAgent,
       handleEditQueuedMessage,
       handleSendQueuedNow,
+      handleSendServerQueueNow,
       handleTakeBack,
       queuedMessages,
       serverQueueList,

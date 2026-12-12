@@ -135,7 +135,7 @@ export function composerAttachmentsToPreviews(
 export interface ServerQueuedRowProps {
   item: ServerQueueItem;
   onTakeBack: (id: string) => void;
-  onSendNow: () => void;
+  onSendNow: (id: string) => void;
   takeBackLabel: string;
   sendNowLabel: string;
   cancelLabel: string;
@@ -156,6 +156,9 @@ export function ServerQueuedRow({
   const handleTakeBack = useCallback(() => {
     onTakeBack(item.id);
   }, [onTakeBack, item.id]);
+  const handleSendNow = useCallback(() => {
+    onSendNow(item.id);
+  }, [onSendNow, item.id]);
   const handleCancelPending = useCallback(() => {
     cancelOutboxEntry(item.id);
   }, [item.id]);
@@ -209,7 +212,7 @@ export function ServerQueuedRow({
           </Pressable>
         ) : null}
         <Pressable
-          onPress={onSendNow}
+          onPress={handleSendNow}
           style={[styles.queueActionButton, styles.queueSendButton]}
           accessibilityLabel={sendNowLabel}
           accessibilityRole="button"

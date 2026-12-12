@@ -56,6 +56,7 @@ export type OutboxSendOutcome =
  */
 export function isConnectionFailure(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  if ((error as { retryable?: boolean }).retryable === true) return true;
   if (error.name === "DaemonConnectionError") return true;
   return /transport not connected|timed out|timeout waiting|network ?error|failed to fetch|connection (lost|closed)|host disconnected|not connected/i.test(
     error.message,

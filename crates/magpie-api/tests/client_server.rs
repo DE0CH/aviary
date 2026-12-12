@@ -926,6 +926,17 @@ impl Server for FixtureServer {
         self.answer_json("withdraw_pending")
     }
 
+    async fn send_pending_now(&self, ctx: Ctx, id: Uuid, client_message_id: String) -> Result<Conversation, ApiError> {
+        self.received(
+            "send_pending_now",
+            &ctx,
+            &json!({"id": id.to_string(), "clientMessageId": client_message_id}),
+            None,
+            None,
+        );
+        self.answer_json("send_pending_now")
+    }
+
     async fn conversation_commands(&self, ctx: Ctx, id: Uuid) -> Result<magpie_api::sandbox::CommandsList, ApiError> {
         self.received(
             "conversation_commands",
@@ -1895,6 +1906,11 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "withdraw_pending" => c
             .person(PERSON)
             .withdraw_pending(param_uuid(&f, "id"), &param_str(&f, "clientMessageId"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "send_pending_now" => c
+            .person(PERSON)
+            .send_pending_now(param_uuid(&f, "id"), &param_str(&f, "clientMessageId"))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         "conversation_tasks" => c

@@ -656,6 +656,16 @@ impl Server for Magpie {
         )
     }
 
+    async fn send_pending_now(&self, ctx: Ctx, id: Uuid, client_message_id: String) -> Answer<Conversation> {
+        http::answer(
+            async {
+                let person = crate::conversations::Person::from_ctx(&ctx)?;
+                turns::midturn::send_now(&self.pool, &person, id, &client_message_id).await
+            }
+            .await,
+        )
+    }
+
     async fn conversation_tasks(&self, ctx: Ctx, id: Uuid) -> Answer<magpie_api::tasks::TasksList> {
         http::answer(
             async { crate::turns::tasks::list(&self.pool, &crate::conversations::Person::from_ctx(&ctx)?, id).await }

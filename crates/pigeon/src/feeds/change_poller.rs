@@ -278,7 +278,27 @@ impl Poller {
     fn change(&mut self, conns: &[Arc<Conn>], ch: &Change, view: &View<'_>) {
         let c = ch.conversation_id;
         match &ch.body {
+            ChangeBody::ConversationUpserted { conversation }
+                if conversation.deleted_at.is_none() && conversation.active_turn.is_none() =>
+            {
+                let g = &self.generation;
+                let agent = payload_rest(&pushes::agent_upsert(conversation, view, g, ch.seq));
+                let workspace = payload_rest(&pushes::workspace_upsert(conversation, view, g, ch.seq));
+                if !self.hub.to_timeline(
+                    &self.person,
+                    c,
+                    timeline_poller::Ctl::IdleUpsert {
+                        seq: ch.seq,
+                        agent,
+                        workspace,
+                    },
+                ) {
+                    self.list_change(conns, ch, view, None);
+                }
+            }
             ChangeBody::ConversationUpserted { .. } | ChangeBody::ConversationRemoved { .. } => {
+                self.hub
+                    .to_timeline(&self.person, c, timeline_poller::Ctl::DropIdleBefore { seq: ch.seq });
                 self.list_change(conns, ch, view, None);
             }
             ChangeBody::ProjectUpserted { project } => {

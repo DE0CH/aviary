@@ -392,6 +392,8 @@ enum ApiRoute {
     SessionSchedules(String),
     /// `DELETE <sessions>/{id}/pending/{messageId}`: a queued message taken back.
     SessionPending(String, String),
+    /// `POST <sessions>/{id}/pending/{messageId}/send-now`: promote a queued message to send immediately.
+    SessionPendingSendNow(String, String),
     /// `GET <sessions>/{id}/tasks`: what the conversation runs beside its reply (the app's activity panel).
     SessionTasks(String),
     /// `POST <sessions>/{id}/tasks/{taskId}/stop`: one of them stopped.
@@ -509,14 +511,20 @@ impl ApiRoute {
             {
                 return Self::SessionWake(id.to_owned());
             }
-            if let Some((id, message)) = rest.split_once("/pending/")
+            if let Some((id, pending_rest)) = rest.split_once("/pending/")
                 && !id.is_empty()
                 && !id.contains('/')
-                && !message.is_empty()
-                && !message.contains('/')
-                && *method == Method::DELETE
             {
-                return Self::SessionPending(id.to_owned(), message.to_owned());
+                if let Some(message) = pending_rest.strip_suffix("/send-now")
+                    && !message.is_empty()
+                    && !message.contains('/')
+                    && *method == Method::POST
+                {
+                    return Self::SessionPendingSendNow(id.to_owned(), message.to_owned());
+                }
+                if !pending_rest.is_empty() && !pending_rest.contains('/') && *method == Method::DELETE {
+                    return Self::SessionPending(id.to_owned(), pending_rest.to_owned());
+                }
             }
         }
         if let Some(rest) = path.strip_prefix(compat::SHARES) {
@@ -634,6 +642,7 @@ impl ApiRoute {
             Self::SessionShares(_) => "shares",
             Self::SessionSchedules(_) => "schedules",
             Self::SessionPending(..) => "pending",
+            Self::SessionPendingSendNow(..) => "pending_send_now",
             Self::SessionTasks(_) => "tasks",
             Self::SessionTaskStop(..) => "task_stop",
             Self::SessionWake(_) => "wake",
@@ -859,6 +868,7 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::SessionShares(cid) => shares::conversation_shares(app, &parts, &id, &cid).await,
         ApiRoute::SessionSchedules(cid) => crate::schedules::conversation(app, &id, &cid).await,
         ApiRoute::SessionPending(cid, message) => withdraw_pending(app, &id, &cid, &message).await,
+        ApiRoute::SessionPendingSendNow(cid, message) => send_pending_now(app, &id, &cid, &message).await,
         ApiRoute::SessionTasks(cid) => tasks(app, &id, &cid).await,
         ApiRoute::SessionTaskStop(cid, task) => stop_task(app, &id, &cid, &task).await,
         ApiRoute::SessionWake(cid) => wake_session(app, &id, &cid).await,
@@ -1193,6 +1203,35 @@ async fn withdraw_pending(app: &App, id: &Identity, conversation: &str, message:
                 StatusCode::BAD_GATEWAY,
                 "WITHDRAW_FAILED",
                 "The message could not be taken back.",
+            )
+        }
+    }
+}
+
+/// `POST <sessions>/{id}/pending/{messageId}/send-now`: promote a queued mid-turn message to send immediately and
+/// stop the running turn.
+async fn send_pending_now(app: &App, id: &Identity, conversation: &str, message: &str) -> Response {
+    let not_found = || api_error(StatusCode::NOT_FOUND, "MESSAGE_NOT_FOUND", "No such waiting message.");
+    let Ok(cid) = Uuid::parse_str(conversation) else {
+        return not_found();
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return not_found();
+    };
+    match calls.send_pending_now(cid, message).await {
+        Ok(_) => json(StatusCode::OK, &json!({})),
+        Err(e) if e.code() == Some(&ErrorCode::NotFound) => not_found(),
+        Err(e) if e.code() == Some(&ErrorCode::ViewAsReadOnly) => api_error(
+            StatusCode::FORBIDDEN,
+            "VIEW_AS_READ_ONLY",
+            crate::paseo::strings::VIEW_AS_READ_ONLY,
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "send-now: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "SEND_NOW_FAILED",
+                "The queued message could not be sent now.",
             )
         }
     }

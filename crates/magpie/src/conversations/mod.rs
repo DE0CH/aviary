@@ -221,6 +221,10 @@ pub fn conversation_from_row(row: &Row) -> Result<Conversation> {
                 .and_then(|v| serde_json::from_value::<FrozenInfo>(v).ok())
                 .unwrap_or_default(),
         )
+    } else if hermit_state.as_deref() == Some("starting") {
+        row.get::<_, Option<Value>>("frozen_info")
+            .and_then(|v| serde_json::from_value::<FrozenInfo>(v).ok())
+            .filter(|f| f.phase.is_some())
     } else {
         None
     };

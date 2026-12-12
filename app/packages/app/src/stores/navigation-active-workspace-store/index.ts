@@ -141,6 +141,10 @@ export function useShownWorkspaceSelection(): ActiveWorkspaceSelection | null {
   const current = useSyncExternalStore(subscribeTapped, getTapped, getTapped);
   useEffect(() => {
     routeSelection = route;
+    if (tapped !== null) {
+      tapped = null;
+      tappedListeners.forEach((listener) => listener());
+    }
   }, [route]);
   return shownSelection(route, current);
 }

@@ -51,7 +51,7 @@ export function createBottomSheetVisibilityTracker(opts: {
 
   /** Holds the Back press for exactly the window the sheet is on screen, and no longer. */
   function syncBackPress(): void {
-    const wantsBackPress = phase === "presented" && controller !== null;
+    const wantsBackPress = phase === "presented" && controller !== null && isEnabled !== false;
     if (wantsBackPress === (releaseBackPress !== null)) return;
     if (!wantsBackPress) {
       releaseBackPress?.();
@@ -60,20 +60,32 @@ export function createBottomSheetVisibilityTracker(opts: {
     }
     releaseBackPress =
       opts.backPress?.subscribe(() => {
-        dismiss();
+        dismiss(false);
         return true;
       }) ?? null;
   }
 
+  let programmaticDismiss = false;
+  let pendingReopen = false;
+
   function present(): void {
-    if (!controller || phase !== "closed") return;
+    if (!controller) return;
+    if (phase === "dismissing" && programmaticDismiss) {
+      pendingReopen = true;
+      return;
+    }
+    if (phase !== "closed") return;
+    pendingReopen = false;
+    programmaticDismiss = false;
     hasNotifiedClose = false;
     setPhase("presenting");
     controller.present();
   }
 
-  function dismiss(): void {
+  function dismiss(programmatic: boolean): void {
+    pendingReopen = false;
     if (!controller || phase === "closed" || phase === "dismissing") return;
+    programmaticDismiss = programmatic;
     setPhase("dismissing");
     controller.dismiss();
   }
@@ -97,21 +109,29 @@ export function createBottomSheetVisibilityTracker(opts: {
     syncDesired(next) {
       visible = next.visible;
       isEnabled = next.isEnabled;
-      if (isEnabled === false) return;
+      syncBackPress();
+      if (isEnabled === false) {
+        dismiss(true);
+        return;
+      }
       if (visible) {
         present();
         return;
       }
       if (phase === "dismissing") {
-        setPhase("closed");
-        hasNotifiedClose = false;
+        pendingReopen = false;
+        if (!programmaticDismiss) {
+          setPhase("closed");
+          hasNotifiedClose = false;
+        }
         return;
       }
-      dismiss();
+      dismiss(true);
     },
     handleSheetIndexChange(index) {
       if (index !== -1) {
         if (phase === "presenting" || phase === "dismissing") {
+          programmaticDismiss = false;
           setPhase("presented");
         }
         return;
@@ -124,7 +144,17 @@ export function createBottomSheetVisibilityTracker(opts: {
       // Portal cleanup reports dismissal after the sheet leaves the tree. It is
       // presentation teardown, so the owner keeps its desired state.
       if (!controller) return;
-      if (visible) {
+      const wasProgrammatic = programmaticDismiss;
+      const shouldReopen = pendingReopen && visible && isEnabled !== false;
+      programmaticDismiss = false;
+      pendingReopen = false;
+      if (shouldReopen) {
+        setPhase("closed");
+        hasNotifiedClose = false;
+        present();
+        return;
+      }
+      if (visible && !wasProgrammatic && isEnabled !== false) {
         setPhase("dismissing");
         notifyClose();
         return;
