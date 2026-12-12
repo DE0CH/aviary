@@ -279,7 +279,7 @@ impl Poller {
         let c = ch.conversation_id;
         match &ch.body {
             ChangeBody::ConversationUpserted { conversation }
-                if conversation.deleted_at.is_none() && conversation.active_turn.is_none() =>
+                if conversation.deleted_at.is_none() && conversation.turn.is_none() =>
             {
                 let g = &self.generation;
                 let agent = payload_rest(&pushes::agent_upsert(conversation, view, g, ch.seq));

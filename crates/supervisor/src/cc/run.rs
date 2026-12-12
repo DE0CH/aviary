@@ -3460,6 +3460,7 @@ impl Driver {
     }
 
     /// Steps 1 to 3 of 10.2 for a new turn: the descriptor, the hold, the uploads; the message.
+    #[allow(clippy::too_many_lines)]
     async fn prepare(&self, s: &StartTurn, replay: bool) -> Result<PreparedPrompt, String> {
         // 1: the descriptor (a change is applied at the next idle point) and the conversation's picked model; 2: a
         // hold is superseded (an agent turn just takes the message, 7.5). A replay's turn already runs: none applies.

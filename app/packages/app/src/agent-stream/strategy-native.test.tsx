@@ -214,7 +214,7 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
     expect(rowIds).toEqual(["message-1", "message-2", "message-3"]);
   });
 
-  it("synchronously bumps detachEpoch and calls native stopFollowing without replacing viewportRef", () => {
+  it("calls native stopFollowing via the single imperative channel without replacing viewportRef", () => {
     const strategy = createNativeStreamStrategy();
     const viewportRef = { current: null as StreamViewportHandle | null };
     const baseInput = createBaseInput({ viewportRef });
@@ -225,7 +225,7 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
 
     const initialHandle = viewportRef.current;
     expect(initialHandle).not.toBeNull();
-    expect(nativeState.lastProps?.detachEpoch).toBe(0);
+    expect(nativeState.lastProps?.detachEpoch).toBeUndefined();
 
     act(() => {
       viewportRef.current?.stopFollowing("opened-details");
@@ -233,12 +233,11 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
 
     expect(viewportRef.current).toBe(initialHandle);
     expect(nativeState.stopFollowingCalls).toBe(1);
-    expect(nativeState.lastProps?.detachEpoch).toBe(1);
     // Does not start jitter probe on production sites
     expect(nativeState.startJitterProbeCalls).toEqual([]);
   });
 
-  it("bumps followEpoch and invokes native scrollToBottom for manual jumps and route entry", () => {
+  it("invokes native scrollToBottom via the single imperative channel for manual jumps and route entry", () => {
     const strategy = createNativeStreamStrategy();
     const viewportRef = { current: null as StreamViewportHandle | null };
     const baseInput = createBaseInput({ viewportRef });
@@ -247,13 +246,11 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
       root.render(<>{strategy.render(baseInput)}</>);
     });
 
-    expect(nativeState.lastProps?.followEpoch).toBe(0);
+    expect(nativeState.lastProps?.followEpoch).toBeUndefined();
 
     act(() => {
       viewportRef.current?.scrollToBottom("jump-to-bottom");
     });
-    expect(nativeState.lastProps?.followEpoch).toBe(1);
-    expect(nativeState.lastProps?.followAnimated).toBe(true);
     expect(nativeState.scrollToBottomCalls).toEqual([true]);
 
     act(() => {
@@ -270,12 +267,10 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
         </>,
       );
     });
-    expect(nativeState.lastProps?.followEpoch).toBe(2);
-    expect(nativeState.lastProps?.followAnimated).toBe(false);
     expect(nativeState.scrollToBottomCalls).toEqual([true, false]);
   });
 
-  it("deduplicates near-bottom transitions from native top-down scroll events and resets on agent switch", () => {
+  it("uses native onPinnedToBottomChange as sole writer of near-bottom state and resets on agent switch", () => {
     const strategy = createNativeStreamStrategy();
     const onNearBottomChange = vi.fn();
     const baseInput = createBaseInput({ onNearBottomChange });
@@ -297,6 +292,9 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
           };
         }) => void)
       | undefined;
+    const onPinnedToBottomChange = nativeState.lastProps?.onPinnedToBottomChange as
+      | ((pinned: boolean) => void)
+      | undefined;
 
     const scrollEvent = (y: number) => ({
       timeStamp: 1000,
@@ -308,24 +306,25 @@ describe("createNativeStreamStrategy (top-down ChatScrollView)", () => {
       },
     });
 
-    // At bottom (maxOffsetY = 500): stays near bottom without spamming
-    act(() => {
-      onScroll?.(scrollEvent(500));
-      onScroll?.(scrollEvent(490));
-    });
-    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
-
-    // Scrolled up away from bottom (offsetY = 300, distance = 200 > 32)
+    // Transient onScroll events must NOT overwrite native pinnedToBottom state
     act(() => {
       onScroll?.(scrollEvent(300));
       onScroll?.(scrollEvent(200));
     });
+    expect(onNearBottomChange).toHaveBeenCalledTimes(1);
+
+    // Native pinned-state callback transitions cleanly and deduplicates
+    act(() => {
+      onPinnedToBottomChange?.(true);
+      onPinnedToBottomChange?.(false);
+      onPinnedToBottomChange?.(false);
+    });
     expect(onNearBottomChange).toHaveBeenCalledTimes(2);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(false);
 
-    // Back near bottom
+    // Back near bottom via native callback
     act(() => {
-      onScroll?.(scrollEvent(495));
+      onPinnedToBottomChange?.(true);
     });
     expect(onNearBottomChange).toHaveBeenCalledTimes(3);
     expect(onNearBottomChange).toHaveBeenLastCalledWith(true);

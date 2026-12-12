@@ -1014,26 +1014,30 @@ function applyCanonicalForwardUnit(params: {
     return { tail: params.tail, head: replacedHead, acknowledgedClientMessageIds: [] };
   }
 
-  // Enforce canonical seq ordering when unsequenced live blocks sit at the end of `head` (e.g. live assistant reply
-  // streamed before a preceding canonical Reasoning row arrives): insert the canonical row before unsequenced live
-  // items instead of appending seq N after an item that will become seq N+1.
-  const firstUnsequencedIdx = params.head.findIndex((item) => !item.timelineCursor);
-  if (firstUnsequencedIdx !== -1 && event.type === "timeline") {
-    const sequencedPrefix = params.head.slice(0, firstUnsequencedIdx);
-    const unsequencedSuffix = params.head.slice(firstUnsequencedIdx);
-    const appliedPrefix = applyStreamEvent({
-      tail: params.tail,
-      head: sequencedPrefix,
-      event,
-      timestamp,
-      source: "canonical",
-      timelineCursor,
-    });
-    return {
-      tail: appliedPrefix.tail,
-      head: [...appliedPrefix.head, ...unsequencedSuffix],
-      acknowledgedClientMessageIds: appliedPrefix.acknowledgedClientMessageIds ?? [],
-    };
+  // Enforce canonical ordering when a durable Reasoning row arrives while an unsequenced live assistant reply sits in
+  // `head` (e.g. Antigravity PLANNER_RESPONSE flushes [Reasoning seq N, Assistant seq N+1] after live text streamed):
+  // insert the canonical Reasoning row before the unsequenced live assistant reply instead of after it.
+  if (event.type === "timeline" && event.item.type === "reasoning") {
+    const firstUnsequencedAssistantIdx = params.head.findIndex(
+      (item) => item.kind === "assistant_message" && !item.timelineCursor,
+    );
+    if (firstUnsequencedAssistantIdx !== -1) {
+      const prefix = params.head.slice(0, firstUnsequencedAssistantIdx);
+      const suffix = params.head.slice(firstUnsequencedAssistantIdx);
+      const appliedPrefix = applyStreamEvent({
+        tail: params.tail,
+        head: prefix,
+        event,
+        timestamp,
+        source: "canonical",
+        timelineCursor,
+      });
+      return {
+        tail: appliedPrefix.tail,
+        head: [...appliedPrefix.head, ...suffix],
+        acknowledgedClientMessageIds: appliedPrefix.acknowledgedClientMessageIds ?? [],
+      };
+    }
   }
 
   const activeAssistant = params.head.findLast(
@@ -1689,14 +1693,40 @@ export function processAgentStreamEvent(
       };
     }
   } else {
-    streamResult = applyStreamEvent({
-      tail: sequencing.resetLiveTimeline ? [] : currentTail,
-      head: sequencing.resetLiveTimeline ? [] : currentHead,
-      event,
-      timestamp,
-      source: "live",
-      timelineCursor,
-    });
+    const baseTail = sequencing.resetLiveTimeline ? [] : currentTail;
+    const baseHead = sequencing.resetLiveTimeline ? [] : currentHead;
+    // If a sequenced Reasoning row arrives while an unsequenced live assistant reply is already in `head`, insert the
+    // thought before the unsequenced live assistant reply so thinking never renders after the final reply.
+    const firstUnsequencedAssistantIdx =
+      timelineCursor && event.type === "timeline" && event.item.type === "reasoning"
+        ? baseHead.findIndex((item) => item.kind === "assistant_message" && !item.timelineCursor)
+        : -1;
+    if (firstUnsequencedAssistantIdx !== -1) {
+      const prefix = baseHead.slice(0, firstUnsequencedAssistantIdx);
+      const suffix = baseHead.slice(firstUnsequencedAssistantIdx);
+      const applied = applyStreamEvent({
+        tail: baseTail,
+        head: prefix,
+        event,
+        timestamp,
+        source: "live",
+        timelineCursor,
+      });
+      streamResult = {
+        ...applied,
+        head: [...applied.head, ...suffix],
+        changedHead: true,
+      };
+    } else {
+      streamResult = applyStreamEvent({
+        tail: baseTail,
+        head: baseHead,
+        event,
+        timestamp,
+        source: "live",
+        timelineCursor,
+      });
+    }
   }
   const { tail, head, changedTail, changedHead } = streamResult;
 
