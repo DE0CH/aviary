@@ -1,13 +1,11 @@
 import type { ReactNode } from "react";
-import { StyleSheet, type ViewProps } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardTranslateView, useKeyboardShift } from "@/keyboard/shift";
+import { StyleSheet, View, type ViewProps } from "react-native";
 
 /**
- * The editing region of a composer. Inline it only continues the shrink chain. In
- * fullscreen it fills the stationary frame and reserves the keyboard's space at
- * motion boundaries, the same boundary-time layout the dock capacity uses: the
- * keyboard start/end events write `layoutShift`; frames in between move the footer.
+ * The editing region of a composer. Inline it continues the shrink chain;
+ * in fullscreen it fills the remaining flex space between the top bar and footer.
+ * Keyboard clearance is owned continuously by a single animated paddingBottom on
+ * the fullscreen dock container (no split layoutShift vs translateY desync).
  */
 export function ComposerFullscreenBody({
   fullscreen,
@@ -16,23 +14,14 @@ export function ComposerFullscreenBody({
   fullscreen: boolean;
   children: ReactNode;
 }) {
-  const { layoutShift } = useKeyboardShift();
-  const reservation = useAnimatedStyle(() => ({
-    marginBottom: fullscreen ? layoutShift.value : 0,
-  }));
-  return (
-    <Animated.View style={[fullscreen ? styles.fullscreen : styles.inline, reservation]}>
-      {children}
-    </Animated.View>
-  );
+  return <View style={fullscreen ? styles.fullscreen : styles.inline}>{children}</View>;
 }
 
-/** The Send row of a fullscreen composer rides the keyboard like the inline dock surface. */
+/** The bottom toolbar/attachments footer of a fullscreen composer, laid out above the keyboard. */
 export function ComposerFullscreenFooter({ children, ...props }: ViewProps) {
-  return <KeyboardTranslateView {...props}>{children}</KeyboardTranslateView>;
+  return <View {...props}>{children}</View>;
 }
 
-// Plain React Native styles: these land on Reanimated views (docs/unistyles.md).
 const styles = StyleSheet.create({
   inline: { flexShrink: 1 },
   fullscreen: { flex: 1, minHeight: 0 },

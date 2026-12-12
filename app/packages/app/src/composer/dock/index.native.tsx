@@ -6,17 +6,19 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
 import { resolveContentMaxWidth, useAppSettings } from "@/hooks/use-settings";
-import { KeyboardTranslateView } from "@/keyboard/shift";
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { KeyboardTranslateView, useKeyboardShift } from "@/keyboard/shift";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent, type ViewProps, StyleSheet } from "react-native";
 import { StyleSheet as ThemedStyleSheet } from "react-native-unistyles";
 import Animated, {
+  Easing,
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
-  useAnimatedReaction,
+  withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { useKeyboardShift } from "@/keyboard/shift";
 import {
   resolveCenteredClearance,
   resolveComposerSlotCapacity,
@@ -24,11 +26,15 @@ import {
   type ComposerCapacity,
 } from "./internal/capacity";
 
+const FULLSCREEN_OPEN_MS = 240;
+const FULLSCREEN_CLOSE_MS = 210;
+
 const ViewportSizing = createContext<SharedValue<ComposerCapacity | undefined> | null>(null);
 
 interface ComposerViewportProps extends ViewProps {
   bottomInset?: number;
   centered?: boolean;
+  viewportHeightShared?: SharedValue<number>;
 }
 
 /** Measure the stationary space below the header, outside keyboard translation. */
@@ -37,6 +43,7 @@ function ComposerViewport({
   onLayout,
   bottomInset = 0,
   centered = false,
+  viewportHeightShared,
   ...props
 }: ComposerViewportProps) {
   const measuredHeight = useSharedValue(0);
@@ -58,10 +65,12 @@ function ComposerViewport({
   );
   const measureViewport = useCallback(
     (event: LayoutChangeEvent) => {
-      measuredHeight.value = event.nativeEvent.layout.height;
+      const h = event.nativeEvent.layout.height;
+      measuredHeight.value = h;
+      if (viewportHeightShared) viewportHeightShared.value = h;
       onLayout?.(event);
     },
-    [measuredHeight, onLayout],
+    [measuredHeight, onLayout, viewportHeightShared],
   );
 
   return (
@@ -113,9 +122,9 @@ interface ComposerDockProps {
   children: [ReactNode, ReactNode, ReactNode?];
   centered?: boolean;
   /**
-   * Fullscreen is a layout mode of the same mounted composer: the slot fills the
-   * stationary viewport over the content and lays out the keyboard itself, so the
-   * surface stops translating. The screen that owns the chrome hides it.
+   * Fullscreen is a layout mode of the same mounted composer: the slot smoothly
+   * expands over the stationary viewport and owns keyboard clearance continuously
+   * with one animated paddingBottom, while the editor remains mounted and focused.
    */
   fullscreen?: boolean;
 }
@@ -127,19 +136,80 @@ export function ComposerDock({
   fullscreen = false,
 }: ComposerDockProps) {
   const insets = useSafeAreaInsets();
+  const { shift } = useKeyboardShift();
   const contentMaxWidth = resolveContentMaxWidth(useAppSettings().settings);
   const centeredClearance = useCenteredClearance(insets.bottom);
-  // Preserve the existing centered form's visual balance on tablets.
-  const bottomInset = centered && !fullscreen ? HEADER_INNER_HEIGHT + 24 : 0;
-  const fullscreenSurface = [
-    themedStyles.fullscreenComposer,
-    {
+
+  const viewportHeight = useSharedValue(0);
+  const inlineComposerHeight = useSharedValue(140);
+  const fullscreenProgress = useSharedValue(fullscreen ? 1 : 0);
+  const [overlayActive, setOverlayActive] = useState(fullscreen);
+
+  useEffect(() => {
+    if (fullscreen) {
+      setOverlayActive(true);
+      fullscreenProgress.value = withTiming(1, {
+        duration: FULLSCREEN_OPEN_MS,
+        easing: Easing.out(Easing.cubic),
+      });
+    } else if (overlayActive) {
+      fullscreenProgress.value = withTiming(
+        0,
+        {
+          duration: FULLSCREEN_CLOSE_MS,
+          easing: Easing.out(Easing.cubic),
+        },
+        (finished) => {
+          if (finished) {
+            runOnJS(setOverlayActive)(false);
+          }
+        },
+      );
+    }
+  }, [fullscreen, fullscreenProgress, overlayActive]);
+
+  const measureInlineComposer = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (!fullscreen && !overlayActive) {
+        const h = event.nativeEvent.layout.height;
+        if (h > 0) inlineComposerHeight.value = h;
+      }
+    },
+    [fullscreen, inlineComposerHeight, overlayActive],
+  );
+
+  // Single continuous UI-thread animation for fullscreen top expansion & keyboard bottom padding.
+  const animatedFullscreenSlot = useAnimatedStyle(() => {
+    if (!overlayActive) {
+      return {};
+    }
+    const p = fullscreenProgress.value;
+    const vh = viewportHeight.value;
+    const inlineH = Math.max(inlineComposerHeight.value, 120);
+    const startTop = vh > 0 ? Math.max(0, vh - inlineH - shift.value) : 0;
+    return {
+      top: startTop * (1 - p),
+      paddingTop: insets.top * p,
+      paddingBottom: insets.bottom + shift.value,
+      paddingLeft: insets.left * p,
+      paddingRight: insets.right * p,
+    };
+  }, [insets.bottom, insets.left, insets.right, insets.top, overlayActive]);
+
+  // Continuous keyboard bottom padding for centered fullscreen forms as well.
+  const animatedCenteredFullscreenPadding = useAnimatedStyle(() => {
+    if (!fullscreen) return {};
+    return {
       paddingTop: insets.top,
-      paddingBottom: insets.bottom,
+      paddingBottom: insets.bottom + shift.value,
       paddingLeft: insets.left,
       paddingRight: insets.right,
-    },
-  ];
+    };
+  }, [fullscreen, insets.bottom, insets.left, insets.right, insets.top]);
+
+  // Preserve the existing centered form's visual balance on tablets.
+  const bottomInset = centered && !fullscreen ? HEADER_INNER_HEIGHT + 24 : 0;
+
   if (centered) {
     // Same tree in both modes. Fullscreen stops centering and translating, hides the
     // setup fields, and lets the composer slot take the whole stationary viewport.
@@ -152,6 +222,7 @@ export function ComposerDock({
         }
         bottomInset={bottomInset}
         centered
+        viewportHeightShared={viewportHeight}
         onLayout={centeredClearance.measureViewport}
       >
         <KeyboardTranslateView
@@ -176,7 +247,17 @@ export function ComposerDock({
               style={fullscreen ? dockStyles.surface : dockStyles.centeredComposer}
               fullscreen={fullscreen}
             >
-              <View style={fullscreen ? fullscreenSurface : dockStyles.composer}>{composer}</View>
+              <Animated.View
+                style={
+                  fullscreen
+                    ? [dockStyles.surface, animatedCenteredFullscreenPadding]
+                    : dockStyles.composer
+                }
+              >
+                <View style={fullscreen ? themedStyles.fullscreenComposer : dockStyles.composer}>
+                  {composer}
+                </View>
+              </Animated.View>
             </ComposerViewportContent>
           </ComposerViewportContent>
           {overlay}
@@ -184,9 +265,10 @@ export function ComposerDock({
       </ComposerViewport>
     );
   }
+
   return (
-    <ComposerViewport style={dockStyles.viewport}>
-      <KeyboardTranslateView style={dockStyles.surface} enabled={!fullscreen}>
+    <ComposerViewport style={dockStyles.viewport} viewportHeightShared={viewportHeight}>
+      <KeyboardTranslateView style={dockStyles.surface} enabled={!overlayActive}>
         <View
           testID="composer-dock-content"
           collapsable={false}
@@ -201,13 +283,18 @@ export function ComposerDock({
           </View>
         </View>
         <ComposerViewportContent
-          style={fullscreen ? dockStyles.fullscreenSlot : dockStyles.composer}
-          fullscreen={fullscreen}
+          style={
+            overlayActive
+              ? [dockStyles.fullscreenSlot, animatedFullscreenSlot]
+              : dockStyles.composer
+          }
+          fullscreen={overlayActive}
+          onLayout={measureInlineComposer}
         >
           <View
             style={
-              fullscreen
-                ? fullscreenSurface
+              overlayActive
+                ? themedStyles.fullscreenComposer
                 : [dockStyles.composer, { paddingBottom: insets.bottom }]
             }
           >
@@ -238,5 +325,9 @@ const dockStyles = StyleSheet.create({
 
 // The fullscreen composer paints its own surface, including under the safe areas.
 const themedStyles = ThemedStyleSheet.create((theme) => ({
-  fullscreenComposer: { flex: 1, backgroundColor: theme.colors.surface1 },
+  fullscreenComposer: {
+    flex: 1,
+    justifyContent: "flex-end",
+    backgroundColor: theme.colors.surface1,
+  },
 }));

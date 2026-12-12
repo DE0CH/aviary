@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Info } from "lucide-react-native";
-import {
-  isNativeModelMenuSupported,
-  NativeModelMenuButton,
-  type NativeModelMenuConfig,
-  type NativeModelMenuSelectPayload,
-} from "@getpaseo/chat-scroll-view";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import {
   DropdownMenu,
@@ -317,7 +311,6 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   const rowKey = state.row.join(" ");
   const rowLabels = useMemo(() => (rowKey ? rowKey.split(" ").map(levelLabel) : []), [rowKey, levelLabel]);
   const [open, setOpen] = useState(false);
-  // In-popover confirmation state for web/Android (iOS uses native UIAlertController inside NativeModelMenuButton).
   const [confirmTarget, setConfirmTarget] = useState<{ entry: MenuModel; authSource: AuthSource } | null>(null);
 
   useEffect(() => {
@@ -381,101 +374,9 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
     setConfirmTarget(null);
   }, []);
 
-  const handleNativeSelectModel = useCallback(
-    (payload: NativeModelMenuSelectPayload) => {
-      if (payload.confirmedCrossHarness && choice.confirmHarnessSwitch) {
-        choice.confirmHarnessSwitch(payload.modelId, payload.authSource);
-      } else {
-        choice.selectModel(payload.modelId, payload.authSource);
-      }
-    },
-    [choice],
-  );
-
   const activeAuthSource = choice.authSource;
   const model = state.model;
   const baselineHarness = choice.admittedHarness ?? model?.harness ?? "";
-
-  const nativeConfig = useMemo<NativeModelMenuConfig>(() => {
-    const offeredLevels = new Set(model?.levels ?? []);
-    return {
-      thinkingTitle: t("conversation.model.thinking"),
-      thinkingLevels: state.row.map((lvl) => ({
-        id: lvl,
-        label: levelLabel(lvl),
-        selected: state.level === lvl,
-        enabled: offeredLevels.has(lvl),
-      })),
-      sections: groups.map((group) => {
-        const personalAccount = visiblePersonalAccountForHarness(accounts, group.harness);
-        const isOtherHarness = Boolean(
-          multiHarness && choice.hasMessages && baselineHarness && group.harness !== baselineHarness,
-        );
-        const items: NativeModelMenuConfig["sections"][number]["items"] = [];
-        for (const entry of group.models) {
-          const requiresConfirm = Boolean(
-            choice.hasMessages &&
-              choice.confirmHarnessSwitch &&
-              movesHarnessFrom(choice.models, choice.admittedHarness, choice.modelId, entry.id),
-          );
-          const confirmMeta = requiresConfirm
-            ? {
-                confirmTitle: t("conversation.model.move.routeTitle", {
-                  model: entry.label,
-                  harness: harnessDisplayName(entry.harness, t),
-                  defaultValue: `Switch to ${entry.label} (${harnessDisplayName(entry.harness, t)})?`,
-                }),
-                confirmMessage: t("conversation.model.move.message"),
-                confirmButtonLabel: t("conversation.model.move.continue", { defaultValue: "Switch on next send" }),
-                cancelButtonLabel: t("common.actions.cancel"),
-              }
-            : {};
-          // Option B STRICT: default org API row is completely quiet (no "API" or "Org API" badge/subtitle).
-          items.push({
-            id: entry.id,
-            label: isOtherHarness ? `${entry.label}  ↻` : entry.label,
-            authSource: "org",
-            selected: model !== null && entry.id === model.id && activeAuthSource === "org",
-            requiresConfirm,
-            ...confirmMeta,
-          });
-          // Personal BYOA row: rendered ONLY when connected AND showInModelSelector is ON.
-          if (personalAccount && supportsPersonalOAuth(entry)) {
-            items.push({
-              id: entry.id,
-              label: isOtherHarness ? `${entry.label}  ↻` : entry.label,
-              authSource: "personal",
-              selected: model !== null && entry.id === model.id && activeAuthSource === "personal",
-              email: personalAccount.email || undefined,
-              requiresConfirm,
-              ...confirmMeta,
-            });
-          }
-        }
-        return {
-          harness: group.harness,
-          title: harnessDisplayName(group.harness, t).toUpperCase(),
-          items,
-        };
-      }),
-    };
-  }, [
-    accounts,
-    activeAuthSource,
-    baselineHarness,
-    choice.admittedHarness,
-    choice.confirmHarnessSwitch,
-    choice.hasMessages,
-    choice.modelId,
-    choice.models,
-    groups,
-    levelLabel,
-    model,
-    multiHarness,
-    state.level,
-    state.row,
-    t,
-  ]);
 
   if (!state.model && !unavailableId) return null;
   const displayLabel = model ? model.label : (unavailableLabel ?? unavailableId ?? "");
@@ -528,23 +429,6 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
       <ThemedChevron uniProps={showUnavailableTrigger ? dangerSmGlyph : mutedSmGlyph} />
     </>
   );
-
-  // Stage 1 Native iOS UIKit: UIButton.showsMenuAsPrimaryAction = true keeps the keyboard open
-  // and presents the native iOS 17+ .small .palette thinking row + Option B STRICT sections.
-  if (Platform.OS === "ios" && isNativeModelMenuSupported()) {
-    return (
-      <NativeModelMenuButton
-        config={nativeConfig}
-        accessibilityLabel={t("conversation.model.menuLabel", { model: summary })}
-        testID="yyc-model-menu"
-        style={styles.trigger}
-        onSelectModel={handleNativeSelectModel}
-        onSelectThinkingLevel={choice.selectLevel}
-      >
-        {triggerPillContents}
-      </NativeModelMenuButton>
-    );
-  }
 
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>

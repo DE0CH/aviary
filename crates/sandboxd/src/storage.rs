@@ -270,6 +270,9 @@ fn premake_dir(image: &str, upper: &str, rel: &str) -> Res<()> {
 }
 
 /// Ensures `/var/lib/sbx/scratch/ws/<name>` exists on local NVMe with ownership matching the image's `/workspace`.
+/// During a zero-interruption JuiceFS -> nvmeS3 cutover, if no S3 archive was restored yet (directory just created)
+/// and a legacy `/var/lib/sbx/jfs/ws/<workspace>` directory exists on a host with JuiceFS mounted, one-time seeds
+/// local NVMe from the legacy folder so paused pre-cutover sessions retain all workspace files without downtime.
 pub fn ensure_nvme_workspace(spec: &Spec) -> Res<P> {
     use std::os::unix::fs::MetadataExt;
     crate::util::mkdir(path!("/var/lib/sbx/scratch").as_str(), 0o700)?;
@@ -288,6 +291,16 @@ pub fn ensure_nvme_workspace(spec: &Spec) -> Res<P> {
             unsafe {
                 libc::chown(c.as_ptr(), uid, gid);
                 libc::chmod(c.as_ptr(), mode);
+            }
+        }
+        if !spec.workspace.is_empty() && jfs_mount_listed() {
+            let legacy = workspace_dir(spec.workspace.as_str());
+            if std::fs::metadata(legacy.as_str()).is_ok_and(|m| m.is_dir()) {
+                let mut src = P::new();
+                let mut dst = P::new();
+                if src.push(legacy.as_str()) && src.push("/") && dst.push(ws.as_str()) && dst.push("/") {
+                    let _ = sh(&["rsync", "-a", "--numeric-ids", src.as_str(), dst.as_str()]);
+                }
             }
         }
     }

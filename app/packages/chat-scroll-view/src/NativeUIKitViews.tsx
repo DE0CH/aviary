@@ -1,96 +1,68 @@
-import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef } from "react";
-import { Platform, View, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
+import React, { forwardRef, useCallback, useImperativeHandle, useRef } from "react";
+import { Platform, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from "react-native";
 import { requireNativeViewManager } from "expo-modules-core";
 
-// --- Stage 2: NativeSidebarListView ---
-
-export interface NativeSidebarContextAction {
-  id: string;
-  title: string;
-  systemImage?: string;
-  destructive?: boolean;
+export interface NativeComposerPastedFile {
+  fileName: string;
+  fileSize: number;
+  type: string;
+  uri: string;
 }
-
-export interface NativeSidebarItem {
-  id: string;
-  title: string;
-  subtitle?: string;
-  statusBadge?: string;
-  statusColor?: string;
-  pinned?: boolean;
-  unread?: boolean;
-  actions?: NativeSidebarContextAction[];
-}
-
-export interface NativeSidebarSection {
-  id: string;
-  title?: string;
-  items: NativeSidebarItem[];
-}
-
-export interface NativeSidebarListViewProps {
-  sections: NativeSidebarSection[];
-  selectedId?: string | null;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-  onSelectItem?: (itemId: string) => void;
-  onSwipeAction?: (itemId: string, action: string) => void;
-  onContextAction?: (itemId: string, actionId: string) => void;
-}
-
-interface RawNativeSidebarProps {
-  sectionsJson: string;
-  selectedId?: string | null;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-  onSelectItem?: (e: NativeSyntheticEvent<{ itemId: string }>) => void;
-  onSwipeAction?: (e: NativeSyntheticEvent<{ itemId: string; action: string }>) => void;
-  onContextAction?: (e: NativeSyntheticEvent<{ itemId: string; actionId: string }>) => void;
-}
-
-// --- Stage 3: NativeComposerInputView ---
 
 export interface NativeComposerInputHandle {
   focus: () => void;
   blur: () => void;
   clear: (keepFocus?: boolean) => void;
+  replaceText: (text: string, selection?: { start: number; end: number }) => void;
+  setSelection: (start: number, end: number) => void;
 }
 
 export interface NativeComposerInputViewProps {
-  text: string;
+  initialText: string;
   placeholder?: string;
   editable?: boolean;
+  fullscreen?: boolean;
   minHeight?: number;
   maxHeight?: number;
+  paddingRight?: number;
   blurOnSubmit?: boolean;
   textColor?: string;
   placeholderColor?: string;
   fontSize?: number;
+  monospace?: boolean;
+  accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   onChangeText?: (text: string) => void;
-  onContentHeightChange?: (height: number) => void;
+  onContentHeightChange?: (payload: { height: number; lineCount: number }) => void;
+  onSelectionChange?: (selection: { start: number; end: number }) => void;
   onSubmitEditing?: (text: string) => void;
-  onPasteImages?: (uris: string[]) => void;
+  onPasteImages?: (files: NativeComposerPastedFile[]) => void;
   onFocusChange?: (focused: boolean) => void;
 }
 
 interface RawNativeComposerProps {
-  text: string;
+  initialText: string;
   placeholder?: string;
   editable?: boolean;
+  fullscreen?: boolean;
   minHeight?: number;
   maxHeight?: number;
+  paddingRight?: number;
   blurOnSubmit?: boolean;
   textColor?: string;
   placeholderColor?: string;
   fontSize?: number;
+  monospace?: boolean;
+  accessibilityLabelText?: string;
+  inputTestId?: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   onChangeText?: (e: NativeSyntheticEvent<{ text: string }>) => void;
-  onContentHeightChange?: (e: NativeSyntheticEvent<{ height: number }>) => void;
+  onContentHeightChange?: (e: NativeSyntheticEvent<{ height: number; lineCount: number }>) => void;
+  onSelectionChange?: (e: NativeSyntheticEvent<{ start: number; end: number }>) => void;
   onSubmitEditing?: (e: NativeSyntheticEvent<{ text: string }>) => void;
-  onPasteImages?: (e: NativeSyntheticEvent<{ uris: string[] }>) => void;
+  onPasteImages?: (e: NativeSyntheticEvent<{ files: NativeComposerPastedFile[] }>) => void;
   onFocusChange?: (e: NativeSyntheticEvent<{ focused: boolean }>) => void;
 }
 
@@ -98,58 +70,8 @@ interface RawNativeComposerRef {
   focus?: () => Promise<void> | void;
   blur?: () => Promise<void> | void;
   clear?: (keepFocus: boolean) => Promise<void> | void;
-}
-
-// --- Stage 4: NativeSheetView & NativeContextMenuView ---
-
-export type NativeSheetDetent = "medium" | "large";
-
-export interface NativeSheetViewProps {
-  open: boolean;
-  detents?: NativeSheetDetent[];
-  prefersGrabberVisible?: boolean;
-  title?: string;
-  onDismiss?: () => void;
-  children?: React.ReactNode;
-}
-
-interface RawNativeSheetProps {
-  open: boolean;
-  detents?: string[];
-  prefersGrabberVisible?: boolean;
-  title?: string;
-  onDismiss?: (e: NativeSyntheticEvent<Record<string, never>>) => void;
-  children?: React.ReactNode;
-}
-
-export interface NativeContextMenuAction {
-  id: string;
-  title: string;
-  subtitle?: string;
-  systemImage?: string;
-  destructive?: boolean;
-  disabled?: boolean;
-  selected?: boolean;
-}
-
-export interface NativeContextMenuViewProps {
-  actions: NativeContextMenuAction[];
-  menuTitle?: string;
-  disabled?: boolean;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-  onSelectAction: (actionId: string) => void;
-  children?: React.ReactNode;
-}
-
-interface RawNativeContextMenuProps {
-  actionsJson: string;
-  menuTitle?: string;
-  disabled?: boolean;
-  style?: StyleProp<ViewStyle>;
-  testID?: string;
-  onSelectAction?: (e: NativeSyntheticEvent<{ actionId: string }>) => void;
-  children?: React.ReactNode;
+  replaceText?: (text: string, selectionStart: number | null, selectionEnd: number | null) => Promise<void> | void;
+  setSelection?: (start: number, end: number) => Promise<void> | void;
 }
 
 function tryRequireIosView<P>(moduleName: string): React.ComponentType<P> | null {
@@ -161,73 +83,38 @@ function tryRequireIosView<P>(moduleName: string): React.ComponentType<P> | null
   }
 }
 
-let cachedSidebar: React.ComponentType<RawNativeSidebarProps> | null | undefined;
-let cachedComposer: React.ComponentType<RawNativeComposerProps & { ref?: React.Ref<RawNativeComposerRef> }> | null | undefined;
-let cachedSheet: React.ComponentType<RawNativeSheetProps> | null | undefined;
-let cachedContextMenu: React.ComponentType<RawNativeContextMenuProps> | null | undefined;
+let cachedComposer:
+  | React.ComponentType<RawNativeComposerProps & { ref?: React.Ref<RawNativeComposerRef> }>
+  | null
+  | undefined;
 
-export function isNativeUIKitSupported(): boolean {
+export function isNativeComposerInputSupported(): boolean {
   if (Platform.OS !== "ios") return false;
-  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarList");
-  return cachedSidebar !== null;
-}
-
-export function NativeSidebarListView({
-  sections,
-  selectedId,
-  style,
-  testID,
-  onSelectItem,
-  onSwipeAction,
-  onContextAction,
-}: NativeSidebarListViewProps): React.ReactElement | null {
-  if (cachedSidebar === undefined) cachedSidebar = tryRequireIosView("NativeSidebarList");
-  const NativeView = cachedSidebar;
-  const sectionsJson = useMemo(() => JSON.stringify(sections), [sections]);
-  const handleSelect = useCallback(
-    (e: NativeSyntheticEvent<{ itemId: string }>) => onSelectItem?.(e.nativeEvent.itemId),
-    [onSelectItem],
-  );
-  const handleSwipe = useCallback(
-    (e: NativeSyntheticEvent<{ itemId: string; action: string }>) =>
-      onSwipeAction?.(e.nativeEvent.itemId, e.nativeEvent.action),
-    [onSwipeAction],
-  );
-  const handleContext = useCallback(
-    (e: NativeSyntheticEvent<{ itemId: string; actionId: string }>) =>
-      onContextAction?.(e.nativeEvent.itemId, e.nativeEvent.actionId),
-    [onContextAction],
-  );
-  if (!NativeView) return null;
-  return (
-    <NativeView
-      sectionsJson={sectionsJson}
-      selectedId={selectedId}
-      style={style}
-      testID={testID}
-      onSelectItem={handleSelect}
-      onSwipeAction={handleSwipe}
-      onContextAction={handleContext}
-    />
-  );
+  if (cachedComposer === undefined) cachedComposer = tryRequireIosView("NativeComposerInput");
+  return cachedComposer !== null;
 }
 
 export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, NativeComposerInputViewProps>(
   function NativeComposerInputView(
     {
-      text,
+      initialText,
       placeholder,
       editable = true,
-      minHeight = 36,
+      fullscreen = false,
+      minHeight = 30,
       maxHeight = 160,
+      paddingRight = 0,
       blurOnSubmit = false,
       textColor,
       placeholderColor,
       fontSize = 16,
+      monospace = false,
+      accessibilityLabel,
       style,
       testID,
       onChangeText,
       onContentHeightChange,
+      onSelectionChange,
       onSubmitEditing,
       onPasteImages,
       onFocusChange,
@@ -250,6 +137,12 @@ export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, Nat
         clear(keepFocus = true) {
           void innerRef.current?.clear?.(keepFocus);
         },
+        replaceText(text: string, selection?: { start: number; end: number }) {
+          void innerRef.current?.replaceText?.(text, selection?.start ?? null, selection?.end ?? null);
+        },
+        setSelection(start: number, end: number) {
+          void innerRef.current?.setSelection?.(start, end);
+        },
       }),
       [],
     );
@@ -259,15 +152,21 @@ export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, Nat
       [onChangeText],
     );
     const handleHeight = useCallback(
-      (e: NativeSyntheticEvent<{ height: number }>) => onContentHeightChange?.(e.nativeEvent.height),
+      (e: NativeSyntheticEvent<{ height: number; lineCount: number }>) =>
+        onContentHeightChange?.({ height: e.nativeEvent.height, lineCount: e.nativeEvent.lineCount }),
       [onContentHeightChange],
+    );
+    const handleSelection = useCallback(
+      (e: NativeSyntheticEvent<{ start: number; end: number }>) =>
+        onSelectionChange?.({ start: e.nativeEvent.start, end: e.nativeEvent.end }),
+      [onSelectionChange],
     );
     const handleSubmit = useCallback(
       (e: NativeSyntheticEvent<{ text: string }>) => onSubmitEditing?.(e.nativeEvent.text),
       [onSubmitEditing],
     );
     const handlePaste = useCallback(
-      (e: NativeSyntheticEvent<{ uris: string[] }>) => onPasteImages?.(e.nativeEvent.uris),
+      (e: NativeSyntheticEvent<{ files: NativeComposerPastedFile[] }>) => onPasteImages?.(e.nativeEvent.files),
       [onPasteImages],
     );
     const handleFocus = useCallback(
@@ -279,19 +178,25 @@ export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, Nat
     return (
       <NativeView
         ref={innerRef}
-        text={text}
+        initialText={initialText}
         placeholder={placeholder}
         editable={editable}
+        fullscreen={fullscreen}
         minHeight={minHeight}
         maxHeight={maxHeight}
+        paddingRight={paddingRight}
         blurOnSubmit={blurOnSubmit}
         textColor={textColor}
         placeholderColor={placeholderColor}
         fontSize={fontSize}
+        monospace={monospace}
+        accessibilityLabelText={accessibilityLabel}
+        inputTestId={testID}
         style={style}
         testID={testID}
         onChangeText={handleChangeText}
         onContentHeightChange={handleHeight}
+        onSelectionChange={handleSelection}
         onSubmitEditing={handleSubmit}
         onPasteImages={handlePaste}
         onFocusChange={handleFocus}
@@ -299,65 +204,3 @@ export const NativeComposerInputView = forwardRef<NativeComposerInputHandle, Nat
     );
   },
 );
-
-export function NativeSheetView({
-  open,
-  detents = ["medium", "large"],
-  prefersGrabberVisible = true,
-  title,
-  onDismiss,
-  children,
-}: NativeSheetViewProps): React.ReactElement | null {
-  if (cachedSheet === undefined) cachedSheet = tryRequireIosView("NativeSheet");
-  const NativeView = cachedSheet;
-  const handleDismiss = useCallback(() => onDismiss?.(), [onDismiss]);
-  if (!NativeView) return null;
-  return (
-    <NativeView
-      open={open}
-      detents={detents}
-      prefersGrabberVisible={prefersGrabberVisible}
-      title={title}
-      onDismiss={handleDismiss}
-    >
-      {children}
-    </NativeView>
-  );
-}
-
-export function NativeContextMenuView({
-  actions,
-  menuTitle,
-  disabled = false,
-  style,
-  testID,
-  onSelectAction,
-  children,
-}: NativeContextMenuViewProps): React.ReactElement {
-  if (cachedContextMenu === undefined) cachedContextMenu = tryRequireIosView("NativeContextMenu");
-  const NativeView = cachedContextMenu;
-  const actionsJson = useMemo(() => JSON.stringify(actions), [actions]);
-  const handleSelect = useCallback(
-    (e: NativeSyntheticEvent<{ actionId: string }>) => onSelectAction(e.nativeEvent.actionId),
-    [onSelectAction],
-  );
-  if (!NativeView) {
-    return (
-      <View style={style} testID={testID}>
-        {children}
-      </View>
-    );
-  }
-  return (
-    <NativeView
-      actionsJson={actionsJson}
-      menuTitle={menuTitle}
-      disabled={disabled}
-      style={style}
-      testID={testID}
-      onSelectAction={handleSelect}
-    >
-      {children}
-    </NativeView>
-  );
-}

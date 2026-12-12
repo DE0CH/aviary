@@ -64,7 +64,8 @@ impl OpsConfig {
                 .filter(|v| !v.is_empty())
         };
         let fabric_ops_url = non_empty("FABRIC_OPS_URL").or_else(|| non_empty("FABRIC_HERMIT_URL"));
-        let fabric_admin_token = non_empty("FABRIC_ADMIN_TOKEN");
+        let fabric_admin_token =
+            non_empty("FABRIC_ADMIN_TOKEN").or_else(|| non_empty("FABRIC_HERMIT_ADMIN_TOKEN"));
         let router_url = non_empty("ROUTER_URL");
         Self {
             fabric_ops_url,
@@ -278,14 +279,18 @@ pub fn router_infra_section(state: &Value, live_chat_sandboxes: usize) -> Option
         bump_tone("ok");
     }
 
-    // AWS spend vs cap
+    // AWS spend vs cap (router /api/ops returns /aws/budget/{spentUsd,limitUsd}; also accept legacy /budget/*)
     let spent = state
-        .pointer("/budget/spentUsd")
+        .pointer("/aws/budget/spentUsd")
+        .or_else(|| state.pointer("/aws/budget/monthUsd"))
+        .or_else(|| state.pointer("/budget/spentUsd"))
         .or_else(|| state.pointer("/budget/monthUsd"))
         .or_else(|| state.pointer("/awsSpendUsd"))
         .and_then(Value::as_f64);
     let cap = state
-        .pointer("/budget/limitUsd")
+        .pointer("/aws/budget/limitUsd")
+        .or_else(|| state.pointer("/aws/budget/capUsd"))
+        .or_else(|| state.pointer("/budget/limitUsd"))
         .or_else(|| state.pointer("/budget/capUsd"))
         .or_else(|| state.pointer("/awsBudgetUsd"))
         .and_then(Value::as_f64);
@@ -352,13 +357,18 @@ pub fn router_infra_section(state: &Value, live_chat_sandboxes: usize) -> Option
         bump_tone(tone);
     }
 
-    // Kernel health
+    // Kernel health (router /api/ops returns /kernel/{ok,serving,...})
     if let Some(k) = state.pointer("/kernel") {
-        let healthy = k.get("healthy").and_then(Value::as_bool);
+        let healthy = k
+            .get("healthy")
+            .or_else(|| k.get("ok"))
+            .and_then(Value::as_bool);
         let copy = k
-            .get("activeCopy")
+            .get("serving")
+            .or_else(|| k.get("activeCopy"))
             .or_else(|| k.get("copy"))
-            .and_then(Value::as_str);
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
         let status = k
             .get("status")
             .or_else(|| k.get("state"))
@@ -508,7 +518,7 @@ pub fn merge_snapshot(
     let mut doc = match fabric_snapshot {
         Some(mut v) if v.is_object() => {
             v["product"] = json!(product);
-            v["chat"] = json!(false);
+            v["chat"] = json!(true);
             if v.get("at").is_none_or(Value::is_null) {
                 v["at"] = json!(Timestamp::from_datetime(now));
             }
@@ -529,7 +539,7 @@ pub fn merge_snapshot(
                 "fabric": "jarvis4",
                 "sandboxImage": "",
                 "recentMinutes": 15,
-                "chat": false,
+                "chat": true,
                 "service": {"available": false, "deployments": []},
                 "hosts": {"maxHosts": null, "list": []},
                 "gatewayMissing": false,
@@ -625,7 +635,8 @@ pub async fn snapshot(app: &App, tz: Option<&str>) -> Result<Value, aviary_pg::E
         db::live(&app.pool),
         gemini_budget::current_month_spend_usd(&app.pool),
         fetch_fabric_snapshot(app, &tz),
-        app.jarvis.ops_state(app.ops.router_url.as_deref()),
+        app.jarvis
+            .ops_state(app.ops.router_url.as_deref(), Some(&tz)),
     );
     let live = live_res?;
     let month = gemini_budget::current_month_utc();
@@ -657,8 +668,15 @@ pub async fn snapshot(app: &App, tz: Option<&str>) -> Result<Value, aviary_pg::E
         }
     }
 
+    let mut router_fabric_snapshot: Option<Value> = None;
+    let mut router_fabric_error: Option<String> = None;
     match router_res {
         Ok(state) => {
+            if let Some(snap) = state.get("fabricSnapshot").filter(|v| v.is_object()) {
+                router_fabric_snapshot = Some(snap.clone());
+            } else if let Some(err) = state.get("fabricError").and_then(Value::as_str) {
+                router_fabric_error = Some(err.to_owned());
+            }
             if let Some(sec) = router_infra_section(&state, live.len()) {
                 extra_sections.push(sec);
             }
@@ -670,8 +688,8 @@ pub async fn snapshot(app: &App, tz: Option<&str>) -> Result<Value, aviary_pg::E
 
     let (fabric_snapshot, fabric_error) = match fabric_res {
         Some(Ok(v)) => (Some(v), None),
-        Some(Err(e)) => (None, Some(e)),
-        None => (None, None),
+        Some(Err(e)) => (router_fabric_snapshot, Some(e)),
+        None => (router_fabric_snapshot, router_fabric_error),
     };
 
     Ok(merge_snapshot(
@@ -768,7 +786,7 @@ mod tests {
             OffsetDateTime::now_utc(),
         );
         assert_eq!(merged["product"], "Jarvis 4");
-        assert_eq!(merged["chat"], false);
+        assert_eq!(merged["chat"], true);
         assert_eq!(merged["fabric"], "gvisor-aws");
         assert_eq!(merged["extraSections"][0]["title"], "Gemini API Budget");
         assert_eq!(merged["health"]["state"], "watch");
@@ -789,7 +807,7 @@ mod tests {
             OffsetDateTime::now_utc(),
         );
         assert_eq!(doc["product"], "Jarvis 4");
-        assert_eq!(doc["chat"], false);
+        assert_eq!(doc["chat"], true);
         assert_eq!(doc["health"]["state"], "ok");
         assert_eq!(doc["extraSections"][0]["title"], "Gemini API Budget");
         assert!(doc["sandboxes"]["list"].is_array());

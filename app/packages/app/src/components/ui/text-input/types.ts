@@ -23,4 +23,8 @@ export interface EditingTextInputProps extends Omit<
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   onPasteError?: (message: string) => void;
   variant?: "default" | "bottom-sheet";
+  /** Fullscreen composer mode: lets iOS native UITextView fill bounds and scroll interactively. */
+  fullscreen?: boolean;
+  /** Optional native line-count callback (eliminates hidden <Text> shadow measurement on iOS). */
+  onLineCountChange?: (lines: number) => void;
 }

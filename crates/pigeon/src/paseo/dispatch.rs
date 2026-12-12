@@ -1302,6 +1302,9 @@ impl Handler {
             && let Ok(c) = self.conversation(id).await
             && c.deleted_at.is_some()
         {
+            if !self.app.identities().people_delete() {
+                return self.rpc_failed(&self.fail_sentence(&Fail::Kept));
+            }
             if self.conn.viewer.is_some() {
                 return self.reply(
                     "rpc_error",

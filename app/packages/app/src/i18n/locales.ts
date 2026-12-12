@@ -59,17 +59,17 @@ export function formatLanguageOptionLabel(
 export function resolveSupportedLocale(
   language: AppLanguage,
   systemLocales: readonly string[],
+  fallbackLocale: SupportedLocale = DEFAULT_LOCALE,
 ): SupportedLocale {
   if (language !== "system") {
     return language;
   }
 
-  // Any Chinese and anything unrecognised gets zh-HK; only an English system locale gets English.
   for (const locale of systemLocales) {
     const baseLanguage = locale.toLowerCase().split("-", 1)[0];
     if (baseLanguage === "zh") return "zh-HK";
     if (baseLanguage === "en") return "en";
   }
 
-  return DEFAULT_LOCALE;
+  return fallbackLocale;
 }

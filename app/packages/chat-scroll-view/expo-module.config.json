@@ -3,11 +3,7 @@
   "ios": {
     "modules": [
       "ChatScrollViewModule",
-      "NativeModelMenuButtonModule",
-      "NativeSidebarListModule",
-      "NativeComposerInputModule",
-      "NativeSheetModule",
-      "NativeContextMenuModule"
+      "NativeComposerInputModule"
     ]
   },
   "android": {

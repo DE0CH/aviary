@@ -72,7 +72,7 @@ fn deployment_of(
         // first message waits for his approval in the Inbox); in a conversation, the composer's menu picks its model
         // and thinking level from then on (Deyao, 2026-11-12: as on YYC AI); a session ends in the Jarvis 4 app, and
         // its conversation with it (reconcile.rs)
-        "conversations": {"peopleCreate": true, "peoplePickModel": true, "peopleDelete": false},
+        "conversations": {"peopleCreate": true, "peoplePickModel": true, "peopleDelete": true},
         // the app features the settings file turns on (Deyao, 2026-11-19: the question cards, one deployment first)
         "features": settings.features,
     }))
@@ -269,8 +269,19 @@ impl Server for App {
         }
     }
 
-    async fn delete_workspace(&self, _ctx: Ctx, _wid: Uuid) -> Answer<()> {
-        // the workspace is the session machine's own ~/workspace, kept by Jarvis 4 with the session
+    async fn delete_workspace(&self, _ctx: Ctx, wid: Uuid) -> Answer<()> {
+        if let Some(session) = db::session_of_conversation(&self.pool, wid)
+            .await
+            .map_err(internal)?
+            && let Err(e) = self.jarvis.destroy(&session.session_id).await
+        {
+            tracing::warn!(
+                conversation = %wid,
+                session = %session.session_id,
+                error = %e,
+                "router destroy failed while deleting conversation workspace"
+            );
+        }
         Ok(())
     }
 
@@ -288,7 +299,14 @@ impl Server for App {
 
     async fn sandbox_self(&self, ctx: Ctx, if_none_match: Option<String>) -> Answer<SelfAnswer> {
         let row = self.own(&ctx).await?;
-        let d = descriptor(self, &row);
+        let user_env = match self.magpie.service(None).hermit_user_env(&row.person).await {
+            Ok(env) => Some(env),
+            Err(e) => {
+                tracing::debug!(person = %row.person, error = %e, "could not read user_env from magpie");
+                None
+            }
+        };
+        let d = descriptor_with_user_env(self, &row, user_env.as_ref());
         if if_none_match.as_deref() == Some(d.etag.as_str()) {
             return Ok(SelfAnswer::NotModified { etag: d.etag });
         }
@@ -549,6 +567,16 @@ fn control_hashes(app: &App, row: &SandboxRow) -> Vec<String> {
 /// The descriptor of one boot (hermit 3.7.1).
 #[must_use]
 pub fn descriptor(app: &App, row: &SandboxRow) -> SandboxSelf {
+    descriptor_with_user_env(app, row, None)
+}
+
+/// The descriptor of one boot with optional per-person `UserEnv` from magpie.
+#[must_use]
+pub fn descriptor_with_user_env(
+    app: &App,
+    row: &SandboxRow,
+    user_env: Option<&magpie_api::user_env::UserEnv>,
+) -> SandboxSelf {
     let boot = &row.boot;
     let mut env: std::collections::BTreeMap<String, String> = boot
         .get("env")
@@ -576,6 +604,18 @@ pub fn descriptor(app: &App, row: &SandboxRow) -> SandboxSelf {
         .and_then(Value::as_u64)
         .and_then(|c| u32::try_from(c).ok())
         .unwrap_or(2);
+    let personal_claude_md = user_env
+        .map(|u| u.claude_md.as_str())
+        .filter(|md| !md.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let personal_skills: std::collections::BTreeMap<String, String> = user_env
+        .map(|u| {
+            u.skills
+                .iter()
+                .map(|(name, body)| (format!("{name}/SKILL.md"), body.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     SandboxSelf {
         sandbox: SelfSandbox {
             id: row.id,
@@ -598,8 +638,8 @@ pub fn descriptor(app: &App, row: &SandboxRow) -> SandboxSelf {
             project_settings: true,
             // Claude Code compacts by itself at its token limit; Anthropic takes any number of images
             compact_at_images: None,
-            personal_claude_md: None,
-            personal_skills: std::collections::BTreeMap::new(),
+            personal_claude_md,
+            personal_skills,
         },
         title: Title {
             system: TITLE_SYSTEM.to_owned(),
@@ -642,17 +682,13 @@ mod tests {
     fn the_deployment_comes_from_the_settings() {
         let mut settings =
             crate::settings::Settings::parse(include_str!("../tests/settings.json")).unwrap();
-        let v = serde_json::to_value(deployment_of(&settings, "team.example.com", "aud").unwrap())
-            .unwrap();
+        let dep = deployment_of(&settings, "team.example.com", "aud").unwrap();
+        assert!(dep.conversations.people_create);
+        assert!(dep.conversations.people_pick_model);
+        assert!(dep.conversations.people_delete);
+        let v = serde_json::to_value(&dep).unwrap();
         assert_eq!(v["product"]["name"], settings.product.name.as_str());
         assert_eq!(v["signIn"]["access"][0]["audience"], "aud");
-        assert_eq!(
-            (
-                &v["conversations"]["peopleCreate"],
-                &v["conversations"]["peopleDelete"]
-            ),
-            (&serde_json::json!(true), &serde_json::json!(false))
-        );
         assert!(
             v.get("features")
                 .is_none_or(|f| f.get("personCards").is_none()),

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ReactNode, type Ref } from "react";
-import { View, type ViewProps } from "react-native";
+import { StyleSheet as RNStyleSheet, View, type ViewProps } from "react-native";
 import { Maximize2, Minimize2 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -23,16 +23,16 @@ function keepEditorFocused(event: import("react-native").PointerEvent) {
 /**
  * One tree for both layout modes. The editing surface keeps its position so the
  * mounted editor, its native buffer, selection, and focus survive every toggle;
- * only the chrome around it changes. Fullscreen shows exit top right and Send
- * bottom right, both on the rail the inline Send button uses; a send error sits
- * in the same footer as Send.
+ * only the chrome around it changes. Fullscreen shows exit top-right, the
+ * scrolling editor filling the body, and the full attachments + toolbar + error
+ * pinned right above the keyboard.
  */
 export function ComposerInputPresentation({
   fullscreen,
   sendIconSize,
   surface,
   toolbar,
-  send,
+  send: _send,
   error,
   onExit,
   inputWrapperRef,
@@ -78,7 +78,6 @@ export function ComposerInputPresentation({
   );
   // The toolbar row bleeds 8px past the input padding on its right on a phone; the inline glyph sits on that edge.
   const enterStyle = useMemo(() => [styles.enterButton, { right: -8 + railOffset }], [railOffset]);
-  const exitStyle = useMemo(() => [styles.iconButton, { marginRight: railOffset }], [railOffset]);
   return (
     <View
       ref={exitScopeRef}
@@ -93,7 +92,7 @@ export function ComposerInputPresentation({
             accessibilityLabel={t("composer.input.exitFullscreen")}
             onPointerDown={keepEditorFocused}
             onPress={onExit}
-            style={exitStyle}
+            style={styles.iconButton}
             leftIcon={minimizeIcon}
             hitSlop={8}
           >
@@ -130,8 +129,9 @@ export function ComposerInputPresentation({
       </ComposerFullscreenBody>
       {fullscreen ? (
         <ComposerFullscreenFooter style={styles.footer}>
+          {attachmentSlot}
           {error}
-          <View style={styles.sendRow}>{send}</View>
+          {toolbar}
         </ComposerFullscreenFooter>
       ) : null}
       {overlay}
@@ -162,13 +162,30 @@ const styles = StyleSheet.create((theme) => ({
   fullscreen: {
     flex: 1,
     backgroundColor: theme.colors.surface1,
-    padding: theme.spacing[4],
-    gap: theme.spacing[3],
   },
-  fullscreenInputWrapper: { flex: 1, minHeight: 0 },
+  fullscreenInputWrapper: {
+    flex: 1,
+    minHeight: 0,
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[1],
+  },
   fullscreenTextSurface: { flex: 1, minHeight: 0 },
-  exitRow: { alignItems: "flex-end", flexShrink: 0 },
-  // The send error rides the keyboard with Send; below the body it would sit behind it.
-  footer: { flexShrink: 0, gap: theme.spacing[3] },
-  sendRow: { alignItems: "flex-end" },
+  exitRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[1],
+  },
+  footer: {
+    flexShrink: 0,
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[2],
+    borderTopWidth: RNStyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+  },
 }));

@@ -37,8 +37,6 @@ pub const BOOT_ENV_NAMES: &[&str] = &[
     "SESSION_LABEL",
     "SESSION_MODEL",
     "SESSION_PERMISSION_MODE",
-    "FLY_MACHINE_ID",
-    "FLY_REGION",
     "JARVIS_URL",
     "LOBSTER_CHANNEL",
     "SESSION_API_TOKEN",

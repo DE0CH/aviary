@@ -63,6 +63,7 @@ import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/inp
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 import { isReplyDisplayReady, loadChunksForSend, waitForStage } from "@/loading/stages";
 import { adoptEarlyInput } from "@/yyc/early-input";
+import { isNativeComposerInputSupported } from "@getpaseo/chat-scroll-view";
 import {
   EditingTextInput,
   type EditingTextInputHandle as ComposerTextInputHandle,
@@ -670,16 +671,17 @@ interface ComposerTextSurfaceProps {
  */
 function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElement {
   const { onChangeText, onRenderedLinesChange } = props;
+  const usesNativeLineCount = !isWeb && isNativeComposerInputSupported();
   const [measurementText, setMeasurementText] = useState(props.value);
   useEffect(() => {
-    if (!isWeb) setMeasurementText(props.value);
-  }, [props.value, props.textReplacementKey]);
+    if (!isWeb && !usesNativeLineCount) setMeasurementText(props.value);
+  }, [props.value, props.textReplacementKey, usesNativeLineCount]);
   const handleTextChange = useCallback(
     (text: string) => {
-      if (!isWeb) setMeasurementText(text);
+      if (!isWeb && !usesNativeLineCount) setMeasurementText(text);
       onChangeText(text);
     },
-    [onChangeText, setMeasurementText],
+    [onChangeText, setMeasurementText, usesNativeLineCount],
   );
   const measureLines = useCallback(
     (event: import("react-native").TextLayoutEvent) =>
@@ -697,7 +699,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
   }
   return (
     <View style={[styles.textInputScrollWrapper, props.fullscreen && styles.fullscreenTextSurface]}>
-      {!isWeb && props.compact && !props.fullscreen ? (
+      {!isWeb && !usesNativeLineCount && props.compact && !props.fullscreen ? (
         <Text
           accessible={false}
           pointerEvents="none"
@@ -720,6 +722,8 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         multiline
         scrollEnabled={props.scrollEnabled}
         editable={props.editable}
+        fullscreen={props.fullscreen}
+        onLineCountChange={usesNativeLineCount ? onRenderedLinesChange : undefined}
         onKeyPress={props.onKeyPress}
         onSelectionChange={props.onSelectionChange}
         onPasteImages={props.onPasteImages}

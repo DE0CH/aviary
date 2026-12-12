@@ -1,62 +1,24 @@
 import ExpoModulesCore
 import UIKit
 
-/// Stage 1: Native UIButton + UIMenu model & thinking-level selector (Option B STRICT)
-public final class NativeModelMenuButtonModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("NativeModelMenuButton")
-
-    View(NativeModelMenuButton.self) {
-      Events("onSelectModel", "onSelectThinkingLevel")
-
-      Prop("menuConfigJson") { (view: NativeModelMenuButton, value: String) in
-        view.setMenuConfigJson(value)
-      }
-
-      Prop("accessibilityLabelText") { (view: NativeModelMenuButton, value: String?) in
-        view.setAccessibilityLabelText(value)
-      }
-
-      Prop("buttonTestId") { (view: NativeModelMenuButton, value: String?) in
-        view.setButtonTestId(value)
-      }
-
-      Prop("disabled") { (view: NativeModelMenuButton, value: Bool) in
-        view.setDisabled(value)
-      }
-    }
-  }
-}
-
-/// Stage 2: Native UICollectionView + DiffableDataSource sidebar conversation list
-public final class NativeSidebarListModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("NativeSidebarList")
-
-    View(NativeSidebarListView.self) {
-      Events("onSelectItem", "onSwipeAction", "onContextAction")
-
-      Prop("sectionsJson") { (view: NativeSidebarListView, value: String) in
-        view.setSectionsJson(value)
-      }
-
-      Prop("selectedId") { (view: NativeSidebarListView, value: String?) in
-        view.setSelectedId(value)
-      }
-    }
-  }
-}
-
-/// Stage 3: Native UITextView composer input with image paste, clamped auto-height, and keep-keyboard-open Send
+/// Invisible native UITextView composer input for iOS: image paste, clamped intrinsic height,
+/// line-count reporting, and in-place keep-keyboard-open Send clear.
 public final class NativeComposerInputModule: Module {
   public func definition() -> ModuleDefinition {
     Name("NativeComposerInput")
 
     View(NativeComposerInputView.self) {
-      Events("onChangeText", "onContentHeightChange", "onSubmitEditing", "onPasteImages", "onFocusChange")
+      Events(
+        "onChangeText",
+        "onContentHeightChange",
+        "onSelectionChange",
+        "onSubmitEditing",
+        "onPasteImages",
+        "onFocusChange"
+      )
 
-      Prop("text") { (view: NativeComposerInputView, value: String) in
-        view.setText(value)
+      Prop("initialText") { (view: NativeComposerInputView, value: String) in
+        view.setInitialText(value)
       }
 
       Prop("placeholder") { (view: NativeComposerInputView, value: String?) in
@@ -67,6 +29,10 @@ public final class NativeComposerInputModule: Module {
         view.setEditable(value)
       }
 
+      Prop("fullscreen") { (view: NativeComposerInputView, value: Bool) in
+        view.setFullscreen(value)
+      }
+
       Prop("minHeight") { (view: NativeComposerInputView, value: Double) in
         view.setMinHeight(CGFloat(value))
       }
@@ -75,20 +41,36 @@ public final class NativeComposerInputModule: Module {
         view.setMaxHeight(CGFloat(value))
       }
 
+      Prop("paddingRight") { (view: NativeComposerInputView, value: Double) in
+        view.setPaddingRight(CGFloat(value))
+      }
+
       Prop("blurOnSubmit") { (view: NativeComposerInputView, value: Bool) in
         view.setBlurOnSubmit(value)
       }
 
       Prop("textColor") { (view: NativeComposerInputView, value: String?) in
-        view.setTextColorHex(value)
+        view.setTextColorCss(value)
       }
 
       Prop("placeholderColor") { (view: NativeComposerInputView, value: String?) in
-        view.setPlaceholderColorHex(value)
+        view.setPlaceholderColorCss(value)
       }
 
       Prop("fontSize") { (view: NativeComposerInputView, value: Double) in
         view.setFontSize(CGFloat(value))
+      }
+
+      Prop("monospace") { (view: NativeComposerInputView, value: Bool) in
+        view.setMonospace(value)
+      }
+
+      Prop("accessibilityLabelText") { (view: NativeComposerInputView, value: String?) in
+        view.setAccessibilityLabelText(value)
+      }
+
+      Prop("inputTestId") { (view: NativeComposerInputView, value: String?) in
+        view.setInputTestId(value)
       }
 
       AsyncFunction("focus") { (view: NativeComposerInputView) in
@@ -108,55 +90,17 @@ public final class NativeComposerInputModule: Module {
           view.clearInput(keepFocus: keepFocus)
         }
       }
-    }
-  }
-}
 
-/// Stage 4: Native UISheetPresentationController host
-public final class NativeSheetModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("NativeSheet")
-
-    View(NativeSheetView.self) {
-      Events("onDismiss")
-
-      Prop("open") { (view: NativeSheetView, value: Bool) in
-        view.setOpen(value)
+      AsyncFunction("replaceText") { (view: NativeComposerInputView, text: String, selectionStart: Int?, selectionEnd: Int?) in
+        MainActor.assumeIsolated {
+          view.replaceText(text, selectionStart: selectionStart, selectionEnd: selectionEnd)
+        }
       }
 
-      Prop("detents") { (view: NativeSheetView, value: [String]) in
-        view.setDetents(value)
-      }
-
-      Prop("prefersGrabberVisible") { (view: NativeSheetView, value: Bool) in
-        view.setPrefersGrabberVisible(value)
-      }
-
-      Prop("title") { (view: NativeSheetView, value: String?) in
-        view.setSheetTitle(value)
-      }
-    }
-  }
-}
-
-/// Stage 4: Native UIContextMenuInteraction wrapper
-public final class NativeContextMenuModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("NativeContextMenu")
-
-    View(NativeContextMenuView.self) {
-      Events("onSelectAction")
-
-      Prop("actionsJson") { (view: NativeContextMenuView, value: String) in
-        view.setActionsJson(value)
-      }
-
-      Prop("menuTitle") { (view: NativeContextMenuView, value: String?) in
-        view.setMenuTitle(value)
-      }
-
-      Prop("disabled") { (view: NativeContextMenuView, value: Bool) in
-        view.setDisabled(value)
+      AsyncFunction("setSelection") { (view: NativeComposerInputView, start: Int, end: Int) in
+        MainActor.assumeIsolated {
+          view.setSelection(start: start, end: end)
+        }
       }
     }
   }

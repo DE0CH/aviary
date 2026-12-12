@@ -1,30 +1,10 @@
 export { ChatScrollView } from "./ChatScrollView";
 export {
-  isNativeModelMenuSupported,
-  NativeModelMenuButton,
-  type NativeModelMenuButtonProps,
-  type NativeModelMenuConfig,
-  type NativeModelMenuItemConfig,
-  type NativeModelMenuSectionConfig,
-  type NativeModelMenuSelectPayload,
-  type NativeModelMenuThinkingLevel,
-} from "./NativeModelMenuButton";
-export {
-  isNativeUIKitSupported,
+  isNativeComposerInputSupported,
   NativeComposerInputView,
-  NativeContextMenuView,
-  NativeSheetView,
-  NativeSidebarListView,
   type NativeComposerInputHandle,
   type NativeComposerInputViewProps,
-  type NativeContextMenuAction,
-  type NativeContextMenuViewProps,
-  type NativeSheetDetent,
-  type NativeSheetViewProps,
-  type NativeSidebarContextAction,
-  type NativeSidebarItem,
-  type NativeSidebarListViewProps,
-  type NativeSidebarSection,
+  type NativeComposerPastedFile,
 } from "./NativeUIKitViews";
 export type {
   ChatContentSizeChangePayload,

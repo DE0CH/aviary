@@ -353,36 +353,66 @@ impl Jarvis {
         Ok(())
     }
 
-    /// Read-only router state/ops summary (`GET /api/state`, falling back to `GET /api/ops` on 404).
+    /// Destroys an aviary session when its conversation is deleted from chat (`DELETE /api/remotes?id=<session>`).
+    /// Treats 404 as already destroyed.
+    ///
+    /// # Errors
+    /// The router unreachable or refusing.
+    pub async fn destroy(&self, session: &str) -> anyhow::Result<()> {
+        let r = self
+            .req(
+                reqwest::Method::DELETE,
+                &format!(
+                    "/api/remotes?id={}",
+                    hermit_api::routes::encode_component(session)
+                ),
+            )
+            .send()
+            .await?;
+        let s = r.status();
+        if s.is_success() || s == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let body = r.text().await.unwrap_or_default();
+        anyhow::bail!(
+            "router answered {s} to destroy {session}: {}",
+            body.chars().take(300).collect::<String>()
+        );
+    }
+
+    /// Read-only router ops summary (`GET /api/ops?fabric=1&tz=...`), which also carries the embedded
+    /// fabric hermit snapshot when the router holds `FABRIC_HERMIT_ADMIN_TOKEN`.
     ///
     /// # Errors
     /// The router unreachable or answering non-2xx.
     pub async fn ops_state(
         &self,
         override_base: Option<&str>,
+        tz: Option<&str>,
     ) -> anyhow::Result<serde_json::Value> {
         let base = override_base
             .map(|b| b.trim_end_matches('/'))
             .filter(|b| !b.is_empty())
             .unwrap_or(&self.base);
-        for path in ["/api/state", "/api/ops"] {
-            let r = self
-                .http
-                .get(format!("{base}{path}"))
-                .header("CF-Access-Client-Id", &self.id)
-                .header("CF-Access-Client-Secret", &self.secret)
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await?;
-            if r.status() == reqwest::StatusCode::NOT_FOUND && path == "/api/state" {
-                continue;
-            }
-            if !r.status().is_success() {
-                anyhow::bail!("router {path} answered {}", r.status());
-            }
-            return Ok(r.json().await?);
+        let path = match tz.filter(|s| !s.is_empty()) {
+            Some(t) => format!(
+                "/api/ops?fabric=1&tz={}",
+                hermit_api::routes::encode_component(t)
+            ),
+            None => "/api/ops?fabric=1".to_owned(),
+        };
+        let r = self
+            .http
+            .get(format!("{base}{path}"))
+            .header("CF-Access-Client-Id", &self.id)
+            .header("CF-Access-Client-Secret", &self.secret)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
+        if !r.status().is_success() {
+            anyhow::bail!("router {path} answered {}", r.status());
         }
-        anyhow::bail!("router ops endpoint not found")
+        Ok(r.json().await?)
     }
 }
 

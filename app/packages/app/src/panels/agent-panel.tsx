@@ -1643,17 +1643,22 @@ function ActiveAgentComposer({
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
   );
+  const isComposerFullscreen = useComposerFullscreen(editingSession);
 
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
-      <SandboxPreparingChip serverId={serverId} agentId={agentId} />
-      <TimeMachineCard serverId={serverId} agentId={agentId} />
-      <AgentTaskList
-        tasks={tasks}
-        expanded={stepsDrawerExpanded}
-        onExpandedChange={onStepsDrawerExpandedChange}
-        renderInlineDrawer={false}
-      />
+      {isComposerFullscreen ? null : (
+        <>
+          <SandboxPreparingChip serverId={serverId} agentId={agentId} />
+          <TimeMachineCard serverId={serverId} agentId={agentId} />
+          <AgentTaskList
+            tasks={tasks}
+            expanded={stepsDrawerExpanded}
+            onExpandedChange={onStepsDrawerExpandedChange}
+            renderInlineDrawer={false}
+          />
+        </>
+      )}
       <Composer
         key={`${serverId}:${agentId}`}
         agentId={agentId}

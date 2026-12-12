@@ -17,6 +17,8 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       onPasteImages: _,
       onPasteError: __,
       variant: ___,
+      fullscreen: ____f,
+      onLineCountChange: ____l,
       value: ____,
       defaultValue: _____,
       ...props
