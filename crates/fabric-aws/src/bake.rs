@@ -315,10 +315,11 @@ fn ssh(key: &Path, ip: &str, cmd: &str, limit: Duration, stdin: Option<Stdio>) -
     run(&mut c, &what)
 }
 
-/// `ami`: bakes an AMI: Ubuntu 24.04 + `fabric/host/setup.sh burst` (the gVisor fork's release, sandboxd, the
-/// sandbox image unpacked) on a temporary t3.large builder (its key pair and SSH rule removed after), tagged with what
-/// it holds: `image=<manifest digest>`, `sandboxd=<release>`, `runsc=<release>`, plus the config's tags. Prints the
-/// AMI's id last.
+/// `ami`: bakes a minimal non-Ubuntu burst host AMI (stripped Linux 6.12 UEFI-stub kernel, zero initramfs, Alpine
+/// musl rootfs, static Rust PID 1 `sandboxd --init`, gVisor/runsc, `JuiceFS`, pre-unpacked sandbox images) onto a
+/// secondary EBS volume attached to a temporary `t3.large` builder, snapshots that minimal volume, and registers a
+/// UEFI HVM ENA AMI tagged with `image=<digest>`, `sandboxd=<release>`, `runsc=<release>`, `host=<minimal-sha12>`.
+/// Prints the AMI's id last.
 ///
 /// # Errors
 /// A step failed or ran past its limit.
@@ -327,6 +328,13 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
     let sleep = |s: u64| std::thread::sleep(Duration::from_secs(s));
     let sg = cmds::sg_id(aws, cfg)?.context("no security group: run `sg` first")?;
     cmds::clear_leftovers(aws, cfg, &sg, log)?;
+    let host_hash = plan::host_recipe_hash(&bake.host_dir)?;
+    let kernel_hash = plan::kernel_recipe_hash(&bake.host_dir)?;
+    let kernel_key = format!("kernels/vmlinuz-{kernel_hash}");
+    let kernel_cached = cfg
+        .image_bucket
+        .as_deref()
+        .is_some_and(|bucket| call(aws, ["s3api", "head-object", "--bucket", bucket, "--key", &kernel_key]).is_ok());
     let t = TempDir::new("ami")?;
     let key = t.0.join("key");
     run(
@@ -385,6 +393,18 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
         .as_str()
         .context("no Ubuntu AMI from SSM")?
         .to_owned();
+    let target_disk_gib = plan::builder_disk_gib(cfg);
+    let bdm = serde_json::json!([
+        {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {"VolumeSize": 24, "VolumeType": "gp3", "DeleteOnTermination": true}
+        },
+        {
+            "DeviceName": "/dev/sdf",
+            "Ebs": {"VolumeSize": target_disk_gib, "VolumeType": "gp3", "DeleteOnTermination": true}
+        }
+    ])
+    .to_string();
     let v = call(
         aws,
         [
@@ -404,10 +424,7 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
             "--metadata-options",
             "HttpTokens=required,HttpPutResponseHopLimit=1",
             "--block-device-mappings",
-            &format!(
-                "DeviceName=/dev/sda1,Ebs={{VolumeSize={},VolumeType=gp3,DeleteOnTermination=true}}",
-                plan::builder_disk_gib(cfg)
-            ),
+            &bdm,
             "--tag-specifications",
             &plan::tagspec(
                 cfg,
@@ -425,7 +442,10 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
         .context("no instance id")?
         .to_owned();
     b.instance = Some(iid.clone());
-    writeln!(log, "builder {iid}")?;
+    writeln!(
+        log,
+        "builder {iid} (host={host_hash}, kernel={kernel_hash}, cached={kernel_cached})"
+    )?;
     let mut ip = String::new();
     wait_for("builder running", 600, 5, &sleep, log, || {
         let v = call(aws, ["ec2", "describe-instances", "--instance-ids", &iid])?;
@@ -507,61 +527,79 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
         }
         "REGISTRY_AUTH_FILE=/tmp/ghcr.json".clone_into(&mut auth);
     }
-    let image_url_env = digest_of(&bake.image, bake.ghcr)
-        .ok()
-        .and_then(|d| plan::image_bucket_url(cfg, &d))
+    let digest = digest_of(&bake.image, bake.ghcr)?;
+    let image_url_env = plan::image_bucket_url(cfg, &digest)
         .map(|u| format!("IMAGE_URL={u}"))
         .unwrap_or_default();
-    ssh(
-        &key,
-        &ip,
-        &format!(
-            "sudo GV={} {auth} {image_url_env} bash sbx/host/setup.sh burst {}; rc=$?; rm -f /tmp/ghcr.json; exit $rc",
-            bake.runsc, bake.image
-        ),
-        Duration::from_mins(45),
-        None,
-    )?;
-    // Multi-digest AMI baking (Priority 1E Phase 3): keep 1-2 previous image digests unpacked on the EBS root.
+    let kernel_url_env = if kernel_cached {
+        plan::kernel_bucket_url(cfg, &kernel_hash)
+            .map(|u| format!("KERNEL_CACHE_URL={u}"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut extra_args = String::new();
     for raw in bake
         .extra_digests
         .iter()
         .map(|s| s.trim())
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) && *s != digest)
     {
         if let Some(u) = plan::image_bucket_url(cfg, raw) {
-            let _ = writeln!(log, "pre-unpacking extra digest {raw} into AMI");
-            ssh(
-                &key,
-                &ip,
-                &format!(
-                    "sudo sh -c 'd=/var/lib/sbx/images/{raw}; if [ ! -f \"$d/.done\" ]; then mkdir -p \"$d\" && /usr/local/bin/sandboxd http-get \"{u}\" | tar -I \"zstd -d -T0\" -x -C \"$d\" && touch \"$d/.done\"; fi'"
-                ),
-                Duration::from_mins(20),
-                None,
-            )?;
+            let _ = writeln!(log, "pre-unpacking extra digest {raw} into minimal AMI");
+            extra_args.push(' ');
+            extra_args.push_str(raw);
+            extra_args.push('=');
+            extra_args.push_str(&u);
         }
     }
-    let digest = ssh(
-        &key,
-        &ip,
-        "sudo ls /var/lib/sbx/images | grep -E '^[0-9a-f]{64}$' | head -1",
-        Duration::from_secs(60),
-        None,
-    )?
-    .trim()
-    .to_owned();
-    if digest.len() != 64 {
-        bail!("no image on the builder");
+    // Find the secondary attached target EBS volume (/dev/sdf -> non-root whole disk on Nitro/Xen) and build the
+    // minimal non-Ubuntu UEFI-stub root filesystem onto it.
+    let build_cmd = format!(
+        "set -euo pipefail; \
+         root_disk=$(lsblk -no PKNAME \"$(findmnt -no SOURCE /)\" | head -1); \
+         target=$(lsblk -dnpo NAME,TYPE | awk -v r=\"/dev/$root_disk\" '$2==\"disk\" && $1!=r {{print $1; exit}}'); \
+         [ -b \"$target\" ] || {{ echo 'no secondary target block device found' >&2; exit 1; }}; \
+         sudo GV={} {auth} {image_url_env} {kernel_url_env} bash sbx/host/build-minimal-root.sh \"$target\" {}{extra_args}; \
+         rc=$?; rm -f /tmp/ghcr.json; exit $rc",
+        bake.runsc, bake.image
+    );
+    ssh(&key, &ip, &build_cmd, Duration::from_mins(45), None)?;
+
+    // Cache newly compiled stripped kernel in S3 (`kernels/vmlinuz-<hash>`) so future bakes skip kernel compilation.
+    if !kernel_cached && let Some(bucket) = cfg.image_bucket.as_deref() {
+        let local_kernel = t.0.join("vmlinuz-sbx");
+        let mut scp_cmd = Command::new("timeout");
+        scp_cmd.args(["120", "ssh", "-i"]).arg(&key).args([
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "LogLevel=ERROR",
+            &format!("ubuntu@{ip}"),
+            "cat /tmp/vmlinuz-sbx",
+        ]);
+        let out_k = scp_cmd.output().context("fetching compiled vmlinuz from builder")?;
+        if out_k.status.success() && !out_k.stdout.is_empty() {
+            std::fs::write(&local_kernel, &out_k.stdout)?;
+            let mut cp = Command::new("aws");
+            cp.args([
+                "--region",
+                &cfg.region,
+                "s3",
+                "cp",
+                &local_kernel.to_string_lossy(),
+                &format!("s3://{bucket}/{kernel_key}"),
+                "--no-progress",
+            ]);
+            if cp.status().is_ok_and(|s| s.success()) {
+                writeln!(log, "cached minimal kernel at s3://{bucket}/{kernel_key}")?;
+            }
+        }
     }
-    // no way in afterwards: the build key goes, and instances from this AMI get no key pair
-    ssh(
-        &key,
-        &ip,
-        "sudo rm -rf /home/ubuntu/sbx /home/ubuntu/.ssh/authorized_keys /root/.ssh/authorized_keys; sudo sync",
-        Duration::from_secs(120),
-        None,
-    )?;
+
+    // Stop the builder so EBS flushes cleanly, then snapshot ONLY the minimal secondary volume (/dev/sdf).
     call(aws, ["ec2", "stop-instances", "--instance-ids", &iid])?;
     wait_for("builder stopped", 900, 10, &sleep, log, || {
         let v = call(aws, ["ec2", "describe-instances", "--instance-ids", &iid])?;
@@ -571,35 +609,94 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
             .to_owned();
         Ok((state == "stopped", state))
     })?;
+    let desc = call(aws, ["ec2", "describe-instances", "--instance-ids", &iid])?;
+    let target_vol = desc["Reservations"][0]["Instances"][0]["BlockDeviceMappings"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|m| m["DeviceName"] == "/dev/sdf")
+                .and_then(|m| m["Ebs"]["VolumeId"].as_str())
+        })
+        .context("no /dev/sdf target EBS volume on builder")?
+        .to_owned();
+    let snap_desc = format!(
+        "hermit minimal host root: gVisor {}, sandboxd {rel}, image {}, host {host_hash}",
+        bake.runsc,
+        &digest[..12]
+    );
+    let snap_v = call(
+        aws,
+        [
+            "ec2",
+            "create-snapshot",
+            "--volume-id",
+            &target_vol,
+            "--description",
+            &snap_desc,
+            "--tag-specifications",
+            &plan::tagspec(cfg, "snapshot", &[("host", &host_hash)]).to_string(),
+        ],
+    )?;
+    let snap_id = snap_v["SnapshotId"].as_str().context("no snapshot id")?.to_owned();
+    wait_for(&format!("snapshot {snap_id}"), 60 * 60, 15, &sleep, log, || {
+        let v = call(aws, ["ec2", "describe-snapshots", "--snapshot-ids", &snap_id])?;
+        let state = v["Snapshots"][0]["State"].as_str().unwrap_or("?").to_owned();
+        if state == "error" {
+            bail!("snapshot {snap_id} failed: {}", v["Snapshots"][0]["StateMessage"]);
+        }
+        Ok((state == "completed", state))
+    })?;
+
     let name = format!("{}-{}", cfg.name, utc_stamp());
+    let ami_bdm = serde_json::json!([{
+        "DeviceName": "/dev/sda1",
+        "Ebs": {
+            "SnapshotId": snap_id,
+            "VolumeType": "gp3",
+            "DeleteOnTermination": true
+        }
+    }])
+    .to_string();
     let v = call(
         aws,
         [
             "ec2",
-            "create-image",
-            "--instance-id",
-            &iid,
+            "register-image",
             "--name",
             &name,
             "--description",
             &format!(
-                "hermit sandbox host: gVisor fork {}, sandboxd {rel}, sandbox image {}",
+                "hermit minimal host: gVisor {}, sandboxd {rel}, image {}, host {host_hash}",
                 bake.runsc,
                 &digest[..12]
             ),
+            "--architecture",
+            "x86_64",
+            "--virtualization-type",
+            "hvm",
+            "--ena-support",
+            "--boot-mode",
+            "uefi",
+            "--root-device-name",
+            "/dev/sda1",
+            "--block-device-mappings",
+            &ami_bdm,
             "--tag-specifications",
             &plan::tagspec(
                 cfg,
                 "image",
-                &[("image", &digest), ("sandboxd", &rel), ("runsc", &bake.runsc)],
+                &[
+                    ("image", &digest),
+                    ("sandboxd", &rel),
+                    ("runsc", &bake.runsc),
+                    ("host", &host_hash),
+                ],
             )
             .to_string(),
-            &plan::tagspec(cfg, "snapshot", &[]).to_string(),
         ],
     )?;
     let new = v["ImageId"].as_str().context("no image id")?.to_owned();
-    // the snapshot of the whole disk: about 15 minutes for 220 GiB; the CLI's own waiter gives up at 10
-    wait_for(&format!("AMI {new}"), 90 * 60, 20, &sleep, log, || {
+    wait_for(&format!("AMI {new}"), 15 * 60, 10, &sleep, log, || {
         let v = call(aws, ["ec2", "describe-images", "--image-ids", &new])?;
         let state = v["Images"][0]["State"].as_str().unwrap_or("?").to_owned();
         if state == "failed" {

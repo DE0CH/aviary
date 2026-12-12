@@ -63,8 +63,12 @@ enum Cmd {
     },
     /// The launch template's default AMI and its tags (image, sandboxd, runsc) and disk
     Current,
-    /// Exit 0 when that AMI holds exactly the three pins and the disk is fabric.aws.diskGiB; 1 (bake) or 4 (disk) else
-    Check,
+    /// Exit 0 when that AMI holds the pins and the disk is fabric.aws.diskGiB; 1 (bake) or 4 (disk) else
+    Check {
+        /// Optional aviary fabric/host directory; when set, also checks the AMI's `host=<minimal-sha12>` recipe tag
+        #[arg(long)]
+        host_dir: Option<PathBuf>,
+    },
     /// Make the template's AMI hold the pins: bake if `check` fails (or --force), then `template` and `prune-amis`
     Sync {
         #[command(flatten)]
@@ -107,6 +111,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run(args: &Args) -> Result<u8> {
     let cfg = Config::load(&args.config)?;
     let aws = AwsCli {
@@ -156,9 +161,14 @@ fn run(args: &Args) -> Result<u8> {
             bake::ami(&aws, &cfg, &b, &mut out, &mut log)?;
         }
         Cmd::Current => cmds::current(&aws, &cfg, &mut out)?,
-        Cmd::Check => {
+        Cmd::Check { host_dir } => {
             let want = bake::digest_of(&cfg.pin_image, ghcr.as_ref())?;
-            return report(&cmds::check(&aws, &cfg, &want)?, &mut out, &mut log);
+            let want_host = host_dir.as_deref().map(plan::host_recipe_hash).transpose()?;
+            return report(
+                &cmds::check_with_host(&aws, &cfg, &want, want_host.as_deref())?,
+                &mut out,
+                &mut log,
+            );
         }
         Cmd::Sync { bake, force } => {
             if !release_pin(&cfg.pin_sandboxd) {
@@ -171,7 +181,8 @@ fn run(args: &Args) -> Result<u8> {
             }
             if !force {
                 let want = bake::digest_of(&cfg.pin_image, ghcr.as_ref())?;
-                match cmds::check(&aws, &cfg, &want)? {
+                let want_host = plan::host_recipe_hash(&bake.host_dir)?;
+                match cmds::check_with_host(&aws, &cfg, &want, Some(&want_host))? {
                     v @ Verdict::Ok(_) => return report(&v, &mut out, &mut log),
                     Verdict::DiskOnly(why) => {
                         // the same AMI, a new template version

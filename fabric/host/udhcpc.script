@@ -1,0 +1,55 @@
+#!/bin/sh
+# Minimal BusyBox udhcpc callback script for the non-Ubuntu burst host AMI.
+# Uses iproute2 (`ip`) to configure IPv4 address, MTU, default route, and /etc/resolv.conf.
+set -eu
+
+[ -n "${interface:-}" ] || exit 1
+
+case "${1:-}" in
+  deconfig)
+    ip -4 addr flush dev "$interface" || true
+    ;;
+  bound|renew)
+    prefix="${mask:-24}"
+    if [ -n "${subnet:-}" ]; then
+      # Convert dotted-decimal subnet mask to CIDR prefix length if mask is unset.
+      case "$subnet" in
+        255.255.255.255) prefix=32 ;;
+        255.255.255.240) prefix=28 ;;
+        255.255.255.224) prefix=27 ;;
+        255.255.255.192) prefix=26 ;;
+        255.255.255.128) prefix=25 ;;
+        255.255.255.0)   prefix=24 ;;
+        255.255.254.0)   prefix=23 ;;
+        255.255.252.0)   prefix=22 ;;
+        255.255.248.0)   prefix=21 ;;
+        255.255.240.0)   prefix=20 ;;
+        255.255.224.0)   prefix=19 ;;
+        255.255.192.0)   prefix=18 ;;
+        255.255.128.0)   prefix=17 ;;
+        255.255.0.0)     prefix=16 ;;
+      esac
+    fi
+    if [ -n "${mtu:-}" ]; then
+      ip link set dev "$interface" mtu "$mtu" || true
+    fi
+    ip -4 addr replace "${ip}/${prefix}" dev "$interface"
+    if [ -n "${router:-}" ]; then
+      for r in $router; do
+        ip -4 route replace default via "$r" dev "$interface"
+        break
+      done
+    fi
+    if [ -n "${dns:-}" ]; then
+      tmp="/etc/resolv.conf.tmp.$$"
+      : > "$tmp"
+      if [ -n "${domain:-}" ]; then
+        echo "search $domain" >> "$tmp"
+      fi
+      for d in $dns; do
+        echo "nameserver $d" >> "$tmp"
+      done
+      mv -f "$tmp" /etc/resolv.conf
+    fi
+    ;;
+esac
