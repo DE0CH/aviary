@@ -23,6 +23,12 @@ pub const AGENT_HOME: &str = "/home/sandbox";
 /// `HOME` of root's processes (dockerd).
 pub const ROOT_HOME: &str = "/root";
 
+/// Optional spawn-identity environment variables forwarded verbatim to child processes
+/// (used by external vault/secret clients such as `vault-secret`, never interpreted by supervisor).
+pub const ENV_SPAWN_CERT: &str = "AVIARY_SPAWN_CERT";
+pub const ENV_SPAWN_KEY: &str = "AVIARY_SPAWN_KEY";
+pub const ENV_SECRETS_URL: &str = "AVIARY_SECRETS_URL";
+
 /// The boot environment's parts the supervisor uses.
 #[derive(Clone, Default)]
 pub struct BootEnv {
@@ -31,11 +37,11 @@ pub struct BootEnv {
     pub path: String,
     pub lang: Option<String>,
     pub lc_all: Option<String>,
-    /// Optional Aviary spawn certificate (`AVIARY_SPAWN_CERT`) forwarded to child processes for `vault-secret`.
+    /// Optional Aviary spawn certificate (`AVIARY_SPAWN_CERT`) forwarded verbatim to child processes.
     pub spawn_cert: Option<String>,
-    /// Optional sandbox ephemeral P-256 private key (`AVIARY_SPAWN_KEY`) paired with `spawn_cert`.
+    /// Optional sandbox ephemeral P-256 private key (`AVIARY_SPAWN_KEY`) forwarded verbatim to child processes.
     pub spawn_key: Option<String>,
-    /// Optional vault base URL override (`AVIARY_SECRETS_URL`).
+    /// Optional vault base URL override (`AVIARY_SECRETS_URL`) forwarded verbatim to child processes.
     pub secrets_url: Option<String>,
 }
 
@@ -63,9 +69,9 @@ impl BootEnv {
             // image facts: an image may set neither
             lang: env::try_required("LANG").ok(),
             lc_all: env::try_required("LC_ALL").ok(),
-            spawn_cert: env::try_required(crate::vault_secret::ENV_SPAWN_CERT).ok(),
-            spawn_key: env::try_required(crate::vault_secret::ENV_SPAWN_KEY).ok(),
-            secrets_url: env::try_required(crate::vault_secret::ENV_SECRETS_URL).ok(),
+            spawn_cert: env::try_required(ENV_SPAWN_CERT).ok(),
+            spawn_key: env::try_required(ENV_SPAWN_KEY).ok(),
+            secrets_url: env::try_required(ENV_SECRETS_URL).ok(),
         }
     }
 
@@ -95,13 +101,13 @@ impl BootEnv {
             m.insert("LC_ALL".into(), v.clone());
         }
         if let Some(v) = &self.spawn_cert {
-            m.insert(crate::vault_secret::ENV_SPAWN_CERT.into(), v.clone());
+            m.insert(ENV_SPAWN_CERT.into(), v.clone());
         }
         if let Some(v) = &self.spawn_key {
-            m.insert(crate::vault_secret::ENV_SPAWN_KEY.into(), v.clone());
+            m.insert(ENV_SPAWN_KEY.into(), v.clone());
         }
         if let Some(v) = &self.secrets_url {
-            m.insert(crate::vault_secret::ENV_SECRETS_URL.into(), v.clone());
+            m.insert(ENV_SECRETS_URL.into(), v.clone());
         }
         m.insert("HOME".into(), home.to_owned());
         for (k, v) in descriptor {

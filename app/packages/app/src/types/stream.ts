@@ -955,19 +955,28 @@ function appendAssistantMessage(
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
-  if (!chunk) {
-    return state;
-  }
-
   const last = state[state.length - 1];
   const shouldAppendToLast =
     last &&
     last.kind === "assistant_message" &&
     (messageId === undefined || last.messageId === messageId);
+  if (!chunk) {
+    if (shouldAppendToLast && timelineCursor && !last.timelineCursor) {
+      return [...state.slice(0, -1), { ...last, timestamp, timelineCursor }];
+    }
+    return state;
+  }
+
   if (shouldAppendToLast) {
+    const isFullCanonicalReplacement =
+      Boolean(timelineCursor) &&
+      !last.timelineCursor &&
+      last.text.length > 0 &&
+      chunk.length >= last.text.length &&
+      (chunk.startsWith(last.text) || chunk.trim().startsWith(last.text.trim()));
     const updated: AssistantMessageItem = {
       ...last,
-      text: `${last.text}${chunk}`,
+      text: isFullCanonicalReplacement ? chunk : `${last.text}${chunk}`,
       timestamp,
       ...(timelineCursor ? { timelineCursor } : {}),
     };
@@ -1016,18 +1025,27 @@ function appendThought(
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
+  const last = state[state.length - 1];
   if (!chunk) {
+    if (last && last.kind === "thought" && timelineCursor && !last.timelineCursor) {
+      return [...state.slice(0, -1), { ...last, timestamp, timelineCursor, status: "ready" }];
+    }
     return state;
   }
 
-  const last = state[state.length - 1];
   if (last && last.kind === "thought") {
+    const isFullCanonicalReplacement =
+      Boolean(timelineCursor) &&
+      !last.timelineCursor &&
+      last.text.length > 0 &&
+      chunk.length >= last.text.length &&
+      (chunk.startsWith(last.text) || chunk.trim().startsWith(last.text.trim()));
     const updated: ThoughtItem = {
       ...last,
       ...(timelineCursor ? { timelineCursor } : {}),
-      text: `${last.text}${chunk}`,
+      text: isFullCanonicalReplacement ? chunk : `${last.text}${chunk}`,
       timestamp,
-      status: "loading",
+      status: timelineCursor ? "ready" : "loading",
     };
     return [...state.slice(0, -1), updated];
   }

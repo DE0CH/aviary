@@ -81,9 +81,12 @@ const DELIVERED_KEPT: usize = 64;
 const POLL_RETRY: Duration = Duration::from_secs(1);
 /// How long removing a kept message waits for `run.json` to be on disk before it keeps the file and goes on.
 const MESSAGE_DROP_FLUSH_MAX: Duration = Duration::from_secs(30);
-/// How long an Antigravity ACP turn must stay quiet after a `usage_update` with no open foreground tools and at least
-/// one tracked background task before transitioning to `Held` (blue dot / Jarvis `shell`).
+/// How long an Antigravity ACP turn must stay quiet after a `usage_update`, message chunk, or terminal tool update
+/// with no open foreground tools and at least one tracked background task before transitioning to `Held`.
 const ACP_HOLD_SETTLE: Duration = Duration::from_secs(2);
+/// Maximum silence after sending an Antigravity ACP `session/prompt` before assuming `agy acp` dropped/blocked the
+/// prompt and failing the turn cleanly instead of spinning `Running` forever.
+const ACP_PROMPT_STARTUP_GUARD: Duration = Duration::from_secs(90);
 
 /// Where the driver's files are and who Claude Code runs as (the sandbox's in production; a test directory in tests).
 #[derive(Clone, Debug)]
@@ -238,6 +241,8 @@ struct AcpState {
     next_id: u64,
     /// JSON-RPC id of the currently active `session/prompt` (older superseded prompts are ignored).
     active_prompt: Option<u64>,
+    /// All `session/prompt` request ids sent to `agy acp` whose JSON-RPC responses have not yet arrived.
+    in_flight_prompts: VecDeque<u64>,
     /// Foreground `toolCallId`s currently executing.
     open_tools: HashSet<String>,
     /// Monotonically bumped on turn activity so the hold settle check cancels on any new output.
@@ -246,6 +251,10 @@ struct AcpState {
     live_seq: u32,
     /// Whether a live text block is currently open.
     in_text: bool,
+    /// Live-frame thinking sequence counter.
+    thought_seq: u32,
+    /// Whether a live thinking block is currently open.
+    in_thought: bool,
     /// Context window size reported by `usage_update`.
     context_window: Option<u64>,
     /// Context tokens used reported by `usage_update`.
@@ -274,6 +283,8 @@ struct Gen {
     etag: String,
     /// The model it runs (`ANTHROPIC_MODEL`): the conversation's picked model, else the models route's default.
     model: String,
+    /// Credential source active for this generation (`org` or `personal`).
+    auth_source: magpie_api::AuthSource,
     /// Whether that is a picked model (`start_turn.model`) rather than the route's default.
     picked: bool,
     /// The thinking level it was last switched to ([`Driver::apply_thinking`]).
@@ -383,8 +394,32 @@ impl PartialOut {
 
     /// Live frames for one Antigravity `step_update` (`agent_response`), auto-starting the message/block on first chunk.
     fn agy_text(&mut self, step_index: u32, text: String, done: bool) -> Vec<magpie_api::live::LiveFrame> {
-        use magpie_api::live::BlockType;
-        let msg_id = format!("agy-live-{step_index}");
+        self.agy_block(
+            format!("agy-live-{step_index}"),
+            magpie_api::live::BlockType::Text,
+            text,
+            done,
+        )
+    }
+
+    /// Live frames for one Antigravity `ThoughtChunk`, auto-starting the thinking block on first chunk so thinking
+    /// renders in canonical order before the assistant's final reply.
+    fn agy_thought(&mut self, step_index: u32, text: String, done: bool) -> Vec<magpie_api::live::LiveFrame> {
+        self.agy_block(
+            format!("agy-live-thought-{step_index}"),
+            magpie_api::live::BlockType::Thinking,
+            text,
+            done,
+        )
+    }
+
+    fn agy_block(
+        &mut self,
+        msg_id: String,
+        block: magpie_api::live::BlockType,
+        text: String,
+        done: bool,
+    ) -> Vec<magpie_api::live::LiveFrame> {
         let mut out = Vec::new();
         let needs_start = self
             .threads
@@ -399,7 +434,7 @@ impl PartialOut {
                 parent_tool_use_id: None,
                 step: Step::Start {
                     index: 0,
-                    block: BlockType::Text,
+                    block,
                     name: None,
                 },
             }) {
@@ -532,6 +567,8 @@ struct St {
     model: Option<String>,
     /// The thinking level the conversation's person picked, as the last `start_turn` said (`None`: model default).
     thinking: Option<String>,
+    /// Credential source for the current turn (`org` or `personal` BYOA OAuth).
+    auth_source: magpie_api::AuthSource,
     /// The release reason, once a forced release ends the turn.
     release: Option<String>,
     logged_types: HashSet<String>,
@@ -577,6 +614,7 @@ impl St {
             etag: String::new(),
             model: None,
             thinking: None,
+            auth_source: magpie_api::AuthSource::Org,
             release: None,
             logged_types: HashSet::new(),
             msg_seq: 0,
@@ -631,6 +669,12 @@ enum Fx {
     /// Check whether an Antigravity ACP turn has settled into `Held` while waiting on background tasks.
     AcpHoldCheck {
         gen_n: u32,
+        seq: u64,
+    },
+    /// Fail an Antigravity ACP turn cleanly if `agy acp` produces zero activity after `session/prompt`.
+    AcpPromptStartupGuard {
+        gen_n: u32,
+        turn_id: Uuid,
         seq: u64,
     },
     Activity(ActivityEvent),
@@ -1168,6 +1212,14 @@ impl Driver {
                         me.acp_hold_check(gen_n, seq);
                     });
                 }
+                Fx::AcpPromptStartupGuard { gen_n, turn_id, seq } => {
+                    let me = self.arc();
+                    let clock = self.cfg.clock.clone();
+                    self.go(async move {
+                        clock.sleep(ACP_PROMPT_STARTUP_GUARD).await;
+                        me.acp_prompt_startup_guard(gen_n, turn_id, seq);
+                    });
+                }
                 Fx::Activity(e) => {
                     if let Some(a) = self.ctx().and_then(|c| c.activity.clone()) {
                         a.event(e);
@@ -1579,29 +1631,45 @@ impl Driver {
                     let _ = w.send(result);
                     return false;
                 }
-                let (is_active, context_window, context_used, close_seq) = {
+                let (is_active, context_window, context_used, close_thought, close_seq) = {
                     let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
                         return false;
                     };
+                    g.acp.in_flight_prompts.retain(|p| *p != id);
                     let active =
                         g.acp.active_prompt == Some(id) || (g.acp.active_prompt.is_none() && st.turn.is_some());
                     if !active {
-                        tracing::debug!(gen = gen_n, id, active = ?g.acp.active_prompt, "ignoring superseded ACP prompt response");
+                        tracing::debug!(
+                            gen = gen_n,
+                            id,
+                            active = ?g.acp.active_prompt,
+                            remaining = g.acp.in_flight_prompts.len(),
+                            "ignoring superseded ACP prompt response"
+                        );
                         return false;
                     }
                     g.acp.active_prompt = None;
                     g.acp.open_tools.clear();
                     g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    let close_thought = g.acp.in_thought.then_some(g.acp.thought_seq);
+                    g.acp.in_thought = false;
                     let close = g.acp.in_text.then_some(g.acp.live_seq);
                     g.acp.in_text = false;
-                    (true, g.acp.context_window, g.acp.context_used, close)
+                    (true, g.acp.context_window, g.acp.context_used, close_thought, close)
                 };
                 if !is_active {
                     return false;
                 }
-                if let (Some(seq), Some(turn)) = (close_seq, st.turn.as_ref().map(|t| t.id)) {
-                    for frame in st.partial.agy_text(seq, String::new(), true) {
-                        fx.push(Fx::Live(turn, frame));
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                    if let Some(tseq) = close_thought {
+                        for frame in st.partial.agy_thought(tseq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
+                    }
+                    if let Some(seq) = close_seq {
+                        for frame in st.partial.agy_text(seq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
                     }
                 }
                 // `agy acp` returns `session/prompt` only once every non-daemon background task has finished.
@@ -1635,34 +1703,74 @@ impl Driver {
                 true
             }
             AcpEvent::MessageChunk { text } => {
-                let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
-                    return false;
+                let (close_thought, seq, arm_hold) = {
+                    let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                        return false;
+                    };
+                    g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    if text.is_empty() {
+                        return false;
+                    }
+                    let close_thought = g.acp.in_thought.then_some(g.acp.thought_seq);
+                    g.acp.in_thought = false;
+                    if !g.acp.in_text {
+                        g.acp.live_seq = g.acp.live_seq.wrapping_add(1);
+                        g.acp.in_text = true;
+                    }
+                    let arm = (st.turn.is_some()
+                        && st.turn.as_ref().is_some_and(|t| t.interrupt_sent.is_none())
+                        && g.acp.open_tools.is_empty()
+                        && !st.tracker.is_empty())
+                    .then_some(g.acp.activity_seq);
+                    (close_thought, g.acp.live_seq, arm)
                 };
-                g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
-                if text.is_empty() {
-                    return false;
-                }
-                if !g.acp.in_text {
-                    g.acp.live_seq = g.acp.live_seq.wrapping_add(1);
-                    g.acp.in_text = true;
-                }
-                let seq = g.acp.live_seq;
                 if let Some(t) = st.turn.as_mut() {
+                    let turn = t.id;
+                    if let Some(tseq) = close_thought {
+                        for frame in st.partial.agy_thought(tseq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
+                    }
                     if t.acp_reply_reset_on_next {
                         t.acp_reply_text.clear();
                         t.acp_reply_reset_on_next = false;
                     }
                     t.acp_reply_text.push_str(&text);
-                    let turn = t.id;
                     for frame in st.partial.agy_text(seq, text, false) {
                         fx.push(Fx::Live(turn, frame));
                     }
                 }
+                if let Some(act_seq) = arm_hold {
+                    fx.push(Fx::AcpHoldCheck { gen_n, seq: act_seq });
+                }
                 false
             }
-            AcpEvent::ThoughtChunk { .. } => {
-                if let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) {
+            AcpEvent::ThoughtChunk { text } => {
+                let (close_text, tseq) = {
+                    let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
+                        return false;
+                    };
                     g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    if text.is_empty() {
+                        return false;
+                    }
+                    let close_text = g.acp.in_text.then_some(g.acp.live_seq);
+                    g.acp.in_text = false;
+                    if !g.acp.in_thought {
+                        g.acp.thought_seq = g.acp.thought_seq.wrapping_add(1);
+                        g.acp.in_thought = true;
+                    }
+                    (close_text, g.acp.thought_seq)
+                };
+                if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                    if let Some(lseq) = close_text {
+                        for frame in st.partial.agy_text(lseq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
+                    }
+                    for frame in st.partial.agy_thought(tseq, text, false) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
                 }
                 false
             }
@@ -1673,7 +1781,7 @@ impl Driver {
                 input,
                 ..
             } => {
-                let (close_seq, tool_seq) = {
+                let (close_thought, close_seq, tool_seq) = {
                     let Some(g) = st.live.as_mut().filter(|g| g.n == gen_n) else {
                         return false;
                     };
@@ -1681,10 +1789,12 @@ impl Driver {
                     if !acp::is_terminal_status(&status) && !id.is_empty() {
                         g.acp.open_tools.insert(id.clone());
                     }
+                    let close_thought = g.acp.in_thought.then_some(g.acp.thought_seq);
+                    g.acp.in_thought = false;
                     let close = g.acp.in_text.then_some(g.acp.live_seq);
                     g.acp.in_text = false;
                     g.acp.live_seq = g.acp.live_seq.wrapping_add(1);
-                    (close, g.acp.live_seq)
+                    (close_thought, close, g.acp.live_seq)
                 };
                 if !id.is_empty() {
                     st.tracker.record_main_id(id.clone());
@@ -1702,6 +1812,11 @@ impl Driver {
                         t.acp_reply_reset_on_next = true;
                     }
                     let turn = t.id;
+                    if let Some(tseq) = close_thought {
+                        for frame in st.partial.agy_thought(tseq, String::new(), true) {
+                            fx.push(Fx::Live(turn, frame));
+                        }
+                    }
                     if let Some(seq) = close_seq {
                         for frame in st.partial.agy_text(seq, String::new(), true) {
                             fx.push(Fx::Live(turn, frame));
@@ -1731,64 +1846,72 @@ impl Driver {
                     return false;
                 }
                 g.acp.open_tools.remove(&id);
+                let act_seq = g.acp.activity_seq;
+                let open_tools_empty = g.acp.open_tools.is_empty();
                 st.open_sends.retain(|s| s != &id);
                 let actions = acp::bg_task_events(&name, &id, &title, &status, &input, &output_text);
-                if actions.is_empty() {
-                    return false;
-                }
-                let now = wall(&self.cfg.clock);
                 let mut changed = false;
-                for (idx, act) in actions.into_iter().enumerate() {
-                    match act {
-                        BgAction::Task(m) => {
-                            if let Some(tuid) = &m.tool_use_id {
-                                st.tracker.record_main_id(tuid.clone());
-                            }
-                            let c = st.tracker.on_task(&m, now);
-                            if c != TaskChange::None {
-                                changed = true;
-                            }
-                            fx.push(Fx::Task(TaskReportEvent {
-                                id: format!("{gen_key}:bg:{idx}"),
-                                task_id: m.task_id.clone(),
-                                tool_use_id: m.tool_use_id.clone(),
-                                event: match m.kind {
-                                    TaskKind::Started => TaskEvent::Started,
-                                    TaskKind::Updated => TaskEvent::Updated,
-                                    TaskKind::Notification => TaskEvent::Notification,
-                                    TaskKind::Progress => TaskEvent::Progress,
-                                },
-                                status: task_state(&m),
-                                description: m.description.clone(),
-                                summary: m.summary.clone(),
-                                output_file: m.output_file.clone(),
-                                at: wire(now),
-                            }));
-                            if c == TaskChange::Removed {
-                                Self::hold_check(st, fx, "tasks done");
-                            }
-                        }
-                        BgAction::ClearSubagents => {
-                            let removed = st.tracker.remove_kind("subagent");
-                            if !removed.is_empty() {
-                                changed = true;
-                                for (si, (tid, tuid)) in removed.into_iter().enumerate() {
-                                    fx.push(Fx::Task(TaskReportEvent {
-                                        id: format!("{gen_key}:sub:{si}"),
-                                        task_id: tid,
-                                        tool_use_id: tuid,
-                                        event: TaskEvent::Updated,
-                                        status: WireTaskState::Stopped,
-                                        description: None,
-                                        summary: None,
-                                        output_file: None,
-                                        at: wire(now),
-                                    }));
+                if !actions.is_empty() {
+                    let now = wall(&self.cfg.clock);
+                    for (idx, act) in actions.into_iter().enumerate() {
+                        match act {
+                            BgAction::Task(m) => {
+                                if let Some(tuid) = &m.tool_use_id {
+                                    st.tracker.record_main_id(tuid.clone());
                                 }
-                                Self::hold_check(st, fx, "subagents killed");
+                                let c = st.tracker.on_task(&m, now);
+                                if c != TaskChange::None {
+                                    changed = true;
+                                }
+                                fx.push(Fx::Task(TaskReportEvent {
+                                    id: format!("{gen_key}:bg:{idx}"),
+                                    task_id: m.task_id.clone(),
+                                    tool_use_id: m.tool_use_id.clone(),
+                                    event: match m.kind {
+                                        TaskKind::Started => TaskEvent::Started,
+                                        TaskKind::Updated => TaskEvent::Updated,
+                                        TaskKind::Notification => TaskEvent::Notification,
+                                        TaskKind::Progress => TaskEvent::Progress,
+                                    },
+                                    status: task_state(&m),
+                                    description: m.description.clone(),
+                                    summary: m.summary.clone(),
+                                    output_file: m.output_file.clone(),
+                                    at: wire(now),
+                                }));
+                                if c == TaskChange::Removed {
+                                    Self::hold_check(st, fx, "tasks done");
+                                }
+                            }
+                            BgAction::ClearSubagents => {
+                                let removed = st.tracker.remove_kind("subagent");
+                                if !removed.is_empty() {
+                                    changed = true;
+                                    for (si, (tid, tuid)) in removed.into_iter().enumerate() {
+                                        fx.push(Fx::Task(TaskReportEvent {
+                                            id: format!("{gen_key}:sub:{si}"),
+                                            task_id: tid,
+                                            tool_use_id: tuid,
+                                            event: TaskEvent::Updated,
+                                            status: WireTaskState::Stopped,
+                                            description: None,
+                                            summary: None,
+                                            output_file: None,
+                                            at: wire(now),
+                                        }));
+                                    }
+                                    Self::hold_check(st, fx, "subagents killed");
+                                }
                             }
                         }
                     }
+                }
+                if st.turn.is_some()
+                    && st.turn.as_ref().is_some_and(|t| t.interrupt_sent.is_none())
+                    && open_tools_empty
+                    && !st.tracker.is_empty()
+                {
+                    fx.push(Fx::AcpHoldCheck { gen_n, seq: act_seq });
                 }
                 changed
             }
@@ -1846,7 +1969,7 @@ impl Driver {
     /// tasks are running and no foreground tool is open.
     fn acp_hold_check(&self, gen_n: u32, seq: u64) {
         self.with(Change::State, |st, fx| {
-            let close_seq = {
+            let (close_thought, close_seq) = {
                 let Some(g) = st
                     .live
                     .as_mut()
@@ -1861,16 +1984,68 @@ impl Driver {
                 {
                     return;
                 }
+                let close_thought = g.acp.in_thought.then_some(g.acp.thought_seq);
+                g.acp.in_thought = false;
                 let close = g.acp.in_text.then_some(g.acp.live_seq);
                 g.acp.in_text = false;
-                close
+                (close_thought, close)
             };
-            if let (Some(live_seq), Some(turn)) = (close_seq, st.turn.as_ref().map(|t| t.id)) {
-                for frame in st.partial.agy_text(live_seq, String::new(), true) {
-                    fx.push(Fx::Live(turn, frame));
+            if let Some(turn) = st.turn.as_ref().map(|t| t.id) {
+                if let Some(tseq) = close_thought {
+                    for frame in st.partial.agy_thought(tseq, String::new(), true) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
+                }
+                if let Some(live_seq) = close_seq {
+                    for frame in st.partial.agy_text(live_seq, String::new(), true) {
+                        fx.push(Fx::Live(turn, frame));
+                    }
                 }
             }
             self.end_turn_now(st, fx, Outcome::Completed, false, None);
+        });
+    }
+
+    /// Fails an Antigravity ACP turn cleanly if zero activity arrived within [`ACP_PROMPT_STARTUP_GUARD`] of sending
+    /// `session/prompt` (e.g. if `agy acp` blocked the prompt behind an uncancelled held prompt).
+    fn acp_prompt_startup_guard(&self, gen_n: u32, turn_id: Uuid, seq: u64) {
+        self.with(Change::State, |st, fx| {
+            let sid = {
+                let Some(g) = st
+                    .live
+                    .as_mut()
+                    .filter(|g| g.n == gen_n && g.harness == Harness::Antigravity)
+                else {
+                    return;
+                };
+                if g.acp.activity_seq != seq
+                    || !g.acp.open_tools.is_empty()
+                    || !st
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| t.id == turn_id && t.interrupt_sent.is_none())
+                {
+                    return;
+                }
+                g.acp.active_prompt = None;
+                g.session_id.clone()
+            };
+            tracing::error!(
+                gen = gen_n,
+                turn = %turn_id,
+                "Antigravity ACP prompt received no activity within startup guard; failing turn"
+            );
+            fx.push(Fx::Stdin(acp::session_cancel(&sid)));
+            self.end_turn_now(
+                st,
+                fx,
+                Outcome::Failed(error(
+                    DataCode::RunExited,
+                    "Antigravity did not respond to prompt (stalled before first event)",
+                )),
+                false,
+                None,
+            );
         });
     }
 
@@ -2401,7 +2576,28 @@ impl Driver {
         } else {
             None
         };
-        let env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
+        let requested_auth = lock(&self.st).auth_source;
+        let mut env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
+        let mut active_auth = magpie_api::AuthSource::Org;
+        if requested_auth == magpie_api::AuthSource::Personal
+            && let Some(provider) = magpie_api::accounts::OAuthProvider::for_harness(session.harness)
+        {
+            match self.reporter.calls().sandbox_oauth_token(provider.as_str()).await {
+                Ok(tok) => {
+                    env.push("AVIARY_AUTH_SOURCE=personal".to_owned());
+                    env.push(format!("AVIARY_PERSONAL_OAUTH_TOKEN={}", tok.token));
+                    env.push(format!("AVIARY_PERSONAL_OAUTH_EMAIL={}", tok.email));
+                    active_auth = magpie_api::AuthSource::Personal;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        error = %e,
+                        "personal oauth token unavailable; falling back to org auth"
+                    );
+                }
+            }
+        }
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
         if !descriptor.claude.personal_skills.is_empty() {
@@ -2463,7 +2659,8 @@ impl Driver {
                     launch::ASK_COMMAND
                 )
             };
-            let use_gemini_api = launch::antigravity_uses_gateway(&models.default);
+            let use_gemini_api =
+                active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
                 managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)
             })
@@ -2518,6 +2715,7 @@ impl Driver {
                 // what the managed files hold now (written at attach and at each start's step 1)
                 etag: st.etag.clone(),
                 model: models.default.clone(),
+                auth_source: active_auth,
                 picked,
                 thinking: Thinking::Unknown,
                 commands: None,
@@ -3290,6 +3488,7 @@ impl Driver {
     }
 
     /// Steps 1 to 3 of 10.2 for a new turn: the descriptor, the hold, the uploads; the message.
+    #[allow(clippy::too_many_lines)]
     async fn prepare(&self, s: &StartTurn, replay: bool) -> Result<PreparedPrompt, String> {
         // 1: the descriptor (a change is applied at the next idle point) and the conversation's picked model; 2: a
         // hold is superseded (an agent turn just takes the message, 7.5). A replay's turn already runs: none applies.
@@ -3298,11 +3497,15 @@ impl Driver {
                 Ok(d) => self.apply_descriptor(&d),
                 Err(e) => tracing::info!(error = %e, "descriptor not re-read"),
             }
-            // a hold is superseded first, so that what follows finds the generation free (Antigravity keeps its
-            // background tasks alive across steering `session/prompt` turns and has no `stop_task` control RPC)
+            // Only stop background tasks on Held StartTurn when the live generation must be replaced (stale managed
+            // files or an incompatible model/harness switch). Ordinary follow-up turns preserve background jobs.
             let supersede = {
                 let st = lock(&self.st);
-                st.run == RunKind::Held && st.live.as_ref().is_none_or(|g| g.harness != Harness::Antigravity)
+                st.run == RunKind::Held
+                    && st.live.as_ref().is_some_and(|g| {
+                        g.harness == Harness::Qwen
+                            || (g.harness == Harness::Claude && (g.etag != st.etag || !g.runs(s.model.as_deref())))
+                    })
             };
             if supersede {
                 self.stop_tasks(self.cfg.clock.now() + SUPERSEDE_WAIT, "supersede")
@@ -3312,11 +3515,13 @@ impl Driver {
             // conversation on a new one; so does one on another model that it cannot be switched to in place
             // ([`Driver::apply_model`] switches the others once the generation is there). While a turn or
             // background tasks run, the generation stays: the change waits for the next turn that finds it free.
-            let (free, stale, other, live_antigravity_gw) = self.with(Change::State, |st, _| {
+            let (free, stale, auth_changed, other, live_antigravity_gw) = self.with(Change::State, |st, _| {
                 st.model.clone_from(&s.model);
                 st.thinking.clone_from(&s.thinking);
+                st.auth_source = s.auth_source;
                 let free = st.turn.is_none() && st.tracker.is_empty();
                 let stale = st.live.as_ref().is_some_and(|g| g.etag != st.etag);
+                let auth_changed = st.live.as_ref().is_some_and(|g| g.auth_source != st.auth_source);
                 let other = st
                     .live
                     .as_ref()
@@ -3327,9 +3532,9 @@ impl Driver {
                     .as_ref()
                     .filter(|g| g.harness == Harness::Antigravity && launch::antigravity_uses_gateway(&g.model))
                     .map(|g| (g.model.clone(), g.thinking.clone()));
-                (free, stale, other, live_antigravity_gw)
+                (free, stale, auth_changed, other, live_antigravity_gw)
             });
-            let mut end = free && stale;
+            let mut end = free && (stale || auth_changed);
             if free
                 && !end
                 && let Some((harness, current)) = other
@@ -3723,8 +3928,19 @@ impl Driver {
                     .filter(|g| g.n == n && g.harness == Harness::Antigravity)
                     && let Some(pid) = acp::request_id(&line)
                 {
+                    if !g.acp.in_flight_prompts.is_empty() {
+                        // Cancel any still-open Held prompt before sending the new prompt so `agy acp` does not
+                        // queue/block the new prompt indefinitely behind a held background task.
+                        fx.push(Fx::Stdin(acp::session_cancel(&g.session_id)));
+                    }
+                    g.acp.in_flight_prompts.push_back(pid);
                     g.acp.active_prompt = Some(pid);
                     g.acp.activity_seq = g.acp.activity_seq.wrapping_add(1);
+                    fx.push(Fx::AcpPromptStartupGuard {
+                        gen_n: n,
+                        turn_id,
+                        seq: g.acp.activity_seq,
+                    });
                 }
                 let mut t = Turn::new(turn_id, TurnOrigin::Person, &self.cfg.clock);
                 t.handed = false;
@@ -4036,6 +4252,7 @@ impl Driver {
             let live = st.live.as_mut()?;
             let message = if live.harness == Harness::Antigravity {
                 let pid = live.next_acp_id();
+                live.acp.in_flight_prompts.push_back(pid);
                 live.acp.active_prompt = Some(pid);
                 live.acp.activity_seq = live.acp.activity_seq.wrapping_add(1);
                 acp::session_prompt_from_content(pid, &live.session_id, content)
@@ -4282,6 +4499,7 @@ impl Driver {
                         g.etag.clone()
                     },
                     model: g.model.clone(),
+                    auth_source: magpie_api::AuthSource::Org,
                     picked: g.picked,
                     thinking: Thinking::Unknown,
                     commands: None,

@@ -1,8 +1,9 @@
 import { BrandLogoImage } from "@/components/icons/product-logo";
 import { useCallback, useEffect } from "react";
 import { releaseEarlyInput } from "@/yyc/early-input";
-import { Image, Text, View } from "react-native";
+import { Image, Platform, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useRouter } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 
@@ -13,10 +14,15 @@ import { Button } from "@/components/ui/button";
  */
 export default function WelcomeRoute() {
   const { t } = useTranslation();
+  const router = useRouter();
   useEffect(() => releaseEarlyInput("welcome"), []);
   const reload = useCallback(() => {
-    if (typeof window !== "undefined") window.location.assign("/");
-  }, []);
+    if (Platform.OS === "web" && typeof window !== "undefined" && window.location) {
+      window.location.assign("/");
+    } else {
+      router.replace("/");
+    }
+  }, [router]);
   return (
     <View style={styles.screen}>
       <BrandLogoImage style={styles.logo} />

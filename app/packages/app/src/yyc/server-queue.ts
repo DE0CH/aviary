@@ -243,3 +243,11 @@ export async function withdrawQueuedMessage(agentId: string, messageId: string):
     method: "DELETE",
   });
 }
+
+/** Promotes a queued mid-turn message to send immediately and stops the running reply server-side. */
+export async function sendQueuedMessageNow(agentId: string, messageId: string): Promise<void> {
+  await api(
+    `/api/jarvis/sessions/${encodeURIComponent(agentId)}/pending/${encodeURIComponent(messageId)}/send-now`,
+    { method: "POST" },
+  );
+}

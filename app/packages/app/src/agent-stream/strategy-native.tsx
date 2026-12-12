@@ -23,7 +23,7 @@ import { siteOrigin } from "@/yyc/site";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useScrollKeyboardDismiss } from "./scroll-keyboard-dismiss/use-scroll-keyboard-dismiss";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
-import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
+import { createStreamStrategy } from "./strategy";
 import {
   abandonHistoryStartPaginationRequest,
   createHistoryStartPaginationState,
@@ -80,7 +80,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     listStyle,
     baseListContentContainerStyle,
     forwardListContentContainerStyle,
-    strategy,
   } = props;
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
 
@@ -89,8 +88,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const streamKeyboardInset = useKeyboardStreamInset();
   const topOverlayInset = useStreamTopOverlayInset();
 
-  const [followCommand, setFollowCommand] = useState({ epoch: 0, animated: false });
-  const [detachEpoch, setDetachEpoch] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
 
   const metricsRef = useRef({
@@ -247,7 +244,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       return;
     }
     lastRouteRequestKeyRef.current = routeBottomAnchorRequest.requestKey;
-    setFollowCommand((prev) => ({ epoch: prev.epoch + 1, animated: false }));
     chatScrollRef.current?.scrollToBottom(false);
     reportNearBottomChange(true);
   }, [agentId, reportNearBottomChange, routeBottomAnchorRequest]);
@@ -284,7 +280,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
         const animated = reason === "jump-to-bottom";
-        setFollowCommand((prev) => ({ epoch: prev.epoch + 1, animated }));
         chatScrollRef.current?.scrollToBottom(animated);
         reportNearBottomChange(true);
       },
@@ -293,7 +288,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         // layoutSubviews() / onLayout.
       },
       stopFollowing: (hint) => {
-        setDetachEpoch((prev) => prev + 1);
         chatScrollRef.current?.stopFollowing();
         if (hint === "opened-details") {
           triggerWalkJitterProbeIfLoopback();
@@ -323,19 +317,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       viewportMeasured: true,
       contentMeasured: true,
     };
-
-    const effectiveContentHeight =
-      Platform.OS === "android"
-        ? contentSize.height + streamKeyboardInset.topInset
-        : contentSize.height;
-    const nearBottom = isNearBottomForStreamRenderStrategy({
-      strategy,
-      offsetY: contentOffset.y,
-      threshold: NEAR_BOTTOM_THRESHOLD,
-      contentHeight: effectiveContentHeight,
-      viewportHeight: layoutMeasurement.height,
-    });
-    reportNearBottomChange(nearBottom);
     evaluateHistoryStart();
   });
 
@@ -419,14 +400,39 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     ));
   }, [liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
 
+  // Progressive tail-first cold mount: render only the bottom 15 history rows on Frame 1 of a cold
+  // conversation switch so the drawer/navigation animation stays 60/120fps, then hydrate older rows
+  // in chunks of 20 across idle frames while ChatScrollView's prepend anchor keeps scroll steady.
+  const INITIAL_TAIL_ROWS = 15;
+  const HYDRATE_CHUNK_ROWS = 20;
+  const [hydratedTailCount, setHydratedTailCount] = useState<number>(INITIAL_TAIL_ROWS);
+  const hydratedAgentRef = useRef<string | undefined>(agentId);
+  if (hydratedAgentRef.current !== agentId) {
+    hydratedAgentRef.current = agentId;
+    if (hydratedTailCount !== INITIAL_TAIL_ROWS) {
+      setHydratedTailCount(INITIAL_TAIL_ROWS);
+    }
+  }
+  useEffect(() => {
+    if (hydratedTailCount >= historyRows.length) return undefined;
+    const raf = requestAnimationFrame(() => {
+      setHydratedTailCount((prev) => Math.min(historyRows.length, prev + HYDRATE_CHUNK_ROWS));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [agentId, historyRows.length, hydratedTailCount]);
+
+  const visibleHistoryStart = Math.max(0, historyRows.length - hydratedTailCount);
   const renderedHistoryRows = useMemo(
     () =>
-      historyRows.map((item, index) => (
-        <View key={item.id} collapsable={false}>
-          {renderHistoryMountedRow(item, index, historyItems)}
-        </View>
-      )),
-    [historyItems, historyRows, renderHistoryMountedRow],
+      historyRows.slice(visibleHistoryStart).map((item, sliceIdx) => {
+        const index = visibleHistoryStart + sliceIdx;
+        return (
+          <View key={item.id} collapsable={false}>
+            {renderHistoryMountedRow(item, index, historyItems)}
+          </View>
+        );
+      }),
+    [historyItems, historyRows, renderHistoryMountedRow, visibleHistoryStart],
   );
 
   const allRows = useMemo(
@@ -477,9 +483,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     <ChatScrollView
       ref={chatScrollRef}
       sessionKey={agentId}
-      followEpoch={followCommand.epoch}
-      followAnimated={followCommand.animated}
-      detachEpoch={detachEpoch}
       topInset={streamKeyboardInset.topInset}
       bottomInset={0}
       nearBottomThreshold={NEAR_BOTTOM_THRESHOLD}

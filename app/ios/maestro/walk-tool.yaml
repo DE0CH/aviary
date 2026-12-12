@@ -28,6 +28,11 @@ appId: ${APP_ID}
     timeout: 30000
 - tapOn:
     id: "turn-summary"
+# Verify the expanded turn summary pill keeps a visible label and its nested tool-call group renders.
+- extendedWaitUntil:
+    visible:
+      id: "turn-summary-label"
+    timeout: 15000
 # the turn's tool calls are one group row ("Read 1 file"); it opens in place, as a tool call does
 - extendedWaitUntil:
     visible:

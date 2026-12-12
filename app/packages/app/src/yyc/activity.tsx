@@ -201,6 +201,23 @@ export function ActivityPanel({ sessionId, compact }: { sessionId: string | null
   const anyRunning = runningCount(tasks) > 0;
 
   useEffect(() => {
+    // Clear local stopping latch as soon as the server confirms the task is no longer running (or vanishes).
+    setStopping((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of prev) {
+        const task = tasks.find((entry) => entry.taskId === id);
+        if (!task || task.status !== "running") {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [tasks]);
+
+  useEffect(() => {
     // the clock of the running tasks; nothing ticks while none runs or the panel is closed
     if (!open || !anyRunning) return;
     setNow(Date.now());

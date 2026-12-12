@@ -95,6 +95,8 @@ pub struct Magpie {
     pub legacy: crate::legacy::Metrics,
     /// [`jobs::Intervals::preparing_after`], for the turn drivers this replica starts.
     pub preparing_after: std::time::Duration,
+    /// 256-bit AES-GCM key for encrypting per-person OAuth (BYOA) tokens at rest.
+    pub oauth_key: [u8; 32],
 }
 
 impl Magpie {
@@ -230,6 +232,7 @@ impl Service {
             jobs.push(crate::hermit::feed::spawn(jobs.leader(), driver));
             Some(jobs)
         };
+        let oauth_key = crate::accounts::derive_key(&cfg.hermit_token);
         Ok(Self {
             app: Arc::new_cyclic(|this| Magpie {
                 pool,
@@ -241,6 +244,7 @@ impl Service {
                 blobs,
                 legacy: cfg.legacy_metrics,
                 preparing_after: intervals.preparing_after,
+                oauth_key,
             }),
             callers: cfg.callers,
             jobs,
@@ -656,6 +660,16 @@ impl Server for Magpie {
         )
     }
 
+    async fn send_pending_now(&self, ctx: Ctx, id: Uuid, client_message_id: String) -> Answer<Conversation> {
+        http::answer(
+            async {
+                let person = crate::conversations::Person::from_ctx(&ctx)?;
+                turns::midturn::send_now(&self.pool, &person, id, &client_message_id).await
+            }
+            .await,
+        )
+    }
+
     async fn conversation_tasks(&self, ctx: Ctx, id: Uuid) -> Answer<magpie_api::tasks::TasksList> {
         http::answer(
             async { crate::turns::tasks::list(&self.pool, &crate::conversations::Person::from_ctx(&ctx)?, id).await }
@@ -933,5 +947,39 @@ impl Server for Magpie {
 
     async fn hermit_user_env(&self, _ctx: Ctx, person: String) -> Answer<magpie_api::user_env::UserEnv> {
         http::user_env::hermit_get(self, person).await
+    }
+
+    async fn list_accounts(&self, ctx: Ctx) -> Answer<magpie_api::accounts::AccountsResponse> {
+        http::accounts::list(self, ctx).await
+    }
+
+    async fn upsert_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpsertAccountRequest,
+    ) -> Answer<magpie_api::accounts::OAuthAccountSummary> {
+        http::accounts::upsert(self, ctx, provider, body).await
+    }
+
+    async fn update_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpdateAccountRequest,
+    ) -> Answer<magpie_api::accounts::OAuthAccountSummary> {
+        http::accounts::update(self, ctx, provider, body).await
+    }
+
+    async fn delete_account(&self, ctx: Ctx, provider: String) -> Answer<magpie_api::accounts::OAuthAccountSummary> {
+        http::accounts::delete(self, ctx, provider).await
+    }
+
+    async fn sandbox_oauth_token(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::accounts::SandboxOAuthTokenQuery,
+    ) -> Answer<magpie_api::accounts::SandboxOAuthToken> {
+        http::accounts::sandbox_token(self, ctx, query).await
     }
 }

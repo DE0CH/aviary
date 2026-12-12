@@ -167,6 +167,11 @@ def fake_s3(root):
                     return self.reply(404, b"<Error><Code>NoSuchUpload</Code></Error>")
                 parts[int(q["partNumber"][0])] = body
                 return self.reply(200, headers=[("ETag", f'"{len(body):x}-{int(q["partNumber"][0])}"')])
+            if self.command == "PUT":
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path + ".part", "wb").write(body)
+                os.replace(path + ".part", path)
+                return self.reply(200, headers=[("ETag", f'"{len(body):x}-1"')])
             if self.command == "POST" and "uploadId" in q:
                 parts = uploads.pop(q["uploadId"][0], None)
                 if parts is None:

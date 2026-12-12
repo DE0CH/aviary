@@ -1833,6 +1833,68 @@ impl Server for FakeMagpie {
         )
     }
 
+    async fn list_accounts(&self, ctx: Ctx) -> Result<magpie_api::accounts::AccountsResponse, ApiError> {
+        scripted!(self, "list_accounts", ctx, json!({}), None, None, typed)
+    }
+
+    async fn upsert_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpsertAccountRequest,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        scripted!(
+            self,
+            "upsert_account",
+            ctx,
+            json!({"provider": provider}),
+            None,
+            ser(&body),
+            typed
+        )
+    }
+
+    async fn update_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpdateAccountRequest,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        scripted!(
+            self,
+            "update_account",
+            ctx,
+            json!({"provider": provider}),
+            None,
+            ser(&body),
+            typed
+        )
+    }
+
+    async fn delete_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        scripted!(
+            self,
+            "delete_account",
+            ctx,
+            json!({"provider": provider}),
+            None,
+            None,
+            typed
+        )
+    }
+
+    async fn sandbox_oauth_token(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::accounts::SandboxOAuthTokenQuery,
+    ) -> Result<magpie_api::accounts::SandboxOAuthToken, ApiError> {
+        scripted!(self, "sandbox_oauth_token", ctx, json!({}), ser(&query), None, typed)
+    }
+
     async fn lease(&self, ctx: Ctx) -> Result<LeaseResponse, ApiError> {
         match self.record("lease", &ctx, json!({}), None, Some(json!({})), None) {
             Some(r) => r.typed("lease"),
@@ -2314,6 +2376,11 @@ impl Server for FakeMagpie {
     async fn withdraw_pending(&self, ctx: Ctx, id_: Uuid, client_message_id: String) -> Result<Conversation, ApiError> {
         let params = json!({"id": id_.to_string(), "clientMessageId": client_message_id});
         scripted!(self, "withdraw_pending", ctx, params, None, None, typed)
+    }
+
+    async fn send_pending_now(&self, ctx: Ctx, id_: Uuid, client_message_id: String) -> Result<Conversation, ApiError> {
+        let params = json!({"id": id_.to_string(), "clientMessageId": client_message_id});
+        scripted!(self, "send_pending_now", ctx, params, None, None, typed)
     }
 
     async fn conversation_commands(&self, ctx: Ctx, id_: Uuid) -> Result<magpie_api::sandbox::CommandsList, ApiError> {

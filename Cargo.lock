@@ -4909,7 +4909,6 @@ dependencies = [
  "mock-model",
  "prometheus-client",
  "reqwest",
- "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -5653,6 +5652,21 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vault-secret"
+version = "0.0.0"
+dependencies = [
+ "aviary-core",
+ "base64 0.23.1",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
 
 [[package]]
 name = "vcpkg"

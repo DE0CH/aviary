@@ -719,11 +719,17 @@ impl Handler {
 
     async fn send(&self) {
         let agent = str_field(&self.m, "agentId").unwrap_or("").to_owned();
-        let answer = |accepted: bool, error: Option<String>| json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error});
+        let answer = |accepted: bool, error: Option<String>, retryable: bool| {
+            if retryable {
+                json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error, "retryable": true})
+            } else {
+                json!({"requestId": self.rid, "agentId": agent, "accepted": accepted, "error": error})
+            }
+        };
         let Some(id) = self.agent_id() else {
             return self.reply(
                 "send_agent_message_response",
-                &answer(false, Some(strings::NOT_FOUND.into())),
+                &answer(false, Some(strings::NOT_FOUND.into()), false),
             );
         };
         if self.app.identities().people_pick_model()
@@ -734,13 +740,13 @@ impl Handler {
                     if let Some(picked) = c.picked_model.as_deref().filter(|s| !s.is_empty())
                         && let Some(err) = retired_model_error(&models, picked, self.locale())
                     {
-                        return self.reply("send_agent_message_response", &answer(false, Some(err)));
+                        return self.reply("send_agent_message_response", &answer(false, Some(err), false));
                     }
                 }
                 Err(Fail::NotFound) => {
                     return self.reply(
                         "send_agent_message_response",
-                        &answer(false, Some(strings::NOT_FOUND.into())),
+                        &answer(false, Some(strings::NOT_FOUND.into()), false),
                     );
                 }
                 Err(_) => {}
@@ -748,7 +754,7 @@ impl Handler {
         }
         let images = match self.upload_images(self.m.get("images")).await {
             Ok(i) => i,
-            Err(e) => return self.reply("send_agent_message_response", &answer(false, Some(e))),
+            Err(e) => return self.reply("send_agent_message_response", &answer(false, Some(e), false)),
         };
         let req = SendRequest {
             client_message_id: str_field(&self.m, "messageId")
@@ -759,10 +765,14 @@ impl Handler {
             files: Self::files(self.m.get("attachments")),
         };
         match self.turn_calls().send_turn(id, &req).await {
-            Ok(_) => self.reply("send_agent_message_response", &answer(true, None)),
+            Ok(_) => self.reply("send_agent_message_response", &answer(true, None, false)),
             Err(e) => {
                 let f = fail(e);
-                self.reply("send_agent_message_response", &answer(false, Some(self.send_error(&f))));
+                let retryable = matches!(f, Fail::Unreachable);
+                self.reply(
+                    "send_agent_message_response",
+                    &answer(false, Some(self.send_error(&f)), retryable),
+                );
             }
         }
     }
@@ -819,6 +829,12 @@ impl Handler {
             Err(e) => return failed(e, None),
         };
         let (model, thinking, harness) = self.draft_pick(agent.and_then(|a| a.get("config"))).await;
+        let requested_auth = agent
+            .and_then(|a| a.get("config"))
+            .and_then(|c| str_field(c, "authSource"))
+            .and_then(magpie_api::AuthSource::parse)
+            .unwrap_or_default();
+        let auth_source = self.validated_auth_source(harness, requested_auth).await;
         let project_id = str_field(&self.m, "aviaryProjectId")
             .or_else(|| agent.and_then(|a| str_field(a, "aviaryProjectId")))
             .and_then(|s| Uuid::parse_str(s).ok());
@@ -827,6 +843,7 @@ impl Handler {
             project_id,
             thinking,
             harness,
+            auth_source,
             idempotency_key: key.clone(),
             message: SendRequest {
                 client_message_id,
@@ -1014,9 +1031,15 @@ impl Handler {
             Err(_) => return Some(self.locale().unreachable().to_owned()),
         };
         let keeps = current.as_ref().is_none_or(|l| levels_of(&models, &wanted).contains(l));
+        let harness = crate::http::harness_of(&models, &wanted);
+        let requested_auth = str_field(&self.m, "authSource")
+            .and_then(magpie_api::AuthSource::parse)
+            .unwrap_or_default();
+        let auth_source = self.validated_auth_source(harness, requested_auth).await;
         let req = RenameRequest {
-            // the model's harness goes with the pick: the conversation's next turn runs in it
-            harness: Some(crate::http::harness_of(&models, &wanted)),
+            // the model's harness and auth source go with the pick: the conversation's next turn runs in them
+            harness: Some(harness),
+            auth_source: Some(auth_source),
             model: Some(wanted),
             thinking: (!keeps).then(String::new),
             ..RenameRequest::default()
@@ -1025,6 +1048,31 @@ impl Handler {
             Ok(_) => None,
             Err(Fail::NotFound) => Some(strings::NOT_FOUND.to_owned()),
             Err(_) => Some(self.locale().unreachable().to_owned()),
+        }
+    }
+
+    async fn validated_auth_source(
+        &self,
+        harness: magpie_api::Harness,
+        requested: magpie_api::AuthSource,
+    ) -> magpie_api::AuthSource {
+        if requested.is_org() {
+            return magpie_api::AuthSource::Org;
+        }
+        let Some(provider) = magpie_api::accounts::OAuthProvider::for_harness(harness) else {
+            return magpie_api::AuthSource::Org;
+        };
+        let Ok(res) = self.calls().list_accounts().await else {
+            return magpie_api::AuthSource::Org;
+        };
+        if res
+            .accounts
+            .iter()
+            .any(|a| a.provider == provider && a.connected && a.show_in_model_selector)
+        {
+            magpie_api::AuthSource::Personal
+        } else {
+            magpie_api::AuthSource::Org
         }
     }
 
@@ -1272,7 +1320,7 @@ impl Handler {
     }
 
     /// 7.5.9: the answer goes to magpie with its answers keyed as Claude Code reads them ([`answers_by_question`]);
-    /// the protocol has no reply.
+    /// replies `agent_permission_resolved` on acceptance or idempotent `409 already_resolved` so retries never time out.
     async fn answer(&self) {
         let (Some(id), Some(ask)) = (self.agent_id(), str_field(&self.m, "requestId")) else {
             return;
@@ -1288,8 +1336,17 @@ impl Handler {
         if let Some(input) = response.updated_input.as_mut() {
             answers_by_question(input);
         }
-        if let Err(e) = self.calls().answer_ask(id, ask, &response).await {
-            tracing::warn!(error = %e, "ask answer failed");
+        match self.calls().answer_ask(id, ask, &response).await {
+            Ok(()) => {}
+            Err(e) if e.code() == Some(&ErrorCode::AlreadyResolved) => {
+                self.reply(
+                    "agent_permission_resolved",
+                    &json!({"agentId": id.to_string(), "requestId": ask, "resolution": &response}),
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "ask answer failed");
+            }
         }
     }
 

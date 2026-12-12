@@ -14,6 +14,7 @@
 //! (error codes, event kinds, row kinds, change types, command types) have a fallback variant, so an older reader
 //! skips what it does not know instead of failing.
 
+pub mod accounts;
 pub mod changes;
 pub mod client;
 mod common;
@@ -58,5 +59,6 @@ pub const SURFACE_SANDBOX: &str = "magpie-sandbox";
 pub use aviary_core::http::headers;
 
 /// Pair-token callers; which caller may use which route is [`routes::ROUTES`].
+pub use accounts::AuthSource;
 pub use aviary_core::auth::Caller;
 pub use aviary_core::harness::Harness;

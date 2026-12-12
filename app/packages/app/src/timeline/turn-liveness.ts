@@ -84,7 +84,11 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
   return targetsDifferentIdentifiedTurn ? current : TURN_LIVENESS_IDLE;
 }
 
-function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLiveness {
+function openTurn(
+  current: TurnLiveness,
+  activeTurn: ActiveTurnIdentity,
+  authoritative: boolean,
+): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const sameTurn =
     current.phase === "open" &&
@@ -93,7 +97,11 @@ function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLi
   return {
     phase: "open",
     turnId: activeTurn.turnId,
-    startedAt: sameTurn ? (current.startedAt ?? activeTurn.startedAt) : activeTurn.startedAt,
+    startedAt: authoritative
+      ? activeTurn.startedAt
+      : sameTurn
+        ? (current.startedAt ?? activeTurn.startedAt)
+        : activeTurn.startedAt,
     cancellationRequestId:
       sameTurn || current.phase === "idle" ? current.cancellationRequestId : null,
   };
@@ -121,5 +129,5 @@ export function reduceTurnLiveness(
 
   const activeTurn = transition.type === "snapshot" ? transition.activeTurn : transition.turn;
   if (!activeTurn) return TURN_LIVENESS_IDLE;
-  return openTurn(current, activeTurn);
+  return openTurn(current, activeTurn, transition.type === "snapshot");
 }

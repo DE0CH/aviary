@@ -134,6 +134,7 @@ export interface Agent {
   workspaceId?: string;
   model: string | null;
   pickedHarness?: string | null;
+  authSource?: "org" | "personal" | null;
   admittedHarness?: string | null;
   features?: AgentFeature[];
   thinkingOptionId?: string | null;

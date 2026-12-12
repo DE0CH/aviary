@@ -23,11 +23,13 @@ use magpie_api::routes::{ROUTES, Route};
 
 /// The callers magpie accepts (magpie 1), each from `MAGPIE_ACCEPT_<CALLER>`.
 pub const CALLERS: [Caller; 4] = [Caller::Pigeon, Caller::Gateway, Caller::Hermit, Caller::Admin];
+/// Optional read-only callers admitted when their `MAGPIE_ACCEPT_<CALLER>` token is configured.
+pub const OPTIONAL_CALLERS: [Caller; 1] = [Caller::Observer];
 
-/// The pair tokens of every caller, from the environment (a missing or empty variable aborts start).
+/// The pair tokens of every caller, from the environment (a missing or empty required variable aborts start).
 #[must_use]
 pub fn callers_from_env() -> Callers {
-    Callers::from_env("MAGPIE", &CALLERS)
+    Callers::from_env_with_optional("MAGPIE", &CALLERS, &OPTIONAL_CALLERS)
 }
 
 static ADMIN: [HeaderName; 1] = [AVIARY_ADMIN];
@@ -64,9 +66,11 @@ pub fn allowed_headers(caller: Caller) -> &'static [HeaderName] {
         AVIARY_SANDBOX_PROJECT,
         AVIARY_LEASE,
     ];
+    static OBSERVER: [HeaderName; 1] = [AVIARY_PERSON];
     match caller {
         Caller::Pigeon => &PIGEON,
         Caller::Gateway => &GATEWAY,
+        Caller::Observer => &OBSERVER,
         Caller::Admin => &ADMIN,
         _ => &[],
     }
@@ -106,7 +110,7 @@ pub async fn check(State(callers): State<Callers>, mut req: Request, next: Next)
         return ApiError::wrong_caller(caller).into_response();
     }
     strip_aviary(req.headers_mut(), allowed_on(caller, route));
-    if route.person && caller == Caller::Pigeon {
+    if route.person && matches!(caller, Caller::Pigeon | Caller::Observer) {
         let has_person = req
             .headers()
             .get(&AVIARY_PERSON)

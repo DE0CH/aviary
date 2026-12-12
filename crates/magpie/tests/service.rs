@@ -30,6 +30,7 @@ const ALICE: &str = "alice@example.com";
 fn empty(key: &str) -> CreateRequest {
     CreateRequest {
         harness: magpie_api::Harness::default(),
+        auth_source: magpie_api::AuthSource::Org,
         model: None,
         thinking: None,
         idempotency_key: key.to_owned(),
@@ -63,6 +64,7 @@ fn token(t: &common::Tokens, c: Caller) -> &str {
         Caller::Gateway => &t.gateway,
         Caller::Hermit => &t.hermit,
         Caller::Admin => &t.admin,
+        Caller::Observer => &t.observer,
         other => panic!("magpie has no {other} caller"),
     }
 }

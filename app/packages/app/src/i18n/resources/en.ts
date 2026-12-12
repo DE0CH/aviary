@@ -2250,6 +2250,7 @@ export const en = {
     sections: {
       general: "General",
       chat: "Chat",
+      accounts: "Accounts",
       appearance: "Appearance",
       sidebar: "Sidebar",
       editor: "Editor",

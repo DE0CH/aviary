@@ -1,0 +1,32 @@
+{
+  "route": "upsert_account",
+  "params": {
+    "provider": "google"
+  },
+  "request": {
+    "email": "tony.leung@gmail.com",
+    "plan": "Google AI Ultra",
+    "refreshToken": "1//test-refresh-token",
+    "showInModelSelector": true
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "provider": "google",
+        "connected": true,
+        "email": "tony.leung@gmail.com",
+        "plan": "Google AI Ultra",
+        "showInModelSelector": true,
+        "connectedAt": "2026-12-11T08:00:00.000Z"
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "code": "bad_request",
+        "message": "unsupported provider"
+      }
+    }
+  ]
+}

@@ -535,9 +535,10 @@ struct LaunchOutcome {
     spot_fallback: Option<String>,
 }
 
-/// Launches a single host across `candidates` using stateless `CreateFleet(Type = instant)` when multiple
-/// `(subnet, instance_type)` options exist, falling back cleanly to sequential `RunInstances` if `CreateFleet`
-/// is unsupported or unauthorized (e.g. before IAM policy rollout) and to On-Demand when all Spot pools are dry.
+/// Launches a host across `(subnet, instance_type)` candidates using one unified market loop (`[Spot, On-Demand]`
+/// when `aws.spot` is true, or `[On-Demand]` when false). For each market with multiple candidates, tries
+/// `CreateFleet(Type=instant)` first (falling back to sequential `RunInstances` only if `CreateFleet` is unsupported
+/// or unauthorized); on capacity exhaustion, advances across candidates and markets identically for Spot and On-Demand.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn launch_across_candidates(
     ec2: &dyn ec2::Ec2,
@@ -549,159 +550,138 @@ async fn launch_across_candidates(
     fallback_subnet: &str,
     fallback_type: Option<&str>,
 ) -> LaunchOutcome {
-    let mut chosen_subnet = fallback_subnet.to_owned();
-    let mut chosen_type = fallback_type.map(str::to_owned);
-    if !aws.spot {
-        let ov = launch_overrides(
-            &aws.subnet,
-            aws.instance_type.as_deref(),
-            aws.security_group.as_deref(),
-            &chosen_subnet,
-            chosen_type.as_deref(),
-        );
-        let result = ec2.run_instance_with(&aws.launch_template, ud, tags, false, ov).await;
-        return LaunchOutcome {
-            result,
-            subnet: chosen_subnet,
-            instance_type: chosen_type,
-            market: "on-demand",
-            spot_fallback: None,
-        };
-    }
+    let fallback_pair = [(fallback_subnet, fallback_type)];
+    let list = if candidates.is_empty() {
+        &fallback_pair[..]
+    } else {
+        candidates
+    };
+    let markets: &[bool] = if aws.spot { &[true, false] } else { &[false] };
+    let mut spot_fallback: Option<String> = None;
+    let mut last_err: Option<ec2::Ec2Error> = None;
+    let mut last_subnet = fallback_subnet.to_owned();
+    let mut last_type = fallback_type.map(str::to_owned);
 
-    let mut last_fallback_code: Option<String> = None;
-    let mut try_sequential = true;
-    if candidates.len() > 1 {
-        match ec2
-            .create_fleet_instant(&aws.launch_template, ud, tags, true, candidates)
-            .await
-        {
-            Ok(fi) => {
-                if let Some(sub) = fi.subnet_id {
-                    chosen_subnet = sub;
-                }
-                if let Some(ty) = fi.instance_type {
-                    chosen_type = Some(ty);
-                }
-                return LaunchOutcome {
-                    result: Ok(fi.instance),
-                    subnet: chosen_subnet,
-                    instance_type: chosen_type,
-                    market: "spot",
-                    spot_fallback: None,
-                };
-            }
-            Err(e) if ec2::is_spot_fallback_error(&e.code) => {
-                tracing::warn!(
-                    host,
-                    code = %e.code,
-                    error = %e.message,
-                    "EC2 CreateFleet(instant) Spot capacity unavailable across candidates; falling back to on-demand fleet"
-                );
-                last_fallback_code = Some(e.code);
-                try_sequential = false;
-                if let Ok(fi) = ec2
-                    .create_fleet_instant(&aws.launch_template, ud, tags, false, candidates)
-                    .await
-                {
-                    if let Some(sub) = fi.subnet_id {
-                        chosen_subnet = sub;
-                    }
-                    if let Some(ty) = fi.instance_type {
-                        chosen_type = Some(ty);
-                    }
+    for &spot in markets {
+        let market = if spot { "spot" } else { "on-demand" };
+        let mut try_sequential = true;
+        if list.len() > 1 {
+            match ec2
+                .create_fleet_instant(&aws.launch_template, ud, tags, spot, list)
+                .await
+            {
+                Ok(fi) => {
                     return LaunchOutcome {
                         result: Ok(fi.instance),
-                        subnet: chosen_subnet,
-                        instance_type: chosen_type,
-                        market: "on-demand",
-                        spot_fallback: last_fallback_code,
-                    };
-                }
-            }
-            Err(e) if e.code == "not_supported" || e.code == "UnauthorizedOperation" => {
-                tracing::debug!(
-                    host,
-                    code = %e.code,
-                    "EC2 CreateFleet(instant) unavailable; falling back to RunInstances candidate loop"
-                );
-            }
-            Err(e) => {
-                return LaunchOutcome {
-                    result: Err(e),
-                    subnet: chosen_subnet,
-                    instance_type: chosen_type,
-                    market: "spot",
-                    spot_fallback: None,
-                };
-            }
-        }
-    }
-
-    if try_sequential {
-        for &(sub, ity) in candidates {
-            let ov = launch_overrides(
-                &aws.subnet,
-                aws.instance_type.as_deref(),
-                aws.security_group.as_deref(),
-                sub,
-                ity,
-            );
-            match ec2.run_instance_with(&aws.launch_template, ud, tags, true, ov).await {
-                Ok(inst) => {
-                    chosen_subnet = sub.to_owned();
-                    chosen_type = ity.map(str::to_owned);
-                    return LaunchOutcome {
-                        result: Ok(inst),
-                        subnet: chosen_subnet,
-                        instance_type: chosen_type,
-                        market: "spot",
-                        spot_fallback: None,
+                        subnet: fi.subnet_id.unwrap_or_else(|| fallback_subnet.to_owned()),
+                        instance_type: fi.instance_type.or_else(|| fallback_type.map(str::to_owned)),
+                        market,
+                        spot_fallback,
                     };
                 }
                 Err(e) if ec2::is_spot_fallback_error(&e.code) => {
                     tracing::warn!(
                         host,
-                        subnet = sub,
-                        instance_type = ity.unwrap_or("template-default"),
+                        market,
                         code = %e.code,
                         error = %e.message,
-                        "AWS Spot launch failed on candidate; trying next AZ/type"
+                        "EC2 CreateFleet(instant) capacity unavailable across candidates"
                     );
-                    last_fallback_code = Some(e.code);
+                    if spot {
+                        spot_fallback = Some(e.code.clone());
+                    }
+                    last_err = Some(e);
+                    try_sequential = false;
+                }
+                Err(e) if e.code == "not_supported" || e.code == "UnauthorizedOperation" => {
+                    tracing::debug!(
+                        host,
+                        market,
+                        code = %e.code,
+                        "EC2 CreateFleet(instant) unavailable; falling back to RunInstances candidate loop"
+                    );
                 }
                 Err(e) => {
                     return LaunchOutcome {
                         result: Err(e),
-                        subnet: chosen_subnet,
-                        instance_type: chosen_type,
-                        market: "spot",
-                        spot_fallback: None,
+                        subnet: last_subnet,
+                        instance_type: last_type,
+                        market,
+                        spot_fallback,
                     };
                 }
             }
         }
+
+        if try_sequential {
+            for &(sub, ity) in list {
+                let ov = launch_overrides(
+                    &aws.subnet,
+                    aws.instance_type.as_deref(),
+                    aws.security_group.as_deref(),
+                    sub,
+                    ity,
+                );
+                last_subnet = sub.to_owned();
+                last_type = ity.map(str::to_owned);
+                match ec2.run_instance_with(&aws.launch_template, ud, tags, spot, ov).await {
+                    Ok(inst) => {
+                        return LaunchOutcome {
+                            result: Ok(inst),
+                            subnet: last_subnet,
+                            instance_type: last_type,
+                            market,
+                            spot_fallback,
+                        };
+                    }
+                    Err(e) if ec2::is_spot_fallback_error(&e.code) => {
+                        tracing::warn!(
+                            host,
+                            market,
+                            subnet = sub,
+                            instance_type = ity.unwrap_or("template-default"),
+                            code = %e.code,
+                            error = %e.message,
+                            "AWS launch failed on candidate; trying next AZ/type"
+                        );
+                        if spot {
+                            spot_fallback = Some(e.code.clone());
+                        }
+                        last_err = Some(e);
+                    }
+                    Err(e) => {
+                        return LaunchOutcome {
+                            result: Err(e),
+                            subnet: last_subnet,
+                            instance_type: last_type,
+                            market,
+                            spot_fallback,
+                        };
+                    }
+                }
+            }
+        }
+
+        if spot {
+            if spot_fallback.is_none() {
+                spot_fallback = Some("SpotCooldownExhausted".into());
+            }
+            tracing::warn!(
+                host,
+                subnet = %last_subnet,
+                reason = spot_fallback.as_deref().unwrap_or("unknown"),
+                "all Spot candidates failed or cooled down; falling back to on-demand"
+            );
+        }
     }
 
-    let spot_fallback = last_fallback_code.or_else(|| Some("SpotCooldownExhausted".into()));
-    let ov = launch_overrides(
-        &aws.subnet,
-        aws.instance_type.as_deref(),
-        aws.security_group.as_deref(),
-        &chosen_subnet,
-        chosen_type.as_deref(),
-    );
-    tracing::warn!(
-        host,
-        subnet = %chosen_subnet,
-        reason = spot_fallback.as_deref().unwrap_or("unknown"),
-        "all Spot candidates failed or cooled down; falling back to on-demand"
-    );
-    let result = ec2.run_instance_with(&aws.launch_template, ud, tags, false, ov).await;
     LaunchOutcome {
-        result,
-        subnet: chosen_subnet,
-        instance_type: chosen_type,
+        result: Err(last_err.unwrap_or_else(|| ec2::Ec2Error {
+            code: "InsufficientInstanceCapacity".into(),
+            message: "no launch candidates succeeded".into(),
+        })),
+        subnet: last_subnet,
+        instance_type: last_type,
         market: "on-demand",
         spot_fallback,
     }

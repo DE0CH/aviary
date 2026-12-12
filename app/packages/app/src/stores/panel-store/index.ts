@@ -102,6 +102,32 @@ function setMobilePanelTargetPatch(
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
 }
 
+function createDeduplicatedAsyncStorage() {
+  let lastKey: string | null = null;
+  let lastValue: string | null = null;
+  return {
+    getItem: (name: string) => AsyncStorage.getItem(name),
+    setItem: (name: string, value: string) => {
+      // Transient mobilePanel mutations produce identical partialized JSON; skip redundant disk writes.
+      if (lastKey === name && lastValue === value) {
+        return Promise.resolve();
+      }
+      lastKey = name;
+      lastValue = value;
+      return AsyncStorage.setItem(name, value);
+    },
+    removeItem: (name: string) => {
+      if (lastKey === name) {
+        lastKey = null;
+        lastValue = null;
+      }
+      return AsyncStorage.removeItem(name);
+    },
+  };
+}
+
+const panelPersistStorage = createDeduplicatedAsyncStorage();
+
 export const usePanelStore = create<PanelState>()(
   persist(
     (set) => ({
@@ -239,7 +265,7 @@ export const usePanelStore = create<PanelState>()(
     {
       name: "panel-state",
       version: 17,
-      storage: createValidatedPersistStorage(AsyncStorage, PanelPersistedStateSchema),
+      storage: createValidatedPersistStorage(panelPersistStorage, PanelPersistedStateSchema),
       migrate: (persistedState, version) => migratePanelState(persistedState, version),
       partialize: (state) => ({
         desktop: state.desktop,

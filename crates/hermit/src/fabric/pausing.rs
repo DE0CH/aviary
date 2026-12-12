@@ -41,10 +41,15 @@ impl std::fmt::Debug for Parts {
     }
 }
 
-/// The two objects of a frozen image: its memory, and its scratch file beside it.
+/// The objects of a frozen image: its memory, its scratch manifest/archive, and its per-sandbox chunk store prefix
+/// (`frozen/<sandbox>/chunks/*`) for incremental 4 MiB LZ4 block-image scratch checkpoints and thaws.
 #[must_use]
 pub fn objects(object: &str) -> Vec<String> {
-    vec![object.to_owned(), format!("{object}.scratch")]
+    let mut keys = vec![object.to_owned(), format!("{object}.scratch")];
+    if let Some((prefix, _)) = object.rsplit_once('/') {
+        keys.push(format!("{prefix}/chunks/*"));
+    }
+    keys
 }
 
 /// A new eviction's object for sandbox `id`: `frozen/<sandbox>/<freeze id>`.
@@ -511,6 +516,9 @@ mod tests {
         let o = new_object(id);
         assert!(o.starts_with(&format!("frozen/{id}/")), "{o}");
         assert_ne!(new_object(id), o, "two evictions share an object");
-        assert_eq!(objects(&o), vec![o.clone(), format!("{o}.scratch")]);
+        assert_eq!(
+            objects(&o),
+            vec![o.clone(), format!("{o}.scratch"), format!("frozen/{id}/chunks/*")]
+        );
     }
 }

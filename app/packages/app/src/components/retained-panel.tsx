@@ -1,5 +1,5 @@
 import React, { createContext, memo, type ReactNode, useContext } from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 
 const RetainedPanelActiveContext = createContext(true);
 
@@ -43,13 +43,18 @@ export const RetainedPanel = memo(function RetainedPanel({
   const visibleStyle = StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.root, style);
   const panelStyle = active
     ? visibleStyle
-    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.hidden);
+    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(
+        visibleStyle,
+        Platform.OS === "ios" ? styles.hiddenIos : styles.hiddenDefault,
+      );
 
   return (
     <RetainedPanelActivity active={active}>
       <View
         collapsable={false}
         pointerEvents={active ? "auto" : "none"}
+        accessibilityElementsHidden={!active}
+        importantForAccessibility={active ? "auto" : "no-hide-descendants"}
         style={panelStyle}
         testID={testID}
       >
@@ -63,7 +68,18 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  hidden: {
+  // Zero-relayout overlay stacking on iOS: avoids Yoga full-tree relayout on conversation/panel switch.
+  // Active panels intentionally keep default zIndex (unset) so sibling floating headers/overlays stay on top.
+  hiddenIos: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    opacity: 0,
+    zIndex: -1,
+  },
+  hiddenDefault: {
     display: "none",
   },
 });

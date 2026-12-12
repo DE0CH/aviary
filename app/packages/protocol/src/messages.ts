@@ -913,6 +913,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   workspaceId: z.string().optional(),
   model: z.string().nullable(),
   pickedHarness: z.string().nullable().optional(),
+  authSource: z.enum(["org", "personal"]).nullable().optional(),
   admittedHarness: z.string().nullable().optional(),
   features: z.array(AgentFeatureSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),
@@ -2060,6 +2061,7 @@ export const SetAgentModelRequestMessageSchema = z.object({
   type: z.literal("set_agent_model_request"),
   agentId: z.string(),
   modelId: z.string().nullable(),
+  authSource: z.enum(["org", "personal"]).optional(),
   requestId: z.string(),
 });
 
@@ -5144,6 +5146,7 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     accepted: z.boolean(),
     deliveryStatus: z.literal("queued").optional(),
     error: z.string().nullable(),
+    retryable: z.boolean().optional(),
   }),
 });
 

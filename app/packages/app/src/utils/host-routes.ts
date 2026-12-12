@@ -494,6 +494,7 @@ export const SETTINGS_SECTION_SLUGS = [
   "appearance",
   "sidebar",
   "chat",
+  "accounts",
   "terminal",
   "browser",
   "editor",

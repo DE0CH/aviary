@@ -55,14 +55,12 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   private var lastEmittedScrollTime: CFTimeInterval = 0
   private var lastEmittedNearTop: Bool = false
 
-  // Native O(log N) viewport culling for direct rows of chat-row-list so CoreAnimation only
-  // composites rows within [visibleTop - 1.5*vh, visibleBottom + 1.5*vh] while keeping all
-  // Fabric/TextKit views mounted at their exact Yoga frames.
-  private var culledVisibleRange: Range<Int>? = nil
-  private var culledRowCount: Int = 0
-  private var rowListIsMonotonic: Bool = true
-  private let cullOverscanMultiplier: CGFloat = 1.5
-  private let cullMinRowCount: Int = 8
+  // Track monotonic vertical layout of direct rows in chat-row-list for O(log N) anchor search.
+  // Note: Swift intentionally never mutates `row.isHidden` on Fabric-owned RCTViewComponentViews
+  // (mutating `isHidden` behind Fabric's back poisons the recycling pool on RN 0.86.3 and breaks
+  // single-ownership of view visibility).
+  private var rowListIsMonotonic: Bool = false
+  private var lastMonotonicRowCount: Int = 0
 
   private weak var observedContentChild: UIView?
   private var contentBoundsObservation: NSKeyValueObservation?
@@ -93,6 +91,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   private let epsilon: CGFloat = 0.25
 
   public required init(appContext: AppContext? = nil) {
+    FabricRecycleHiddenGuard.installOnce()
     super.init(appContext: appContext)
     clipsToBounds = true
 
@@ -103,7 +102,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     scrollView.showsVerticalScrollIndicator = true
     scrollView.contentInsetAdjustmentBehavior = .never
     scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-    scrollView.keyboardDismissMode = .none
+    scrollView.keyboardDismissMode = .interactive
     scrollView.delaysContentTouches = false
     scrollView.canCancelContentTouches = true
     scrollView.onLayoutPass = { [weak self] in
@@ -200,9 +199,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     rowListPositionObservation?.invalidate()
     rowListPositionObservation = nil
     observedRowList = nil
-    culledVisibleRange = nil
-    culledRowCount = 0
-    rowListIsMonotonic = true
+    rowListIsMonotonic = false
+    lastMonotonicRowCount = 0
   }
 
   private func clearAnchorObservers() {
@@ -249,9 +247,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     lastReportedContentSize = .zero
     lastEmittedScrollTime = 0
     lastEmittedNearTop = false
-    culledVisibleRange = nil
-    culledRowCount = 0
-    rowListIsMonotonic = true
+    rowListIsMonotonic = false
+    lastMonotonicRowCount = 0
     clearAnchorObservers()
     setNeedsLayout()
   }
@@ -394,8 +391,8 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     attachContentChildObserverIfNeeded()
     applyInsets()
     let contentHeight = syncContentSizeAndHostFrame(includeTailVisualExtent: true)
+    updateRowListMonotonicity()
     reconcileLayout(contentHeight: contentHeight)
-    updateVisibleRowCulling(forceFullSync: true)
   }
 
   private struct MeasuredContentMetrics {
@@ -409,10 +406,9 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
   private func measureVisualContentMaxY(
     in view: UIView,
     relativeTo host: UIView,
-    depth: Int,
-    ignoreSelfHidden: Bool = false
+    depth: Int
   ) -> CGFloat {
-    if (!ignoreSelfHidden && view.isHidden) || view.alpha <= 0.001 {
+    if view.isHidden || view.alpha <= 0.001 {
       return 0
     }
     let frameInHost = view.convert(view.bounds, to: host)
@@ -459,16 +455,9 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
             if row.bounds.height <= 0 {
               continue
             }
-            // Ignore row-culling isHidden on direct row wrappers so scrolling near the top
-            // never shrinks contentSize when tail rows are culled off-screen.
             visualMaxY = max(
               visualMaxY,
-              measureVisualContentMaxY(
-                in: row,
-                relativeTo: contentHostView,
-                depth: 0,
-                ignoreSelfHidden: true
-              )
+              measureVisualContentMaxY(in: row, relativeTo: contentHostView, depth: 0)
             )
           }
         } else {
@@ -617,7 +606,6 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
     }
     lastObservedOffsetY = targetY
-    updateVisibleRowCulling(forceFullSync: false)
   }
 
   private func applyInsets() {
@@ -696,175 +684,38 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     return lo < rows.count ? lo : nil
   }
 
-  /// O(log N) half-open range [start, end) of rows intersecting [windowTop, windowBottom] in rowList coords.
-  private func binarySearchVisibleRange(
-    in rows: [UIView],
-    windowTop: CGFloat,
-    windowBottom: CGFloat
-  ) -> Range<Int> {
-    let count = rows.count
-    if count == 0 || windowBottom <= windowTop {
-      return 0..<0
-    }
-    var lo = 0
-    var hi = count
-    while lo < hi {
-      let mid = (lo + hi) >> 1
-      if rows[mid].frame.maxY <= windowTop {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    let start = lo
-
-    lo = start
-    hi = count
-    while lo < hi {
-      let mid = (lo + hi) >> 1
-      if rows[mid].frame.minY < windowBottom {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    return start..<lo
-  }
-
-  private func unhideAllRows(in rows: [UIView]) {
-    for row in rows where row.isHidden {
-      row.isHidden = false
-    }
-  }
-
-  /// Native O(log N) + O(delta) viewport culling on direct rows of chat-row-list.
-  /// Keeps rows inside [visibleTop - 1.5*vh, visibleBottom + 1.5*vh] visible and sets far off-screen
-  /// rows `isHidden = true` so CoreAnimation/Metal composites O(1) layers regardless of chat length.
-  private func updateVisibleRowCulling(forceFullSync: Bool) {
-    guard let rowList = findRowListContainer(), rowList !== contentHostView.subviews.first else {
-      return
-    }
-    let viewportH = scrollView.bounds.height
-    guard viewportH > 0 else {
+  /// Verifies that direct rows of chat-row-list have laid-out, monotonically increasing vertical
+  /// frames so `captureCurrentAnchor()` can use O(log N) binary search without mutating any row views.
+  private func updateRowListMonotonicity() {
+    guard let rowList = findRowListContainer() else {
+      rowListIsMonotonic = false
+      lastMonotonicRowCount = 0
       return
     }
     let rows = rowList.subviews
     let count = rows.count
-
-    if count < cullMinRowCount {
-      if culledVisibleRange != nil {
-        unhideAllRows(in: rows)
-        culledVisibleRange = nil
-      }
-      culledRowCount = count
-      rowListIsMonotonic = true
+    if count == 0 || (rows.last?.frame.maxY ?? 0) <= 0 {
+      rowListIsMonotonic = false
+      lastMonotonicRowCount = count
       return
     }
-
-    let needsFullSync = forceFullSync || count != culledRowCount || culledVisibleRange == nil
-    if needsFullSync {
-      var monotonic = true
-      var prevMinY: CGFloat = -.greatestFiniteMagnitude
-      var prevMaxY: CGFloat = -.greatestFiniteMagnitude
-      for row in rows {
-        let f = row.frame
-        if f.minY < prevMinY - 1 || f.maxY < prevMaxY - 1 {
-          monotonic = false
-          break
-        }
-        prevMinY = f.minY
-        prevMaxY = f.maxY
-      }
-      rowListIsMonotonic = monotonic
-      if !monotonic {
-        unhideAllRows(in: rows)
-        culledVisibleRange = nil
-        culledRowCount = count
-        return
-      }
-    } else if !rowListIsMonotonic {
+    if rowListIsMonotonic && count == lastMonotonicRowCount {
       return
     }
-
-    let rowListOriginY = rowList.convert(CGPoint.zero, to: contentHostView).y
-    let overscan = viewportH * cullOverscanMultiplier
-    let windowTop = (scrollView.contentOffset.y - overscan) - rowListOriginY
-    let windowBottom = (scrollView.contentOffset.y + viewportH + overscan) - rowListOriginY
-    let nextRange = binarySearchVisibleRange(
-      in: rows,
-      windowTop: windowTop,
-      windowBottom: windowBottom
-    )
-
-    if needsFullSync {
-      for idx in 0..<count {
-        let row = rows[idx]
-        let shouldHide = !nextRange.contains(idx)
-        if row.isHidden != shouldHide {
-          row.isHidden = shouldHide
-        }
+    var monotonic = true
+    var prevMinY: CGFloat = -.greatestFiniteMagnitude
+    var prevMaxY: CGFloat = -.greatestFiniteMagnitude
+    for row in rows {
+      let f = row.frame
+      if f.minY < prevMinY - 1 || f.maxY < prevMaxY - 1 {
+        monotonic = false
+        break
       }
-      culledVisibleRange = nextRange
-      culledRowCount = count
-      return
+      prevMinY = f.minY
+      prevMaxY = f.maxY
     }
-
-    guard let prevRange = culledVisibleRange else {
-      return
-    }
-    if prevRange == nextRange {
-      return
-    }
-
-    // Disjoint jump (e.g. jump-to-bottom or large fling): update only prevRange + nextRange.
-    if prevRange.upperBound <= nextRange.lowerBound || nextRange.upperBound <= prevRange.lowerBound {
-      for idx in prevRange where idx < count {
-        let row = rows[idx]
-        if !row.isHidden {
-          row.isHidden = true
-        }
-      }
-      for idx in nextRange where idx < count {
-        let row = rows[idx]
-        if row.isHidden {
-          row.isHidden = false
-        }
-      }
-    } else {
-      if prevRange.lowerBound < nextRange.lowerBound {
-        for idx in prevRange.lowerBound..<min(nextRange.lowerBound, count) {
-          let row = rows[idx]
-          if !row.isHidden {
-            row.isHidden = true
-          }
-        }
-      } else if nextRange.lowerBound < prevRange.lowerBound {
-        for idx in nextRange.lowerBound..<min(prevRange.lowerBound, count) {
-          let row = rows[idx]
-          if row.isHidden {
-            row.isHidden = false
-          }
-        }
-      }
-
-      if prevRange.upperBound > nextRange.upperBound {
-        for idx in nextRange.upperBound..<min(prevRange.upperBound, count) {
-          let row = rows[idx]
-          if !row.isHidden {
-            row.isHidden = true
-          }
-        }
-      } else if nextRange.upperBound > prevRange.upperBound {
-        for idx in prevRange.upperBound..<min(nextRange.upperBound, count) {
-          let row = rows[idx]
-          if row.isHidden {
-            row.isHidden = false
-          }
-        }
-      }
-    }
-
-    culledVisibleRange = nextRange
+    rowListIsMonotonic = monotonic
+    lastMonotonicRowCount = count
   }
 
   private func captureCurrentAnchor() {
@@ -902,9 +753,6 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
         }
       }
     }
-    if let candidate, candidate.isHidden {
-      candidate.isHidden = false
-    }
     observeAnchor(candidate, minY: candidateMinY)
   }
 
@@ -941,7 +789,6 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
       return
     }
     syncContentSizeFastIfDrifted()
-    updateVisibleRowCulling(forceFullSync: false)
 
     let currentY = scrollView.contentOffset.y
     let userInteracting = isDragging || isDecelerating || scrollView.isTracking
@@ -1005,7 +852,6 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     } else if !near {
       captureCurrentAnchor()
     }
-    updateVisibleRowCulling(forceFullSync: false)
     lastEmittedScrollTime = CACurrentMediaTime()
     onChatScroll(scrollPayload())
   }

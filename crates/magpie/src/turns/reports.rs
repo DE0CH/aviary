@@ -566,6 +566,11 @@ pub async fn person_wait_open(pool: &Pool, caller: &Sandbox, key: &str, r: Perso
             marker: r.marker.clone(),
         });
         events::append(t, c.id, NewEvent::of(&body)?).await?;
+        t.execute(
+            "update conversations set waiting_on_person = true where id = $1",
+            &[&c.id],
+        )
+        .await?;
         changes::upserted(t, &c.person, c.id).await?;
         Ok(PersonWaitOpened { wait_id })
     })
@@ -596,6 +601,19 @@ pub async fn person_wait_ended(pool: &Pool, caller: &Sandbox, key: &str, r: Pers
             outcome: outcome.clone(),
         });
         events::append(t, c.id, NewEvent::of(&body)?).await?;
+        t.execute(
+            "update conversations set waiting_on_person = exists (
+                select 1 from events p
+                where p.conversation_id = $1 and p.kind = 'wait.pending'
+                  and not exists (
+                    select 1 from events e
+                    where e.conversation_id = $1 and e.kind = 'wait.ended'
+                      and e.data->>'waitId' = p.data->>'waitId'
+                  )
+            ) where id = $1",
+            &[&c.id],
+        )
+        .await?;
         changes::upserted(t, &c.person, c.id).await?;
         Ok(())
     })
@@ -659,14 +677,15 @@ pub async fn ask_resolved(pool: &Pool, caller: &Sandbox, ask_id: &str, r: AskRes
         if ask_event(t, c.id, "ask.resolved", ask_id).await? {
             return Ok(());
         }
-        let resolution = match r.outcome {
-            AskOutcome::Canceled => AgentPermissionResponse::canceled(),
+        let (resolution, already_emitted) = match r.outcome {
+            AskOutcome::Canceled => (AgentPermissionResponse::canceled(), false),
             AskOutcome::Answered => {
                 if let Some(a) = super::cancel::stored_answer(t, c.id, ask_id).await? {
-                    a
+                    // `cancel::answer` already emitted `ChangeBody::AskResolved` immediately when the person answered.
+                    (a, true)
                 } else {
                     tracing::warn!(conversation = %c.id, ask = %ask_id, "an ask reported answered has no stored answer");
-                    AgentPermissionResponse::canceled()
+                    (AgentPermissionResponse::canceled(), false)
                 }
             }
         };
@@ -684,16 +703,18 @@ pub async fn ask_resolved(pool: &Pool, caller: &Sandbox, ask_id: &str, r: AskRes
             resolution: resolution.clone(),
         });
         events::append(t, c.id, NewEvent::of(&body)?.turn(c.active_turn)).await?;
-        changes::emit(
-            t,
-            &c.person,
-            c.id,
-            &ChangeBody::AskResolved(AskResolvedChange {
-                ask_id: ask_id.to_owned(),
-                resolution,
-            }),
-        )
-        .await?;
+        if !already_emitted {
+            changes::emit(
+                t,
+                &c.person,
+                c.id,
+                &ChangeBody::AskResolved(AskResolvedChange {
+                    ask_id: ask_id.to_owned(),
+                    resolution,
+                }),
+            )
+            .await?;
+        }
         changes::upserted(t, &c.person, c.id).await?;
         Ok(())
     })

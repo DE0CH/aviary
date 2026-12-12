@@ -682,7 +682,6 @@ it.each([
   "./x/y",
   "../x/y",
   "/x/y",
-  "a/b/c",
   String.raw`C:\Users\x`,
   "src/index.ts:12:3",
   "src/run:12",
@@ -708,6 +707,8 @@ it.each([
   "input/output",
   "read/write",
   "packages/app",
+  "a/b/c",
+  "badge/subtitle/pill",
   "123/file",
   "src/123",
 ])("leaves extensionless relative paths unlinked in prose and inline code: %s", (token) => {

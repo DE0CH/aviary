@@ -3870,7 +3870,13 @@ export class DaemonClient {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      const err = new Error(payload.error ?? "sendAgentMessage rejected") as Error & {
+        retryable?: boolean;
+      };
+      if (payload.retryable) {
+        err.retryable = true;
+      }
+      throw err;
     }
     return payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {};
   }
@@ -3970,12 +3976,17 @@ export class DaemonClient {
     return payload.notice ?? null;
   }
 
-  async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+  async setAgentModel(
+    agentId: string,
+    modelId: string | null,
+    authSource?: "org" | "personal",
+  ): Promise<void> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_agent_model_request",
       agentId,
       modelId,
+      ...(authSource ? { authSource } : {}),
       requestId,
     });
     const payload = await this.sendRequest({

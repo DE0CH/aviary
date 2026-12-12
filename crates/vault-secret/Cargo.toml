@@ -1,0 +1,28 @@
+[package]
+name = "vault-secret"
+description = "Stateless client for fetching sealed secrets from an external vault using Aviary spawn certificates."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vault-secret"
+path = "src/main.rs"
+
+[dependencies]
+aviary-core = { path = "../aviary-core" }
+base64.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

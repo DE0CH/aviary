@@ -32,7 +32,7 @@ fn output(cmd: &mut Command) -> Result<String> {
 
 fn build(bin: &str, tag: &str, revision: Option<&str>) -> Result<()> {
     let bin = std::fs::canonicalize(bin).with_context(|| format!("the binaries' directory {bin}"))?;
-    for b in ["supervisor", "supervisor-keeper"] {
+    for b in ["supervisor", "supervisor-keeper", "vault-secret"] {
         let p = bin.join(b);
         let bytes = std::fs::read(&p).with_context(|| format!("no {}", p.display()))?;
         if !elf::is_static(&bytes).with_context(|| p.display().to_string())? {

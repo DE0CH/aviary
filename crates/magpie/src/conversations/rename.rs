@@ -64,6 +64,7 @@ pub async fn rename(pool: &Pool, person: &Person, id: Uuid, req: RenameRequest) 
     // borrowed: the transaction may run more than once (aviary_pg::tx!)
     let (title, model, thinking) = (&title, &model, &thinking);
     let harness = req.harness.unwrap_or_default();
+    let auth_source = req.auth_source.unwrap_or_default();
     aviary_pg::tx!(pool, |t| -> Result<()> {
         lock(t, &person.email, id).await?;
         if let Some(title) = title {
@@ -79,10 +80,10 @@ pub async fn rename(pool: &Pool, person: &Person, id: Uuid, req: RenameRequest) 
             events::append(t, id, NewEvent::of(&body)?).await?;
         }
         if let Some(model) = model {
-            // the pick names the model's harness with it (absent: Claude Code)
+            // the pick names the model's harness and auth source with it (absent: Claude Code, org)
             t.execute(
-                "update conversations set picked_model = $2, picked_harness = $3 where id = $1",
-                &[&id, model, &harness.as_str()],
+                "update conversations set picked_model = $2, picked_harness = $3, picked_auth_source = $4 where id = $1",
+                &[&id, model, &harness.as_str(), &auth_source.as_str()],
             )
             .await?;
         }

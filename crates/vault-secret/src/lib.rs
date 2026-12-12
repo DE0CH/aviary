@@ -1,4 +1,4 @@
-//! Stateless vault secret client (`vault-secret` / `session-secret` argv0 dispatch).
+//! Stateless vault secret client (`vault-secret` / `session-secret`).
 //!
 //! Fetches requested keys per invocation over HTTP (through `HTTP_PROXY` to the configured vault route, e.g.
 //! `http://kernel/aviary/*`), authenticated by the sandbox's Aviary spawn certificate (`AVIARY_SPAWN_CERT`) and a
@@ -26,6 +26,8 @@ use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+/// Environment variable carrying the sandbox proxy URL (`http://sbx:<token>@<proxy>`).
+pub const ENV_HTTP_PROXY: &str = "HTTP_PROXY";
 /// Environment variable carrying the signed spawn certificate JSON (`{payload, sig}`).
 pub const ENV_SPAWN_CERT: &str = "AVIARY_SPAWN_CERT";
 /// Environment variable carrying the sandbox's ephemeral PKCS#8 P-256 private key (base64 DER).
@@ -118,6 +120,14 @@ enum Action {
     Exec { keys: Vec<String>, cmd: Vec<String> },
 }
 
+fn valid_env_name(name: &str) -> bool {
+    let mut b = name.bytes();
+    let Some(first) = b.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_') && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn parse_action(args: &[String]) -> Option<Action> {
     if args.len() == 1 && args[0] == "--names" {
         return Some(Action::Names);
@@ -143,7 +153,7 @@ fn parse_keys(raw: &str) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for k in raw.split(',').filter(|s| !s.is_empty()) {
-        if !crate::boot::valid_name(k) {
+        if !valid_env_name(k) {
             return None;
         }
         if seen.insert(k) {
@@ -158,7 +168,7 @@ fn err_line(msg: &str) -> i32 {
     1
 }
 
-/// Entrypoint for `argv0 == "vault-secret"` (or `"session-secret"`).
+/// CLI entrypoint for `vault-secret` (and symlinked `session-secret`).
 #[must_use]
 pub fn cli(args: &[String]) -> i32 {
     let Some(action) = parse_action(args) else {
@@ -195,7 +205,7 @@ async fn run_action(action: Action) -> Result<i32, String> {
     let mut builder = reqwest::Client::builder()
         .tls_backend_preconfigured(aviary_core::http::tls_config())
         .timeout(Duration::from_secs(60));
-    if let Ok(proxy_url) = env::try_required(crate::boot::PROXY_VAR) {
+    if let Ok(proxy_url) = env::try_required(ENV_HTTP_PROXY) {
         let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| format!("invalid proxy: {e}"))?;
         builder = builder.no_proxy().proxy(proxy);
     }

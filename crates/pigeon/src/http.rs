@@ -392,6 +392,8 @@ enum ApiRoute {
     SessionSchedules(String),
     /// `DELETE <sessions>/{id}/pending/{messageId}`: a queued message taken back.
     SessionPending(String, String),
+    /// `POST <sessions>/{id}/pending/{messageId}/send-now`: promote a queued message to send immediately.
+    SessionPendingSendNow(String, String),
     /// `GET <sessions>/{id}/tasks`: what the conversation runs beside its reply (the app's activity panel).
     SessionTasks(String),
     /// `POST <sessions>/{id}/tasks/{taskId}/stop`: one of them stopped.
@@ -421,6 +423,10 @@ enum ApiRoute {
     UserEnvRevisions,
     /// `POST` [`compat::USER_ENV_REVERT`].
     UserEnvRevert,
+    /// `GET` [`compat::ACCOUNTS`].
+    Accounts,
+    /// `PUT`, `PATCH`, `DELETE` `<accounts>/{provider}`.
+    Account(String),
     Unknown,
 }
 
@@ -441,6 +447,7 @@ impl ApiRoute {
             p if p == compat::USER_ENV && (get || *method == Method::PUT) => return Self::UserEnv,
             p if p == compat::USER_ENV_REVISIONS && get => return Self::UserEnvRevisions,
             p if p == compat::USER_ENV_REVERT && post => return Self::UserEnvRevert,
+            p if p == compat::ACCOUNTS && get => return Self::Accounts,
             p if p == compat::PROJECTS && (get || post) => return Self::Projects,
             "/api/providers/claude/models" if get => return Self::Models,
             "/api/assets/files" if post => return Self::Upload,
@@ -509,14 +516,20 @@ impl ApiRoute {
             {
                 return Self::SessionWake(id.to_owned());
             }
-            if let Some((id, message)) = rest.split_once("/pending/")
+            if let Some((id, pending_rest)) = rest.split_once("/pending/")
                 && !id.is_empty()
                 && !id.contains('/')
-                && !message.is_empty()
-                && !message.contains('/')
-                && *method == Method::DELETE
             {
-                return Self::SessionPending(id.to_owned(), message.to_owned());
+                if let Some(message) = pending_rest.strip_suffix("/send-now")
+                    && !message.is_empty()
+                    && !message.contains('/')
+                    && *method == Method::POST
+                {
+                    return Self::SessionPendingSendNow(id.to_owned(), message.to_owned());
+                }
+                if !pending_rest.is_empty() && !pending_rest.contains('/') && *method == Method::DELETE {
+                    return Self::SessionPending(id.to_owned(), pending_rest.to_owned());
+                }
             }
         }
         if let Some(rest) = path.strip_prefix(compat::SHARES) {
@@ -612,6 +625,13 @@ impl ApiRoute {
                 return Self::ProjectShare(rest.to_owned());
             }
         }
+        if let Some(provider) = path.strip_prefix(compat::ACCOUNTS_PREFIX)
+            && !provider.is_empty()
+            && !provider.contains('/')
+            && (*method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE)
+        {
+            return Self::Account(provider.to_owned());
+        }
         Self::Unknown
     }
 
@@ -626,6 +646,8 @@ impl ApiRoute {
             Self::UserEnv => "user_env",
             Self::UserEnvRevisions => "user_env_revisions",
             Self::UserEnvRevert => "user_env_revert",
+            Self::Accounts => "accounts",
+            Self::Account(_) => "account",
             Self::Models => "models",
             Self::Upload => "upload",
             Self::FilesRaw(_) => "files_raw",
@@ -634,6 +656,7 @@ impl ApiRoute {
             Self::SessionShares(_) => "shares",
             Self::SessionSchedules(_) => "schedules",
             Self::SessionPending(..) => "pending",
+            Self::SessionPendingSendNow(..) => "pending_send_now",
             Self::SessionTasks(_) => "tasks",
             Self::SessionTaskStop(..) => "task_stop",
             Self::SessionWake(_) => "wake",
@@ -849,6 +872,8 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::UserEnv => user_env(app, &parts.method, body, &id).await,
         ApiRoute::UserEnvRevisions => user_env_revisions(app, query.as_deref(), &id).await,
         ApiRoute::UserEnvRevert => user_env_revert(app, body, &id).await,
+        ApiRoute::Accounts => accounts_list(app, &id).await,
+        ApiRoute::Account(provider) => account_mutate(app, &parts.method, &provider, body, &id).await,
         ApiRoute::Models => models(app, id.subject()).await,
         ApiRoute::Upload => uploads::upload(app, Request::from_parts(parts, body), &id).await,
         ApiRoute::UploadSessions => uploads::tus_create(app, &parts, &id).await,
@@ -859,6 +884,7 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::SessionShares(cid) => shares::conversation_shares(app, &parts, &id, &cid).await,
         ApiRoute::SessionSchedules(cid) => crate::schedules::conversation(app, &id, &cid).await,
         ApiRoute::SessionPending(cid, message) => withdraw_pending(app, &id, &cid, &message).await,
+        ApiRoute::SessionPendingSendNow(cid, message) => send_pending_now(app, &id, &cid, &message).await,
         ApiRoute::SessionTasks(cid) => tasks(app, &id, &cid).await,
         ApiRoute::SessionTaskStop(cid, task) => stop_task(app, &id, &cid, &task).await,
         ApiRoute::SessionWake(cid) => wake_session(app, &id, &cid).await,
@@ -1163,6 +1189,89 @@ async fn user_env_revert(app: &App, body: Body, id: &Identity) -> Response {
     }
 }
 
+fn accounts_err(e: magpie_api::client::ClientError) -> Response {
+    match e {
+        magpie_api::client::ClientError::Api(r) => api_error(
+            StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_REQUEST),
+            &r.code.to_string(),
+            &r.message,
+        ),
+        other => {
+            tracing::warn!(error = %other, "accounts: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "UNAVAILABLE",
+                "Could not load or update connected accounts.",
+            )
+        }
+    }
+}
+
+async fn accounts_list(app: &App, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to manage accounts.");
+    };
+    let accounts = match calls.list_accounts().await {
+        Ok(res) => res.accounts,
+        Err(e) => return accounts_err(e),
+    };
+    let org_models = models_for(app, id.subject().unwrap_or(""))
+        .await
+        .and_then(|v| v.get("OPTIONS").cloned())
+        .unwrap_or_else(|| json!([]));
+    json(
+        StatusCode::OK,
+        &json!({
+            "accounts": accounts,
+            "orgName": app.0.identity.product_name(),
+            "orgModels": org_models,
+        }),
+    )
+}
+
+async fn account_mutate(app: &App, method: &Method, provider: &str, body: Body, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to manage accounts.");
+    };
+    if *method == Method::DELETE {
+        return match calls.delete_account(provider).await {
+            Ok(summary) => json(StatusCode::OK, &json!(summary)),
+            Err(e) => accounts_err(e),
+        };
+    }
+    let Some(bytes) = small_body(body, 32 * 1024).await else {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "BODY_TOO_LARGE",
+            "Account payload is too large.",
+        );
+    };
+    if *method == Method::PATCH {
+        let Ok(req) = serde_json::from_slice::<magpie_api::accounts::UpdateAccountRequest>(&bytes) else {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                "Invalid account update payload.",
+            );
+        };
+        return match calls.update_account(provider, &req).await {
+            Ok(summary) => json(StatusCode::OK, &json!(summary)),
+            Err(e) => accounts_err(e),
+        };
+    }
+    let Ok(req) = serde_json::from_slice::<magpie_api::accounts::UpsertAccountRequest>(&bytes) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Invalid account connect payload.",
+        );
+    };
+    match calls.upsert_account(provider, &req).await {
+        Ok(summary) => json(StatusCode::OK, &json!(summary)),
+        Err(e) => accounts_err(e),
+    }
+}
+
 /// `DELETE <sessions>/{id}/pending/{messageId}`: the person takes back a message that waits for the running reply to
 /// end (the conversation's queue, magpie's `pendingMessages` with `held`). 200 `{}`; 409 `MESSAGE_SENT` once it is on
 /// its way into the reply; 404 when there is no such waiting message.
@@ -1193,6 +1302,35 @@ async fn withdraw_pending(app: &App, id: &Identity, conversation: &str, message:
                 StatusCode::BAD_GATEWAY,
                 "WITHDRAW_FAILED",
                 "The message could not be taken back.",
+            )
+        }
+    }
+}
+
+/// `POST <sessions>/{id}/pending/{messageId}/send-now`: promote a queued mid-turn message to send immediately and
+/// stop the running turn.
+async fn send_pending_now(app: &App, id: &Identity, conversation: &str, message: &str) -> Response {
+    let not_found = || api_error(StatusCode::NOT_FOUND, "MESSAGE_NOT_FOUND", "No such waiting message.");
+    let Ok(cid) = Uuid::parse_str(conversation) else {
+        return not_found();
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return not_found();
+    };
+    match calls.send_pending_now(cid, message).await {
+        Ok(_) => json(StatusCode::OK, &json!({})),
+        Err(e) if e.code() == Some(&ErrorCode::NotFound) => not_found(),
+        Err(e) if e.code() == Some(&ErrorCode::ViewAsReadOnly) => api_error(
+            StatusCode::FORBIDDEN,
+            "VIEW_AS_READ_ONLY",
+            crate::paseo::strings::VIEW_AS_READ_ONLY,
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "send-now: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "SEND_NOW_FAILED",
+                "The queued message could not be sent now.",
             )
         }
     }

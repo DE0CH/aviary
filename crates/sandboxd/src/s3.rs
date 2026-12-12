@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 
 /// A page-mapped byte buffer bypassing sandboxd's small fixed Rust heap arena (`MEMORY.md`), freed on drop.
-struct MmapBuf {
+pub(crate) struct MmapBuf {
     ptr: *mut u8,
     cap: usize,
     len: usize,
@@ -25,7 +25,7 @@ struct MmapBuf {
 unsafe impl Send for MmapBuf {}
 
 impl MmapBuf {
-    fn new(cap: usize) -> Result<Self, String> {
+    pub(crate) fn new(cap: usize) -> Result<Self, String> {
         let alloc = cap.max(1);
         // SAFETY: anonymous private mapping, checked against MAP_FAILED below, unmapped in Drop.
         let p = unsafe {
@@ -44,26 +44,26 @@ impl MmapBuf {
         Ok(Self { ptr: p.cast::<u8>(), cap: alloc, len: 0 })
     }
 
-    fn as_slice(&self) -> &[u8] {
+    pub(crate) fn as_slice(&self) -> &[u8] {
         // SAFETY: self.ptr is valid for self.cap bytes and self.len <= self.cap.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    fn as_full_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn as_full_mut(&mut self) -> &mut [u8] {
         // SAFETY: self.ptr is exclusively owned and valid for self.cap bytes.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.cap) }
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.len = 0;
     }
 
-    fn set_len(&mut self, n: usize) {
+    pub(crate) fn set_len(&mut self, n: usize) {
         assert!(n <= self.cap);
         self.len = n;
     }
 
-    fn push_slice(&mut self, src: &[u8]) -> Result<(), String> {
+    pub(crate) fn push_slice(&mut self, src: &[u8]) -> Result<(), String> {
         if self.len + src.len() > self.cap {
             return Err(format!("buffer overflow ({} + {} > {})", self.len, src.len(), self.cap));
         }
@@ -1066,6 +1066,89 @@ fn write_json_str(out: &mut impl std::io::Write, s: &str) -> std::io::Result<()>
         }
     }
     out.write_all(b"\"")
+}
+
+/// Reusable authenticated S3 session for parallel chunk transfers (`block_scratch.rs`).
+pub(crate) struct S3Session {
+    auth: AuthCreds,
+    region: String,
+    endpoint: Option<String>,
+}
+
+impl S3Session {
+    /// Initializes an authenticated S3 session from the child stage's AWS environment variables.
+    pub(crate) fn from_env(sample_object: &str, write: bool) -> Result<Self, String> {
+        let [Some(id), Some(secret), token, region, endpoint] = crate::env::s3_env() else {
+            return Err("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are needed".into());
+        };
+        let region = region.unwrap_or_else(|| "us-east-1".to_owned());
+        let base =
+            Creds { access_key_id: &id, secret_access_key: &secret, session_token: token.as_deref(), region: &region };
+        let t = target(sample_object, &region, endpoint.as_deref())?;
+        let auth = resolve_auth(&base, &t, write)?;
+        Ok(Self { auth, region, endpoint })
+    }
+
+    /// Uploads a single object with retry (`PUT <object>`).
+    pub(crate) fn put_object_retry(&self, object: &str, data: &[u8]) -> Result<(), String> {
+        let t = target(object, &self.region, self.endpoint.as_deref())?;
+        let mut last_err = String::new();
+        for attempt in 1..=MAX_ATTEMPTS {
+            let mut sink = std::io::sink();
+            match request(&self.auth, &t, "PUT", &[], &[], Some(data), &mut sink) {
+                Ok((200, _)) => return Ok(()),
+                Ok((code, body)) => {
+                    last_err = format!("PUT {object}: {}", why(code, &body));
+                    if (400..500).contains(&code) && code != 429 && code != 408 {
+                        return Err(last_err);
+                    }
+                }
+                Err(e) => last_err = format!("PUT {object}: {e}"),
+            }
+            if attempt < MAX_ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Downloads a single object into `out` with retry (`GET <object>`).
+    pub(crate) fn get_object_retry(&self, object: &str, out: &mut MmapBuf) -> Result<(), String> {
+        let t = target(object, &self.region, self.endpoint.as_deref())?;
+        let mut last_err = String::new();
+        for attempt in 1..=MAX_ATTEMPTS {
+            out.clear();
+            match request(&self.auth, &t, "GET", &[], &[], None, out) {
+                Ok((200, tail)) => {
+                    out.push_slice(&tail)?;
+                    return Ok(());
+                }
+                Ok((code, body)) => {
+                    last_err = format!("GET {object}: {}", why(code, &body));
+                    if (400..500).contains(&code) && code != 429 && code != 408 {
+                        return Err(last_err);
+                    }
+                }
+                Err(e) => last_err = format!("GET {object}: {e}"),
+            }
+            if attempt < MAX_ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_millis(200 * attempt as u64));
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Returns the object's `Content-Length` via `HEAD`, if supported and present.
+    pub(crate) fn head_size(&self, object: &str) -> Option<u64> {
+        let t = target(object, &self.region, self.endpoint.as_deref()).ok()?;
+        head_size(&self.auth, &t)
+    }
+
+    /// Streams a potentially large object (e.g. legacy monolithic `.scratch` tar archive) into `out`.
+    pub(crate) fn get_stream(&self, object: &str, out: &mut dyn std::io::Write) -> Result<(), String> {
+        let t = target(object, &self.region, self.endpoint.as_deref())?;
+        get(&self.auth, &t, out)
+    }
 }
 
 /// `sandboxd s3-put|s3-get [--optional] <object>`: the exit code (0, 44 if `--optional` and absent, or 1 on error).

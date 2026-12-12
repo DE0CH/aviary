@@ -142,27 +142,31 @@ pub enum Seen {
     Answer,
 }
 
-/// Builds frozen metadata from a hermit sandbox snapshot when its state is `frozen`.
+/// Builds frozen metadata from a hermit sandbox snapshot when frozen or actively thawing.
 #[must_use]
 pub fn frozen_from_sandbox(s: &Sandbox) -> Option<FrozenInfo> {
-    (s.state == SandboxState::Frozen).then(|| FrozenInfo {
-        since: s.frozen_since.map(|t| Timestamp(t.datetime())),
-        until: s.frozen_until.map(|t| Timestamp(t.datetime())),
-        detail: s.frozen_detail.clone(),
-        phase: s.frozen_phase.clone(),
-        waking_since: s.frozen_waking_since.map(|t| Timestamp(t.datetime())),
+    (s.state == SandboxState::Frozen || (s.state == SandboxState::Starting && s.frozen_phase.is_some())).then(|| {
+        FrozenInfo {
+            since: s.frozen_since.map(|t| Timestamp(t.datetime())),
+            until: s.frozen_until.map(|t| Timestamp(t.datetime())),
+            detail: s.frozen_detail.clone(),
+            phase: s.frozen_phase.clone(),
+            waking_since: s.frozen_waking_since.map(|t| Timestamp(t.datetime())),
+        }
     })
 }
 
-/// Builds frozen metadata from a hermit sandbox feed event when its state is `frozen`.
+/// Builds frozen metadata from a hermit sandbox feed event when frozen or actively thawing.
 #[must_use]
 pub fn frozen_from_event(ev: &SandboxEvent) -> Option<FrozenInfo> {
-    (ev.state == SandboxState::Frozen).then(|| FrozenInfo {
-        since: ev.frozen_since.map(|t| Timestamp(t.datetime())),
-        until: ev.frozen_until.map(|t| Timestamp(t.datetime())),
-        detail: ev.frozen_detail.clone(),
-        phase: ev.frozen_phase.clone(),
-        waking_since: ev.frozen_waking_since.map(|t| Timestamp(t.datetime())),
+    (ev.state == SandboxState::Frozen || (ev.state == SandboxState::Starting && ev.frozen_phase.is_some())).then(|| {
+        FrozenInfo {
+            since: ev.frozen_since.map(|t| Timestamp(t.datetime())),
+            until: ev.frozen_until.map(|t| Timestamp(t.datetime())),
+            detail: ev.frozen_detail.clone(),
+            phase: ev.frozen_phase.clone(),
+            waking_since: ev.frozen_waking_since.map(|t| Timestamp(t.datetime())),
+        }
     })
 }
 
@@ -188,7 +192,7 @@ pub async fn record_sandbox(
     let phase = phase
         .filter(|p| state == SandboxState::Starting || *p == HermitPhase::Migrating || *p == HermitPhase::Rollback)
         .map(HermitPhase::as_str);
-    let frozen_json = if state == SandboxState::Frozen {
+    let frozen_json = if state == SandboxState::Frozen || (state == SandboxState::Starting && frozen.is_some()) {
         frozen.and_then(|f| serde_json::to_value(f).ok())
     } else {
         None
@@ -196,12 +200,20 @@ pub async fn record_sandbox(
     let row = tx
         .query_opt(
             "with old as (select hermit_state, hermit_phase, frozen_info from conversations where id = $1)
-             update conversations c set hermit_sandbox = $2, hermit_state = $3, hermit_version = $4, hermit_phase = $6, frozen_info = $7
+             update conversations c set hermit_sandbox = $2, hermit_state = $3, hermit_version = $4, hermit_phase = $6,
+                frozen_info = case
+                  when $3 = 'starting' and $7::jsonb is not null and old.frozen_info is not null then
+                    old.frozen_info || jsonb_strip_nulls(jsonb_build_object(
+                      'phase', $7::jsonb -> 'phase',
+                      'wakingSince', coalesce(old.frozen_info -> 'wakingSince', $7::jsonb -> 'wakingSince')
+                    ))
+                  else $7
+                end
              from old
              where c.id = $1
                and ((c.hermit_sandbox is distinct from $2 and $3 <> 'gone' and ($5 or c.hermit_sandbox is null))
                     or (c.hermit_sandbox = $2 and coalesce(c.hermit_version, -1) < $4))
-             returning old.hermit_state, old.hermit_phase, old.frozen_info, c.sandbox_phase, c.person",
+             returning old.hermit_state, old.hermit_phase, old.frozen_info, c.sandbox_phase, c.person, c.frozen_info",
             &[
                 &conversation,
                 &sandbox,
@@ -221,6 +233,7 @@ pub async fn record_sandbox(
         let old_frozen: Option<serde_json::Value> = r.get(2);
         let shown = r.get::<_, Option<String>>(3).as_deref() == Some("preparing");
         let person: String = r.get(4);
+        let new_frozen: Option<serde_json::Value> = r.get(5);
         let before = waiting_for(old_state.as_deref(), old_phase.as_deref());
         let after = waiting_for(Some(state.as_str()), phase);
         let mut upserted = false;
@@ -268,8 +281,8 @@ pub async fn record_sandbox(
                 upserted = true;
             }
         }
-        let frozen_changed = (old_state.as_deref() == Some("frozen")) != (state == SandboxState::Frozen)
-            || (state == SandboxState::Frozen && old_frozen != frozen_json);
+        let frozen_changed =
+            (old_state.as_deref() == Some("frozen")) != (state == SandboxState::Frozen) || old_frozen != new_frozen;
         if frozen_changed && !upserted {
             changes::upserted(tx, &person, conversation).await?;
         }

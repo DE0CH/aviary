@@ -345,6 +345,7 @@ async fn turn(State(w): State<Arc<World>>, Json(t): Json<TurnRequest>) -> Json<V
         CommandBody::StartTurn(StartTurn {
             continue_last: false,
             harness: t.harness,
+            auth_source: magpie_api::AuthSource::Org,
             carry_over: None,
             text: t.text,
             files: vec![],

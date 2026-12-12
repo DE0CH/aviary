@@ -856,8 +856,9 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
         let same = old
             .iter()
             .position(|o| o.block_index == Some(block_index) && o.kind == kind && o.tool_use_id == b.tool_use_id);
-        let assistant_text = match &b.item {
-            RowItem::Assistant(a) if a.error.is_none() => Some(a.text.clone()),
+        let agy_live_block = match &b.item {
+            RowItem::Assistant(a) if a.error.is_none() => Some(("text", a.text.clone())),
+            RowItem::Reasoning(r) => Some(("thinking", r.text.clone())),
             _ => None,
         };
         if let Some(i) = same {
@@ -894,9 +895,9 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
         )
         .await?;
         if mid.starts_with("agy-step-")
-            && let Some(text) = assistant_text.as_deref()
+            && let Some((block_kind, text)) = agy_live_block.as_ref()
         {
-            supersede_agy_live(tx, w.conversation, text).await?;
+            supersede_agy_live(tx, w.conversation, block_kind, text).await?;
         }
     }
     for o in old {
@@ -914,7 +915,7 @@ async fn assistant(tx: &Tx<'_>, w: &mut Writer, ev: &Stored, line: &Value, meta:
 /// that does not match the transcript's `agy-step-<step_index>` and block index (which is 1 whenever thinking precedes
 /// text). When a durable Antigravity assistant text row lands, delete the matching live text block so it never renders
 /// twice beside the durable row.
-async fn supersede_agy_live(tx: &Tx<'_>, conversation: Uuid, durable_text: &str) -> Result<()> {
+async fn supersede_agy_live(tx: &Tx<'_>, conversation: Uuid, want_block: &str, durable_text: &str) -> Result<()> {
     let want = durable_text.trim();
     if want.is_empty() {
         return Ok(());
@@ -950,7 +951,7 @@ async fn supersede_agy_live(tx: &Tx<'_>, conversation: Uuid, durable_text: &str)
             order.push(key);
             (true, String::new())
         });
-        if op == "start" && block.as_deref() != Some("text") {
+        if op == "start" && block.as_deref() != Some(want_block) {
             entry.0 = false;
         } else if op == "delta"
             && let Some(t) = text
@@ -959,11 +960,11 @@ async fn supersede_agy_live(tx: &Tx<'_>, conversation: Uuid, durable_text: &str)
         }
     }
     for key in order {
-        let Some((is_text, buf)) = blocks.get(&key) else {
+        let Some((matches_kind, buf)) = blocks.get(&key) else {
             continue;
         };
         let live = buf.trim();
-        if *is_text && !live.is_empty() && (want.starts_with(live) || live.starts_with(want)) {
+        if *matches_kind && !live.is_empty() && (want.starts_with(live) || live.starts_with(want)) {
             tx.execute(
                 "delete from live_frames where conversation_id = $1 and turn_id = $2 and message_id = $3 and block_index = $4",
                 &[&conversation, &key.0, &key.1, &key.2],

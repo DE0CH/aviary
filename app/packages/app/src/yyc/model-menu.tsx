@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Info } from "lucide-react-native";
+import {
+  isNativeModelMenuSupported,
+  NativeModelMenuButton,
+  type NativeModelMenuConfig,
+  type NativeModelMenuSelectPayload,
+} from "@getpaseo/chat-scroll-view";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import {
   DropdownMenu,
@@ -20,6 +26,7 @@ import type { Theme } from "@/styles/theme";
 import { densityIconProps } from "@/styles/density";
 import { touchSize } from "@/components/ui/control-geometry";
 import { toErrorMessage } from "@/utils/error-messages";
+import { useAccountsStore, visiblePersonalAccountForHarness } from "@/yyc/accounts-store";
 import { useHarnessSwitchStore } from "@/yyc/harness-switch-store";
 import { useModelPickAvailable, useRetiredModels } from "@/yyc/me";
 import { useModelMenuStatusStore } from "@/yyc/model-menu-status-store";
@@ -50,11 +57,14 @@ const dangerColor = (theme: { colors: { statusDanger: string } }) => ({ color: t
 const mutedSmGlyph = densityIconProps("sm", mutedColor as (theme: Theme) => { color: string });
 const dangerSmGlyph = densityIconProps("sm", dangerColor as (theme: Theme) => { color: string });
 
+export type AuthSource = "org" | "personal";
+
 interface Choice {
   models: MenuModel[];
   modelId: string | null | undefined;
+  authSource: AuthSource;
   level: string | null | undefined;
-  selectModel: (modelId: string) => void;
+  selectModel: (modelId: string, authSource?: AuthSource) => void;
   selectLevel: (level: string) => void;
   /** The running reply's model, when a model picked during the reply waits for the next one. */
   running?: MenuModel | null;
@@ -62,8 +72,21 @@ interface Choice {
   admittedHarness?: string | null;
   /** Whether the conversation already has user messages (a cross-harness switch will summarise). */
   hasMessages?: boolean;
-  /** Commit a cross-harness switch after in-popover confirmation. */
-  confirmHarnessSwitch?: (modelId: string) => void;
+  /** Commit a cross-harness switch after confirmation. */
+  confirmHarnessSwitch?: (modelId: string, authSource?: AuthSource) => void;
+}
+
+/** Whether a model in a harness can be run via that harness's personal BYOA OAuth subscription. */
+export function supportsPersonalOAuth(entry: MenuModel): boolean {
+  const id = entry.id.toLowerCase();
+  if (entry.harness === "antigravity") {
+    // Native Google / Gemini models support personal Google OAuth; third-party gateway models (e.g. deepseek/*, glm/*) do not.
+    return !id.includes("/") || id.startsWith("google/") || id.startsWith("gemini");
+  }
+  if (entry.harness === "claude") {
+    return !id.includes("/") || id.startsWith("anthropic/") || id.startsWith("claude");
+  }
+  return false;
 }
 
 const LEVELS_KEY = "yyc.levels-by-model";
@@ -119,8 +142,10 @@ function useDraftChoice(agentId: string, draft: DraftAgentControlsProps): Choice
     if (start.modelId && start.modelId !== selectedModel) onSelectModel(start.modelId);
     if (start.level && start.level !== selectedThinkingOptionId) onSelectThinkingOption(start.level);
   }, [agentId, models, onSelectModel, onSelectThinkingOption, selectedModel, selectedThinkingOptionId]);
+  const [draftAuthSource, setDraftAuthSource] = useState<AuthSource>("org");
   const selectModel = useCallback(
-    (modelId: string) => {
+    (modelId: string, authSource: AuthSource = "org") => {
+      setDraftAuthSource(authSource);
       onSelectModel(modelId);
       const model = models.find((entry) => entry.id === modelId);
       const level = model ? levelForModel(model, rememberedLevels()) : null;
@@ -135,7 +160,14 @@ function useDraftChoice(agentId: string, draft: DraftAgentControlsProps): Choice
     },
     [models, onSelectThinkingOption, selectedModel],
   );
-  return { models, modelId: selectedModel, level: selectedThinkingOptionId, selectModel, selectLevel };
+  return {
+    models,
+    modelId: selectedModel,
+    authSource: draftAuthSource,
+    level: selectedThinkingOptionId,
+    selectModel,
+    selectLevel,
+  };
 }
 
 function useConversationChoice(serverId: string, agentId: string): Choice {
@@ -152,7 +184,15 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     () => ({ modelId: agent?.model, level: agent?.thinkingOptionId }),
     [agent?.model, agent?.thinkingOptionId],
   );
-  const [pending, setPending] = useState<PendingPick | null>(null);
+  const pending = useHarnessSwitchStore((state) => state.pendingPicks[agentId] ?? null);
+  const setPending = useCallback(
+    (next: PendingPick | null | ((before: PendingPick | null) => PendingPick | null)) => {
+      const current = useHarnessSwitchStore.getState().pendingPicks[agentId] ?? null;
+      const resolved = typeof next === "function" ? next(current) : next;
+      useHarnessSwitchStore.getState().setPendingPick(agentId, resolved);
+    },
+    [agentId],
+  );
   useEffect(() => {
     if (!pending) return undefined;
     if (pickSettled(server, pending)) {
@@ -161,14 +201,14 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     }
     const timer = setTimeout(() => setPending(null), PICK_SHOWN_MS);
     return () => clearTimeout(timer);
-  }, [pending, server]);
+  }, [pending, server, setPending]);
   const refused = useCallback(
     (error: unknown) => {
       setPending(null);
       useHarnessSwitchStore.getState().clear(agentId);
       toast.error(toErrorMessage(error));
     },
-    [agentId, toast],
+    [agentId, setPending, toast],
   );
   const shown = shownChoice(server, pending);
   const hasMessages = agent?.lastUserMessageAt != null;
@@ -176,8 +216,17 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
     agent?.admittedHarness ?? menuState(models, agent?.runtimeInfo?.model ?? server.modelId, null).model?.harness ?? null;
   const isRunning = agent?.status === "running" || agent?.turn.phase === "open";
 
+  const [pendingAuthSource, setPendingAuthSource] = useState<AuthSource | null>(null);
+  const serverAuthSource: AuthSource = agent?.authSource === "personal" ? "personal" : "org";
+  useEffect(() => {
+    if (pendingAuthSource && pendingAuthSource === serverAuthSource) {
+      setPendingAuthSource(null);
+    }
+  }, [pendingAuthSource, serverAuthSource]);
+  const activeAuthSource: AuthSource = pendingAuthSource ?? serverAuthSource;
+
   const commitModel = useCallback(
-    (modelId: string, isCrossHarness: boolean) => {
+    (modelId: string, isCrossHarness: boolean, authSource: AuthSource = "org") => {
       if (!client) return;
       const model = models.find((entry) => entry.id === modelId);
       const level = model ? levelForModel(model, rememberedLevels()) : null;
@@ -192,23 +241,27 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
         useHarnessSwitchStore.getState().clear(agentId);
       }
       setPending({ modelId, ...(level ? { level } : {}) });
+      setPendingAuthSource(authSource);
       client
-        .setAgentModel(agentId, modelId)
+        .setAgentModel(agentId, modelId, authSource)
         .then(() => (level ? client.setAgentThinkingOption(agentId, level) : undefined))
-        .catch(refused);
+        .catch((err) => {
+          setPendingAuthSource(null);
+          refused(err);
+        });
     },
-    [agentId, client, isRunning, models, refused, shown.modelId],
+    [agentId, client, isRunning, models, refused, setPending, shown.modelId],
   );
 
   const selectModel = useCallback(
-    (modelId: string) => {
-      commitModel(modelId, false);
+    (modelId: string, authSource: AuthSource = "org") => {
+      commitModel(modelId, false, authSource);
     },
     [commitModel],
   );
   const confirmHarnessSwitch = useCallback(
-    (modelId: string) => {
-      commitModel(modelId, true);
+    (modelId: string, authSource: AuthSource = "org") => {
+      commitModel(modelId, true, authSource);
     },
     [commitModel],
   );
@@ -219,12 +272,13 @@ function useConversationChoice(serverId: string, agentId: string): Choice {
       setPending((before) => ({ ...before, level }));
       client.setAgentThinkingOption(agentId, level).catch(refused);
     },
-    [agentId, client, models, refused, shown.modelId],
+    [agentId, client, models, refused, setPending, shown.modelId],
   );
   const running = runningModel(models, agent?.status === "running", agent?.runtimeInfo?.model, shown.modelId);
   return {
     models,
     modelId: shown.modelId,
+    authSource: activeAuthSource,
     level: shown.level,
     selectModel,
     selectLevel,
@@ -252,6 +306,8 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   const { t } = useTranslation();
   const canPick = useModelPickAvailable();
   const retiredModels = useRetiredModels();
+  const accounts = useAccountsStore((s) => s.accounts);
+  const ensureAccountsLoaded = useAccountsStore((s) => s.ensureLoaded);
   const { width: windowWidth } = useWindowDimensions();
   const state = menuState(choice.models, choice.modelId, choice.level);
   const groups = useMemo(() => groupModelsByHarness(state.models), [state.models]);
@@ -261,8 +317,12 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   const rowKey = state.row.join(" ");
   const rowLabels = useMemo(() => (rowKey ? rowKey.split(" ").map(levelLabel) : []), [rowKey, levelLabel]);
   const [open, setOpen] = useState(false);
-  // Option A: in-popover confirmation state (zero competing modal sheets on iOS/web).
-  const [confirmTarget, setConfirmTarget] = useState<MenuModel | null>(null);
+  // In-popover confirmation state for web/Android (iOS uses native UIAlertController inside NativeModelMenuButton).
+  const [confirmTarget, setConfirmTarget] = useState<{ entry: MenuModel; authSource: AuthSource } | null>(null);
+
+  useEffect(() => {
+    if (canPick) ensureAccountsLoaded();
+  }, [canPick, ensureAccountsLoaded]);
 
   const unavailableId = state.unavailableModelId;
   const unavailableLabel = unavailableId ? formatUnavailableModelLabel(unavailableId, retiredModels) : null;
@@ -294,35 +354,130 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   }, []);
 
   const handlePickModel = useCallback(
-    (entry: MenuModel) => {
+    (entry: MenuModel, authSource: AuthSource = "org") => {
       if (
         choice.hasMessages &&
         choice.confirmHarnessSwitch &&
         movesHarnessFrom(choice.models, choice.admittedHarness, choice.modelId, entry.id)
       ) {
-        setConfirmTarget(entry);
+        setConfirmTarget({ entry, authSource });
         return;
       }
       setConfirmTarget(null);
-      choice.selectModel(entry.id);
+      choice.selectModel(entry.id, authSource);
     },
     [choice],
   );
 
   const handleConfirmSwitch = useCallback(() => {
     if (!confirmTarget || !choice.confirmHarnessSwitch) return;
-    const id = confirmTarget.id;
+    const { entry, authSource } = confirmTarget;
     setConfirmTarget(null);
     setOpen(false);
-    choice.confirmHarnessSwitch(id);
+    choice.confirmHarnessSwitch(entry.id, authSource);
   }, [choice, confirmTarget]);
 
   const handleCancelConfirm = useCallback(() => {
     setConfirmTarget(null);
   }, []);
 
-  if (!state.model && !unavailableId) return null;
+  const handleNativeSelectModel = useCallback(
+    (payload: NativeModelMenuSelectPayload) => {
+      if (payload.confirmedCrossHarness && choice.confirmHarnessSwitch) {
+        choice.confirmHarnessSwitch(payload.modelId, payload.authSource);
+      } else {
+        choice.selectModel(payload.modelId, payload.authSource);
+      }
+    },
+    [choice],
+  );
+
+  const activeAuthSource = choice.authSource;
   const model = state.model;
+  const baselineHarness = choice.admittedHarness ?? model?.harness ?? "";
+
+  const nativeConfig = useMemo<NativeModelMenuConfig>(() => {
+    const offeredLevels = new Set(model?.levels ?? []);
+    return {
+      thinkingTitle: t("conversation.model.thinking"),
+      thinkingLevels: state.row.map((lvl) => ({
+        id: lvl,
+        label: levelLabel(lvl),
+        selected: state.level === lvl,
+        enabled: offeredLevels.has(lvl),
+      })),
+      sections: groups.map((group) => {
+        const personalAccount = visiblePersonalAccountForHarness(accounts, group.harness);
+        const isOtherHarness = Boolean(
+          multiHarness && choice.hasMessages && baselineHarness && group.harness !== baselineHarness,
+        );
+        const items: NativeModelMenuConfig["sections"][number]["items"] = [];
+        for (const entry of group.models) {
+          const requiresConfirm = Boolean(
+            choice.hasMessages &&
+              choice.confirmHarnessSwitch &&
+              movesHarnessFrom(choice.models, choice.admittedHarness, choice.modelId, entry.id),
+          );
+          const confirmMeta = requiresConfirm
+            ? {
+                confirmTitle: t("conversation.model.move.routeTitle", {
+                  model: entry.label,
+                  harness: harnessDisplayName(entry.harness, t),
+                  defaultValue: `Switch to ${entry.label} (${harnessDisplayName(entry.harness, t)})?`,
+                }),
+                confirmMessage: t("conversation.model.move.message"),
+                confirmButtonLabel: t("conversation.model.move.continue", { defaultValue: "Switch on next send" }),
+                cancelButtonLabel: t("common.actions.cancel"),
+              }
+            : {};
+          // Option B STRICT: default org API row is completely quiet (no "API" or "Org API" badge/subtitle).
+          items.push({
+            id: entry.id,
+            label: isOtherHarness ? `${entry.label}  ↻` : entry.label,
+            authSource: "org",
+            selected: model !== null && entry.id === model.id && activeAuthSource === "org",
+            requiresConfirm,
+            ...confirmMeta,
+          });
+          // Personal BYOA row: rendered ONLY when connected AND showInModelSelector is ON.
+          if (personalAccount && supportsPersonalOAuth(entry)) {
+            items.push({
+              id: entry.id,
+              label: isOtherHarness ? `${entry.label}  ↻` : entry.label,
+              authSource: "personal",
+              selected: model !== null && entry.id === model.id && activeAuthSource === "personal",
+              email: personalAccount.email || undefined,
+              requiresConfirm,
+              ...confirmMeta,
+            });
+          }
+        }
+        return {
+          harness: group.harness,
+          title: harnessDisplayName(group.harness, t).toUpperCase(),
+          items,
+        };
+      }),
+    };
+  }, [
+    accounts,
+    activeAuthSource,
+    baselineHarness,
+    choice.admittedHarness,
+    choice.confirmHarnessSwitch,
+    choice.hasMessages,
+    choice.modelId,
+    choice.models,
+    groups,
+    levelLabel,
+    model,
+    multiHarness,
+    state.level,
+    state.row,
+    t,
+  ]);
+
+  if (!state.model && !unavailableId) return null;
   const displayLabel = model ? model.label : (unavailableLabel ?? unavailableId ?? "");
   if (!canPick) {
     return (
@@ -336,9 +491,60 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
   const running = choice.running ?? null;
   const picked = model && state.level ? `${displayLabel} · ${levelLabel(state.level)}` : displayLabel;
   const summary = running ? t("conversation.model.runningThenPicked", { running: running.label, picked }) : picked;
-  const baselineHarness = choice.admittedHarness ?? model?.harness ?? "";
   // Highlight the trigger in danger red while closed so staff see where to click; calm back to muted once expanded.
   const showUnavailableTrigger = unavailableId !== null && !open;
+
+  const triggerPillContents = (
+    <>
+      {running ? (
+        <Text style={styles.running} numberOfLines={1} testID="yyc-model-running">
+          {`${running.label} →`}
+        </Text>
+      ) : null}
+      <Text style={showUnavailableTrigger ? styles.labelUnavailable : styles.label} numberOfLines={1}>
+        {displayLabel}
+      </Text>
+      {multiHarness && model ? (
+        <View
+          style={[
+            styles.harnessBadge,
+            model.harness === "claude" ? styles.harnessBadgeCc : styles.harnessBadgeAg,
+          ]}
+          testID="yyc-model-harness-badge"
+        >
+          <Text style={styles.harnessBadgeText}>{harnessBadge(model.harness)}</Text>
+        </View>
+      ) : null}
+      {model && activeAuthSource === "personal" ? (
+        <View style={styles.personalBadge} testID="yyc-model-personal-badge">
+          <Text style={styles.personalBadgeText}>Personal</Text>
+        </View>
+      ) : null}
+      {model && state.level ? (
+        <Text style={styles.level} numberOfLines={1}>
+          {`· ${levelLabel(state.level)}`}
+        </Text>
+      ) : null}
+      <ThemedChevron uniProps={showUnavailableTrigger ? dangerSmGlyph : mutedSmGlyph} />
+    </>
+  );
+
+  // Stage 1 Native iOS UIKit: UIButton.showsMenuAsPrimaryAction = true keeps the keyboard open
+  // and presents the native iOS 17+ .small .palette thinking row + Option B STRICT sections.
+  if (Platform.OS === "ios" && isNativeModelMenuSupported()) {
+    return (
+      <NativeModelMenuButton
+        config={nativeConfig}
+        accessibilityLabel={t("conversation.model.menuLabel", { model: summary })}
+        testID="yyc-model-menu"
+        style={styles.trigger}
+        onSelectModel={handleNativeSelectModel}
+        onSelectThinkingLevel={choice.selectLevel}
+      >
+        {triggerPillContents}
+      </NativeModelMenuButton>
+    );
+  }
 
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>
@@ -348,31 +554,7 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
         accessibilityRole="button"
         accessibilityLabel={t("conversation.model.menuLabel", { model: summary })}
       >
-        {running ? (
-          <Text style={styles.running} numberOfLines={1} testID="yyc-model-running">
-            {`${running.label} →`}
-          </Text>
-        ) : null}
-        <Text style={showUnavailableTrigger ? styles.labelUnavailable : styles.label} numberOfLines={1}>
-          {displayLabel}
-        </Text>
-        {multiHarness && model ? (
-          <View
-            style={[
-              styles.harnessBadge,
-              model.harness === "claude" ? styles.harnessBadgeCc : styles.harnessBadgeAg,
-            ]}
-            testID="yyc-model-harness-badge"
-          >
-            <Text style={styles.harnessBadgeText}>{harnessBadge(model.harness)}</Text>
-          </View>
-        ) : null}
-        {model && state.level ? (
-          <Text style={styles.level} numberOfLines={1}>
-            {`· ${levelLabel(state.level)}`}
-          </Text>
-        ) : null}
-        <ThemedChevron uniProps={showUnavailableTrigger ? dangerSmGlyph : mutedSmGlyph} />
+        {triggerPillContents}
       </DropdownMenuTrigger>
       {rowLabels.length > 0 ? <LevelLabelProbe labels={rowLabels} onWidest={setLabelWidth} /> : null}
       <DropdownMenuContent
@@ -389,14 +571,14 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
               </View>
               <Text style={styles.routeArrow}>→</Text>
               <View style={[styles.routePill, styles.routePillTarget]}>
-                <Text style={styles.routePillText}>{harnessDisplayName(confirmTarget.harness, t)}</Text>
+                <Text style={styles.routePillText}>{harnessDisplayName(confirmTarget.entry.harness, t)}</Text>
               </View>
             </View>
             <Text style={styles.confirmTitle}>
               {t("conversation.model.move.routeTitle", {
-                model: confirmTarget.label,
-                harness: harnessDisplayName(confirmTarget.harness, t),
-                defaultValue: `Switch to ${confirmTarget.label} (${harnessDisplayName(confirmTarget.harness, t)})?`,
+                model: confirmTarget.entry.label,
+                harness: harnessDisplayName(confirmTarget.entry.harness, t),
+                defaultValue: `Switch to ${confirmTarget.entry.label} (${harnessDisplayName(confirmTarget.entry.harness, t)})?`,
               })}
             </Text>
             <Text style={styles.confirmMessage}>{t("conversation.model.move.message")}</Text>
@@ -446,6 +628,7 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
               const isOtherHarness = Boolean(
                 multiHarness && choice.hasMessages && baselineHarness && group.harness !== baselineHarness,
               );
+              const personalAccount = visiblePersonalAccountForHarness(accounts, group.harness);
               return (
                 <View key={group.harness}>
                   {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
@@ -464,16 +647,34 @@ function ModelMenu({ agentId, choice }: { agentId?: string; choice: Choice }) {
                     </View>
                   ) : null}
                   {group.models.map((entry) => (
-                    <DropdownMenuItem
-                      key={entry.id}
-                      testID={`yyc-model-${entry.id}`}
-                      selected={model !== null && entry.id === model.id}
-                      active={model !== null && entry.id === model.id}
-                      closeOnSelect={false}
-                      onSelect={() => handlePickModel(entry)}
-                    >
-                      {isOtherHarness ? `${entry.label}  ↻` : entry.label}
-                    </DropdownMenuItem>
+                    <View key={entry.id}>
+                      <DropdownMenuItem
+                        testID={`yyc-model-${entry.id}`}
+                        selected={model !== null && entry.id === model.id && activeAuthSource === "org"}
+                        active={model !== null && entry.id === model.id && activeAuthSource === "org"}
+                        closeOnSelect={false}
+                        onSelect={() => handlePickModel(entry, "org")}
+                      >
+                        {isOtherHarness ? `${entry.label}  ↻` : entry.label}
+                      </DropdownMenuItem>
+                      {personalAccount && supportsPersonalOAuth(entry) ? (
+                        <DropdownMenuItem
+                          testID={`yyc-model-${entry.id}-personal`}
+                          selected={model !== null && entry.id === model.id && activeAuthSource === "personal"}
+                          active={model !== null && entry.id === model.id && activeAuthSource === "personal"}
+                          closeOnSelect={false}
+                          onSelect={() => handlePickModel(entry, "personal")}
+                          description={personalAccount.email || undefined}
+                          trailing={
+                            <View style={styles.personalBadge}>
+                              <Text style={styles.personalBadgeText}>Personal</Text>
+                            </View>
+                          }
+                        >
+                          {isOtherHarness ? `${entry.label}  ↻` : entry.label}
+                        </DropdownMenuItem>
+                      ) : null}
+                    </View>
                   ))}
                 </View>
               );
@@ -555,6 +756,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   harnessBadgeText: {
     color: theme.colors.foreground,
+    fontSize: 10,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  personalBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: "rgba(96, 165, 250, 0.18)",
+    flexShrink: 0,
+  },
+  personalBadgeText: {
+    color: "#93c5fd",
     fontSize: 10,
     fontWeight: theme.fontWeight.semibold,
   },

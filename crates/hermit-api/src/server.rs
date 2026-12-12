@@ -579,7 +579,7 @@ pub fn identity_headers(caller: Caller) -> Vec<HeaderName> {
             headers::SANDBOX_PERSON,
         ],
         Caller::Admin => vec![headers::ADMIN],
-        Caller::Magpie | Caller::Hermit | Caller::Tools | Caller::Monitor => Vec::new(),
+        Caller::Magpie | Caller::Hermit | Caller::Tools | Caller::Monitor | Caller::Observer => Vec::new(),
     }
 }
 

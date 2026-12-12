@@ -108,7 +108,8 @@ pub async fn park(tx: &Tx<'_>, person: &str, turn: &Turn, r: &TurnStateReport) -
     )
     .await?;
     tracing::info!(turn = %turn.id, asks = ?ids, "turn parked: its sandbox went while it waited only on its questions");
-    // an answer queued for a supervisor that no longer holds the question is the person's answer all the same
+    // an answer queued for a supervisor that no longer holds the question is the person's answer all the same;
+    // `cancel::answer` already emitted `ChangeBody::AskResolved` when the answer arrived, so only append the event.
     for (id, _) in &asks {
         if let Some(a) = super::cancel::stored_answer(tx, turn.conversation, id).await? {
             tx.execute(
@@ -118,7 +119,11 @@ pub async fn park(tx: &Tx<'_>, person: &str, turn: &Turn, r: &TurnStateReport) -
                 &[&turn.conversation, id],
             )
             .await?;
-            resolve(tx, person, turn.conversation, turn.id, id, a).await?;
+            let body = EventBody::AskResolved(AskResolved {
+                ask_id: id.clone(),
+                resolution: a,
+            });
+            events::append(tx, turn.conversation, NewEvent::of(&body)?.turn(Some(turn.id))).await?;
         }
     }
     let parked = Turn {
@@ -185,13 +190,18 @@ async fn resume(tx: &Tx<'_>, turn: &Turn) -> Result<()> {
     let row = tx
         .query_one(
             "select coalesce(t.parked_asks, '{}'), c.provider_session_id, c.picked_model, c.picked_thinking,
-                    c.harness from turns t
+                    c.harness, c.person, c.picked_auth_source from turns t
              join conversations c on c.id = t.conversation_id where t.id = $1",
             &[&turn.id],
         )
         .await?;
     let ids: Vec<String> = row.get(0);
     let provider_session_id: Option<String> = row.get(1);
+    let harness = magpie_api::Harness::parse(row.get(4)).unwrap_or_default();
+    let person_email: String = row.get(5);
+    let requested_auth = magpie_api::AuthSource::parse(row.get(6)).unwrap_or_default();
+    let auth_source =
+        crate::accounts::resolve_for_turn(tx, turn.conversation, &person_email, harness, requested_auth).await?;
     let mut answers = Vec::new();
     for id in &ids {
         let asked = tx
@@ -235,7 +245,8 @@ async fn resume(tx: &Tx<'_>, turn: &Turn) -> Result<()> {
         model: row.get(2),
         thinking: row.get(3),
         // a parked turn resumes in the harness that asked the questions
-        harness: magpie_api::Harness::parse(row.get(4)).unwrap_or_default(),
+        harness,
+        auth_source,
         carry_over: None,
         continue_last: false,
     };

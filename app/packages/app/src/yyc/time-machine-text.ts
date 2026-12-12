@@ -14,8 +14,10 @@ export function isTimeMachineThawing(frozen: FrozenState | null | undefined): bo
 export function thawStepIndex(phase: string | null | undefined): ThawStepIndex {
   switch (phase) {
     case "restoring":
+    case "creating":
       return 1;
     case "ready":
+    case "supervisor":
       return 2;
     default:
       return 0;

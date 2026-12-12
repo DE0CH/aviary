@@ -181,6 +181,7 @@ async fn admit(tx: &Tx<'_>, id: Uuid, person: &str, run: Run) -> Result<TurnStar
         model: run.model.clone(),
         thinking: run.thinking,
         harness: run.harness,
+        auth_source: magpie_api::AuthSource::Org,
         carry_over: None,
         continue_last: true,
     };

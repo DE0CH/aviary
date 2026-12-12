@@ -29,6 +29,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use crate::accounts::{
+    AccountsResponse, OAuthAccountSummary, SandboxOAuthToken, SandboxOAuthTokenQuery, UpdateAccountRequest,
+    UpsertAccountRequest,
+};
 use crate::changes::{ChangesQuery, ChangesResponse};
 use crate::conversations::{Conversation, CreateRequest, CreateResponse, ListQuery, ListResponse, RenameRequest};
 use crate::errors::{ErrorCode, Refusal};
@@ -48,24 +52,24 @@ use crate::projects::{
     SandboxProjectMessagesQuery, SandboxProjectSearchRequest,
 };
 use crate::routes::{
-    self, ADMIN_CONTINUE, ADMIN_CONVERSATION, ADMIN_CONVERSATIONS, ADMIN_EVENTS, ADMIN_SCHEDULES,
+    self, ACCOUNT, ACCOUNTS, ADMIN_CONTINUE, ADMIN_CONVERSATION, ADMIN_CONVERSATIONS, ADMIN_EVENTS, ADMIN_SCHEDULES,
     ADMIN_SCHEDULES_PAUSE, ADMIN_TIMELINE, ADMIN_TRANSCRIPT, ASK_ANSWER, BLOB, CANCEL, CHANGES, CONVERSATION,
-    CONVERSATION_COMMANDS, CONVERSATION_DELETE, CONVERSATION_PENDING, CONVERSATION_RESTORE, CONVERSATION_SCHEDULES,
-    CONVERSATION_SEARCH, CONVERSATION_SHARES, CONVERSATION_TASK_STOP, CONVERSATION_TASKS, CONVERSATION_WAKE,
-    CONVERSATIONS, CREATION, FILES, FILES_RAW, HERMIT_CONVERSATION, HERMIT_CONVERSATION_CLOSED,
-    HERMIT_CONVERSATION_DELETE, HERMIT_CONVERSATION_RESTORE, HERMIT_CONVERSATION_TURNS, HERMIT_CONVERSATIONS,
-    HERMIT_LEGACY_IMPORT, HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_USER_ENV, HERMIT_WORKSPACES_EXISTS, LIVE,
-    OPS_PEOPLE, OPS_STATS, OPS_VIEW_AS, PROJECT, PROJECT_DELETE, PROJECT_FILES, PROJECT_FILES_RAW, PROJECT_RESTORE,
-    PROJECT_SHARE, PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW, PROJECT_SHARES, PROJECT_UPLOAD, PROJECT_UPLOADS,
-    PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS, SANDBOX_BLOB, SANDBOX_CC_FILE, SANDBOX_CC_MKDIR,
-    SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR, SANDBOX_CC_TREE, SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK,
-    SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER, SANDBOX_EMBEDDINGS,
-    SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED,
-    SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES, SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION,
-    SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES, SANDBOX_SEARCH, SANDBOX_SENT_FILES,
-    SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS, SANDBOX_USER_ENV,
-    SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS, UPLOAD_LEGACY_PATH, UPLOAD_SESSION,
-    UPLOAD_SESSIONS, UPLOADS, USER_ENV, USER_ENV_REVERT, USER_ENV_REVISIONS, VIEW_AS,
+    CONVERSATION_COMMANDS, CONVERSATION_DELETE, CONVERSATION_PENDING, CONVERSATION_PENDING_SEND_NOW,
+    CONVERSATION_RESTORE, CONVERSATION_SCHEDULES, CONVERSATION_SEARCH, CONVERSATION_SHARES, CONVERSATION_TASK_STOP,
+    CONVERSATION_TASKS, CONVERSATION_WAKE, CONVERSATIONS, CREATION, FILES, FILES_RAW, HERMIT_CONVERSATION,
+    HERMIT_CONVERSATION_CLOSED, HERMIT_CONVERSATION_DELETE, HERMIT_CONVERSATION_RESTORE, HERMIT_CONVERSATION_TURNS,
+    HERMIT_CONVERSATIONS, HERMIT_LEGACY_IMPORT, HERMIT_PERSON_PURGE, HERMIT_PERSON_UPLOADS, HERMIT_USER_ENV,
+    HERMIT_WORKSPACES_EXISTS, LIVE, OPS_PEOPLE, OPS_STATS, OPS_VIEW_AS, PROJECT, PROJECT_DELETE, PROJECT_FILES,
+    PROJECT_FILES_RAW, PROJECT_RESTORE, PROJECT_SHARE, PROJECT_SHARE_COPY, PROJECT_SHARE_FILES_RAW, PROJECT_SHARES,
+    PROJECT_UPLOAD, PROJECT_UPLOADS, PROJECTS, PROMPTS, SANDBOX_ASK_RESOLVED, SANDBOX_ASKS, SANDBOX_BLOB,
+    SANDBOX_CC_FILE, SANDBOX_CC_MKDIR, SANDBOX_CC_RENAME, SANDBOX_CC_RMDIR, SANDBOX_CC_SETATTR, SANDBOX_CC_TREE,
+    SANDBOX_CC_TRUNCATE, SANDBOX_CC_UNLINK, SANDBOX_CC_WRITE, SANDBOX_COMMAND_ACK, SANDBOX_COMMANDS, SANDBOX_EARLIER,
+    SANDBOX_EMBEDDINGS, SANDBOX_EMBEDDINGS_TODO, SANDBOX_HEARTBEAT, SANDBOX_LEASE, SANDBOX_OAUTH_TOKEN,
+    SANDBOX_PERSON_WAIT, SANDBOX_PERSON_WAIT_ENDED, SANDBOX_PROJECT_CONVERSATIONS, SANDBOX_PROJECT_MESSAGES,
+    SANDBOX_PROJECT_SEARCH, SANDBOX_QUESTION, SANDBOX_QUESTIONS, SANDBOX_SCHEDULE, SANDBOX_SCHEDULES, SANDBOX_SEARCH,
+    SANDBOX_SENT_FILES, SANDBOX_SENT_FILES_COMMIT, SANDBOX_TASKS, SANDBOX_TURN_LIVE, SANDBOX_TURN_STATE, SANDBOX_TURNS,
+    SANDBOX_USER_ENV, SEARCH, SHARE, SHARE_CONTINUE, SHARE_FILES_RAW, TIMELINE, TRANSCRIPT, TURNS, UPLOAD_LEGACY_PATH,
+    UPLOAD_SESSION, UPLOAD_SESSIONS, UPLOADS, USER_ENV, USER_ENV_REVERT, USER_ENV_REVISIONS, VIEW_AS,
 };
 use crate::rows::{
     PromptsResponse, SearchQuery, SearchResponse, TimelinePage, TimelineQuery, TranscriptPage, TranscriptQuery,
@@ -1252,6 +1256,49 @@ pub trait Server: Send + Sync + 'static {
         async move { Err(not_implemented("hermit_user_env")) }
     }
 
+    /// Route `list_accounts`.
+    fn list_accounts(&self, ctx: Ctx) -> impl Future<Output = Result<AccountsResponse, ApiError>> + Send {
+        async move { Err(not_implemented("list_accounts")) }
+    }
+
+    /// Route `upsert_account`.
+    fn upsert_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: UpsertAccountRequest,
+    ) -> impl Future<Output = Result<OAuthAccountSummary, ApiError>> + Send {
+        async move { Err(not_implemented("upsert_account")) }
+    }
+
+    /// Route `update_account`.
+    fn update_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: UpdateAccountRequest,
+    ) -> impl Future<Output = Result<OAuthAccountSummary, ApiError>> + Send {
+        async move { Err(not_implemented("update_account")) }
+    }
+
+    /// Route `delete_account`.
+    fn delete_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+    ) -> impl Future<Output = Result<OAuthAccountSummary, ApiError>> + Send {
+        async move { Err(not_implemented("delete_account")) }
+    }
+
+    /// Route `sandbox_oauth_token`.
+    fn sandbox_oauth_token(
+        &self,
+        ctx: Ctx,
+        query: SandboxOAuthTokenQuery,
+    ) -> impl Future<Output = Result<SandboxOAuthToken, ApiError>> + Send {
+        async move { Err(not_implemented("sandbox_oauth_token")) }
+    }
+
     /// Route `list_schedules`.
     fn list_schedules(&self, ctx: Ctx) -> impl Future<Output = Result<SchedulesList, ApiError>> + Send {
         async move { Err(not_implemented("list_schedules")) }
@@ -1294,6 +1341,16 @@ pub trait Server: Send + Sync + 'static {
         client_message_id: String,
     ) -> impl Future<Output = Result<Conversation, ApiError>> + Send {
         async move { Err(not_implemented("withdraw_pending")) }
+    }
+
+    /// Route `send_pending_now`.
+    fn send_pending_now(
+        &self,
+        ctx: Ctx,
+        id: Uuid,
+        client_message_id: String,
+    ) -> impl Future<Output = Result<Conversation, ApiError>> + Send {
+        async move { Err(not_implemented("send_pending_now")) }
     }
 
     /// Route `conversation_commands`.
@@ -1820,6 +1877,14 @@ async fn h_withdraw_pending<S: Server>(
     reply("withdraw_pending", s.withdraw_pending(ctx, id, client_message_id).await)
 }
 
+async fn h_send_pending_now<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    P((id, client_message_id)): P<(Uuid, String)>,
+) -> Response {
+    reply("send_pending_now", s.send_pending_now(ctx, id, client_message_id).await)
+}
+
 async fn h_conversation_commands<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(id): P<Uuid>) -> Response {
     reply("conversation_commands", s.conversation_commands(ctx, id).await)
 }
@@ -1972,6 +2037,7 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .route(CONVERSATION_SCHEDULES, get(h_conversation_schedules::<S>))
         .route(CONVERSATION_COMMANDS, get(h_conversation_commands::<S>))
         .route(CONVERSATION_PENDING, delete(h_withdraw_pending::<S>))
+        .route(CONVERSATION_PENDING_SEND_NOW, post(h_send_pending_now::<S>))
         .route(CONVERSATION_TASKS, get(h_conversation_tasks::<S>))
         .route(CONVERSATION_TASK_STOP, post(h_stop_task::<S>))
         .route(ADMIN_SCHEDULES, get(h_admin_schedules::<S>))
@@ -2047,6 +2113,14 @@ pub fn router<S: Server>(server: Arc<S>) -> Router {
         .route(USER_ENV_REVISIONS, get(h_list_user_env_revisions::<S>))
         .route(USER_ENV_REVERT, post(h_revert_user_env::<S>))
         .route(HERMIT_USER_ENV, get(h_hermit_user_env::<S>))
+        .route(ACCOUNTS, get(h_list_accounts::<S>))
+        .route(
+            ACCOUNT,
+            put(h_upsert_account::<S>)
+                .patch(h_update_account::<S>)
+                .delete(h_delete_account::<S>),
+        )
+        .route(SANDBOX_OAUTH_TOKEN, get(h_sandbox_oauth_token::<S>))
         .fallback(|| async { ApiError::not_found("no such route").into_response() })
         .with_state(server)
 }
@@ -2250,4 +2324,33 @@ async fn h_sandbox_put_user_env<S: Server>(
 }
 async fn h_hermit_user_env<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(person): P<String>) -> Response {
     reply("hermit_user_env", s.hermit_user_env(ctx, person).await)
+}
+async fn h_list_accounts<S: Server>(State(s): State<Arc<S>>, ctx: Ctx) -> Response {
+    reply("list_accounts", s.list_accounts(ctx).await)
+}
+async fn h_upsert_account<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    P(provider): P<String>,
+    J(body): J<UpsertAccountRequest>,
+) -> Response {
+    reply("upsert_account", s.upsert_account(ctx, provider, body).await)
+}
+async fn h_update_account<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    P(provider): P<String>,
+    J(body): J<UpdateAccountRequest>,
+) -> Response {
+    reply("update_account", s.update_account(ctx, provider, body).await)
+}
+async fn h_delete_account<S: Server>(State(s): State<Arc<S>>, ctx: Ctx, P(provider): P<String>) -> Response {
+    reply("delete_account", s.delete_account(ctx, provider).await)
+}
+async fn h_sandbox_oauth_token<S: Server>(
+    State(s): State<Arc<S>>,
+    ctx: Ctx,
+    Q(query): Q<SandboxOAuthTokenQuery>,
+) -> Response {
+    reply("sandbox_oauth_token", s.sandbox_oauth_token(ctx, query).await)
 }

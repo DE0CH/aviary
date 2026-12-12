@@ -159,10 +159,17 @@ function BottomOverlayInset({ height }: { height: number }) {
 }
 
 function renderPendingPermissionsNode(input: {
+  agentId: string;
   pendingPermissions: PendingPermission[];
   client: DaemonClient | null;
 }): ReactNode {
-  return <PendingPermissionCards pendingPermissions={input.pendingPermissions} client={input.client} />;
+  return (
+    <PendingPermissionCards
+      key={input.agentId}
+      pendingPermissions={input.pendingPermissions}
+      client={input.client}
+    />
+  );
 }
 
 const permissionKey = (permission: PendingPermission) => permission.key;
@@ -180,7 +187,7 @@ function AnimatedPermissionCard({
 }) {
   return (
     <EaseHeight
-      pin="bottom"
+      pin="top"
       curve="open"
       fromZero
       leaving={leaving}
@@ -1286,10 +1293,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({
+          agentId,
           pendingPermissions: pendingPermissionItems,
           client,
         }),
-      [client, pendingPermissionItems],
+      [agentId, client, pendingPermissionItems],
     );
     // a conversation moved to another harness: its next reply begins by summing up what came before
     const summarisingLabel = useSummarisingLabel(agentId, isTurnActive);

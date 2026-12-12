@@ -31,6 +31,7 @@ use crate::paseo::ProjectCtx;
 use crate::paseo::messages::payload_rest;
 use crate::paseo::pushes;
 use crate::paseo::strings::Locale;
+use crate::paseo::transport::ListKind;
 
 /// The poller's control messages.
 #[derive(Debug)]
@@ -41,6 +42,21 @@ pub enum Ctl {
         turn: TurnChange,
         /// When the change feed handed it over.
         received: Instant,
+    },
+    /// An idle list upsert (`active_turn == None`) from the change feed, held behind any pending turn-end event so
+    /// `agent_update(activeTurn: null)` never reaches the client before the turn's final rows and `turn_completed`.
+    IdleUpsert {
+        /// The change feed sequence number.
+        seq: u64,
+        /// Serialized `agent_update` payload rest.
+        agent: String,
+        /// Serialized `workspace_update` payload rest.
+        workspace: String,
+    },
+    /// Drop any held idle upserts older than `seq` (superseded by a newer non-idle upsert or removal).
+    DropIdleBefore {
+        /// The newer change feed sequence number.
+        seq: u64,
     },
     /// The conversation's rows were rebuilt in `epoch`.
     Replaced {
@@ -100,6 +116,7 @@ struct Poller {
     announced: Option<String>,
     cursor: u64,
     pending: VecDeque<(TurnChange, Instant)>,
+    pending_idle: VecDeque<(u64, String, String)>,
     live: Live,
 }
 
@@ -180,14 +197,14 @@ impl Live {
     }
 
     /// Finds the open live block corresponding to a durable row (`key`, `text`). Exact `(message_id, block_index)`
-    /// matches first; for Antigravity durable assistant rows (`agy-step-*`) whose ACP live frames used a synthetic
-    /// `agy-live-*` (or legacy `agy-step-*`) id and block 0, falls back to the earliest open non-thinking Antigravity
-    /// live block whose streamed text matches or prefixes `text`.
+    /// matches first; for Antigravity durable assistant/thinking rows (`agy-step-*` / `agy-fallback-*`) whose ACP live
+    /// frames used a synthetic `agy-live-*` / `agy-live-thought-*` id and block 0, falls back to the earliest matching
+    /// open Antigravity live block of the same kind whose streamed text matches or prefixes `text`.
     fn match_durable(&self, key: &BlockKey, text: &str, thinking: bool) -> Option<BlockKey> {
         if self.open.contains_key(key) {
             return Some(key.clone());
         }
-        if thinking || !(key.0.starts_with("agy-step-") || key.0.starts_with("agy-fallback-")) {
+        if !(key.0.starts_with("agy-step-") || key.0.starts_with("agy-fallback-")) {
             return None;
         }
         let want = text.trim();
@@ -199,7 +216,7 @@ impl Live {
                 continue;
             }
             let Some(o) = self.open.get(k) else { continue };
-            if o.thinking || o.start != 0 {
+            if o.thinking != thinking || o.start != 0 {
                 continue;
             }
             let live = o.text.trim();
@@ -210,15 +227,47 @@ impl Live {
         None
     }
 
-    /// The durable row of `key` has landed: the block is open no more. How far socket `conn` was sent into it.
-    fn landed(&mut self, key: &BlockKey, conn: Uuid) -> usize {
-        self.sent.get_mut(&conn).and_then(|s| s.remove(key)).unwrap_or(0)
+    /// The durable row of `key` has landed: returns the exact live prefix previously sent to socket `conn` (if any),
+    /// or `None` if `conn` never received live chunks for this block (or had a leading hole).
+    fn landed_prefix(&mut self, key: &BlockKey, conn: Uuid) -> Option<String> {
+        let sent = self.sent.get_mut(&conn).and_then(|s| s.remove(key)).unwrap_or(0);
+        if sent == 0 {
+            return None;
+        }
+        let o = self.open.get(key)?;
+        if o.start != 0 {
+            return None;
+        }
+        let end = sent.min(o.text.len());
+        o.text.get(..end).map(str::to_owned)
     }
 
     fn close(&mut self, key: &BlockKey) {
         self.open.remove(key);
         self.order.retain(|k| k != key);
     }
+}
+
+/// Computes the unsent suffix of `durable` given the live prefix `sent` already delivered to a socket.
+/// Uses exact prefix matching first, then trimmed prefix matching (for harnesses such as Antigravity whose durable
+/// transcript trims leading/trailing whitespace relative to live ACP chunks). Never slices by raw byte offset.
+fn safe_live_suffix<'a>(durable: &'a str, sent: &str) -> Option<&'a str> {
+    if let Some(suffix) = durable.strip_prefix(sent) {
+        return Some(suffix);
+    }
+    let sent_trimmed = sent.trim();
+    if sent_trimmed.is_empty() {
+        return None;
+    }
+    let durable_trimmed = durable.trim_start();
+    if let Some(suffix) = durable_trimmed.strip_prefix(sent_trimmed) {
+        return Some(suffix);
+    }
+    let durable_clean = durable.trim();
+    if !durable_clean.is_empty() && sent_trimmed.starts_with(durable_clean) {
+        return Some("");
+    }
+    None
 }
 
 /// Runs until nobody here watches the conversation for the linger time, the conversation is purged, or the drain.
@@ -235,6 +284,7 @@ pub async fn run(hub: Hub, app: App, person: String, c: Uuid, mut ctl: mpsc::Unb
         announced: None,
         cursor: 0,
         pending: VecDeque::new(),
+        pending_idle: VecDeque::new(),
         live: Live::default(),
     };
     let wait_ms = u64::try_from(tuning.poll_wait.as_millis()).unwrap_or(25_000);
@@ -253,10 +303,20 @@ pub async fn run(hub: Hub, app: App, person: String, c: Uuid, mut ctl: mpsc::Unb
                     p.pending.push_back((turn, received));
                     p.release(false);
                 }
+                Some(Ctl::IdleUpsert { seq, agent, workspace }) => {
+                    p.pending_idle.push_back((seq, agent, workspace));
+                    if p.pending.is_empty() {
+                        p.flush_idle();
+                    }
+                }
+                Some(Ctl::DropIdleBefore { seq }) => {
+                    p.pending_idle.retain(|(s, _, _)| *s >= seq);
+                }
                 Some(Ctl::Restart { announced }) => {
                     p.announced = Some(announced);
                     p.epoch = None;
                     p.pending.clear();
+                    p.flush_idle();
                     fut = Box::pin(poll(p.app.clone(), p.person.clone(), c, tail(), false));
                 }
                 Some(Ctl::Replaced { epoch }) => {
@@ -266,7 +326,10 @@ pub async fn run(hub: Hub, app: App, person: String, c: Uuid, mut ctl: mpsc::Unb
                         fut = Box::pin(poll(p.app.clone(), p.person.clone(), c, tail(), false));
                     }
                 }
-                None => return,
+                None => {
+                    p.flush_idle();
+                    return;
+                }
             },
             answer = &mut fut => {
                 // after an error the backoff is a delay inside the next poll's future: turn events, restarts and
@@ -277,6 +340,7 @@ pub async fn run(hub: Hub, app: App, person: String, c: Uuid, mut ctl: mpsc::Unb
                         (p.page(page), None)
                     }
                     Poll::Gone => {
+                        p.flush_idle();
                         p.hub.timeline_poller_gone(&p.person, c);
                         return;
                     }
@@ -299,6 +363,7 @@ pub async fn run(hub: Hub, app: App, person: String, c: Uuid, mut ctl: mpsc::Unb
             () = tuning.clock.sleep_until(next_tick) => {
                 next_tick = tuning.clock.now() + tick;
                 if p.hub.timeline_poller_done(&p.person, c, &mut idle_since, tuning.poller_linger) {
+                    p.flush_idle();
                     return;
                 }
             }
@@ -414,24 +479,18 @@ impl Poller {
             if let Some(projected) = self.app.0.projector.project(&row, &ctx) {
                 let whole = payload_rest(&pushes::timeline_row(&self.c, &projected, &epoch));
                 for conn in &subscribers {
-                    let rest = block
-                        .as_ref()
-                        .map(|(live_key, durable_mid, text)| {
-                            (self.live.landed(live_key, conn.id), live_key, durable_mid, *text)
-                        })
-                        .and_then(|(sent, live_key, durable_mid, text)| {
-                            let rest = if sent == 0 {
-                                None
-                            } else if sent >= text.len() {
-                                Some("")
-                            } else {
-                                text.get(sent..)
-                            };
-                            rest.map(|rest| (rest, live_key, durable_mid))
-                        })
-                        .map(|(rest, live_key, durable_mid)| {
-                            patch_live_rest(&projected, rest, &live_key.0, durable_mid, &self.c, &epoch)
-                        });
+                    let rest = block.as_ref().and_then(|(live_key, durable_mid, text)| {
+                        let sent = self.live.landed_prefix(live_key, conn.id)?;
+                        let suffix = safe_live_suffix(text, &sent).unwrap_or(text);
+                        Some(patch_live_rest(
+                            &projected,
+                            suffix,
+                            &live_key.0,
+                            durable_mid,
+                            &self.c,
+                            &epoch,
+                        ))
+                    });
                     conn.send_sub("agent_stream", &conn.timeline_sub(), rest.as_ref().unwrap_or(&whole));
                 }
             }
@@ -476,6 +535,34 @@ impl Poller {
             let rest = payload_rest(&payload);
             for conn in self.subscribers() {
                 conn.send_sub("agent_stream", &conn.timeline_sub(), &rest);
+            }
+        }
+        if self.pending.is_empty() && !self.pending_idle.is_empty() {
+            self.flush_idle();
+        }
+    }
+
+    /// Delivers held idle list upserts (`agent_update` / `workspace_update`) once all pending turn events have
+    /// been released, preserving change-feed sequence floors per socket.
+    fn flush_idle(&mut self) {
+        if self.pending_idle.is_empty() {
+            return;
+        }
+        let conns = self.hub.conns_of(&self.person);
+        for (seq, agent, workspace) in self.pending_idle.drain(..) {
+            for conn in &conns {
+                for kind in [ListKind::Agents, ListKind::Workspaces] {
+                    let Some(sub) = conn.list_sub(kind) else {
+                        continue;
+                    };
+                    if conn.floor(kind).is_none_or(|f| seq <= f) {
+                        continue;
+                    }
+                    match kind {
+                        ListKind::Agents => conn.send_sub("agent_update", &sub, &agent),
+                        ListKind::Workspaces => conn.send_sub("workspace_update", &sub, &workspace),
+                    };
+                }
             }
         }
     }
@@ -524,11 +611,66 @@ mod tests {
         assert_eq!(unsent[0].0, ("agy-live-0".into(), 0));
         let matched = live.match_durable(&("agy-step-7".into(), 1), "Hello from Antigravity!", false);
         assert_eq!(matched, Some(("agy-live-0".into(), 0)));
-        assert_eq!(live.landed(&matched.unwrap(), conn), "Hello from Antigravity".len());
+        assert_eq!(
+            live.landed_prefix(&matched.unwrap(), conn).as_deref(),
+            Some("Hello from Antigravity")
+        );
         live.close(&("agy-live-0".into(), 0));
         assert!(
             live.match_durable(&("agy-step-7".into(), 1), "Hello from Antigravity!", false)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn safe_live_suffix_handles_exact_trimmed_and_utf8_boundaries() {
+        assert_eq!(safe_live_suffix("你好, world!", "你好, world"), Some("!"));
+        assert_eq!(safe_live_suffix("Hello", "Hello"), Some(""));
+        assert_eq!(safe_live_suffix("Hello world", "\nHello"), Some(" world"));
+        assert_eq!(safe_live_suffix("Hello", "  Hello\n"), Some(""));
+        assert_eq!(safe_live_suffix("你好世界", "  你好"), Some("世界"));
+        assert_eq!(safe_live_suffix("Rewritten text", "Original"), None);
+    }
+
+    #[test]
+    fn antigravity_durable_thinking_row_matches_synthetic_live_thought_block() {
+        let mut live = Live::default();
+        let turn = Uuid::new_v4();
+        live.take(&LiveState {
+            turn_id: turn,
+            n: 1,
+            reset: true,
+            blocks: vec![
+                LiveBlock {
+                    message_id: "agy-live-thought-1".into(),
+                    block_index: 0,
+                    block: BlockType::Thinking,
+                    name: None,
+                    offset: 0,
+                    text: "Step 1: check config".into(),
+                    done: false,
+                    after_row_seq: 0,
+                },
+                LiveBlock {
+                    message_id: "agy-live-1".into(),
+                    block_index: 0,
+                    block: BlockType::Text,
+                    name: None,
+                    offset: 0,
+                    text: "Done checking config.".into(),
+                    done: false,
+                    after_row_seq: 0,
+                },
+            ],
+            status: None,
+        });
+        assert_eq!(
+            live.match_durable(&("agy-step-7".into(), 0), "Step 1: check config", true),
+            Some(("agy-live-thought-1".into(), 0))
+        );
+        assert_eq!(
+            live.match_durable(&("agy-step-7".into(), 1), "Done checking config.", false),
+            Some(("agy-live-1".into(), 0))
         );
     }
 }

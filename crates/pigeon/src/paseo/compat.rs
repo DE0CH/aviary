@@ -36,6 +36,10 @@ pub const USER_ENV: &str = "/api/jarvis/user-env";
 pub const USER_ENV_REVISIONS: &str = "/api/jarvis/user-env/revisions";
 /// `POST /api/jarvis/user-env/revert` (Revert Personal Environment to a prior revision).
 pub const USER_ENV_REVERT: &str = "/api/jarvis/user-env/revert";
+/// `GET /api/jarvis/accounts` (Per-user BYOA OAuth accounts + org models summary).
+pub const ACCOUNTS: &str = "/api/jarvis/accounts";
+/// `PUT`, `PATCH`, `DELETE /api/jarvis/accounts/{provider}`.
+pub const ACCOUNTS_PREFIX: &str = "/api/jarvis/accounts/";
 
 /// The query parameter that carries a view-as token on REST calls, file links and the socket URL (6.2).
 pub const VIEW_AS_QUERY: &str = "jarvis_view_as";

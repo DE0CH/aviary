@@ -9,6 +9,7 @@ import { useHostRegistryStatus, useHosts } from "@/runtime/host-runtime";
 const HOST_STACK_SCREEN_OPTIONS = {
   headerShown: false,
   animation: "none" as const,
+  gestureEnabled: false,
 };
 
 const SCREEN_OWNED_APPEARANCE = ["workspace/[workspaceId]/index"] as const;

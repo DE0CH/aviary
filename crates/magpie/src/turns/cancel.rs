@@ -179,6 +179,19 @@ pub async fn answer(
             o.insert("resolution".to_owned(), serde_json::to_value(resp)?);
         }
         command(t, id, "answer_ask", None, &payload).await?;
+        // Emit the change immediately so connected clients dismiss the ask prompt without waiting for supervisor round-trip,
+        // while leaving the durable `ask.resolved` event to supervisor `ask_resolved` or `parked::park` (which reads `stored_answer`).
+        changes::emit(
+            t,
+            &person.email,
+            id,
+            &ChangeBody::AskResolved(AskResolvedChange {
+                ask_id: ask_id.to_owned(),
+                resolution: resp.clone(),
+            }),
+        )
+        .await?;
+        changes::upserted(t, &person.email, id).await?;
         Ok(None)
     })
     .await

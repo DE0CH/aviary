@@ -38,7 +38,8 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
         : [],
     [messageCount, t],
   );
-  const label = useOverviewSummaryLabel(tools, messageParts);
+  const rawLabel = useOverviewSummaryLabel(tools, messageParts);
+  const label = rawLabel.trim().length > 0 ? rawLabel : t("turnSummary.fallback", { defaultValue: "Worked" });
   const toggle = useCallback(
     () => onExpandedChange(turn.hostId, !turn.expanded),
     [onExpandedChange, turn.expanded, turn.hostId],

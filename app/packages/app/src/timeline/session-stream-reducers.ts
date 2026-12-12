@@ -754,32 +754,65 @@ function mergeOlderTimelinePage(input: {
   return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
 }
 
-function replaceLiveAssistantWithProjectedText(params: {
+function replaceLiveBlockWithProjectedText(params: {
   head: StreamItem[];
   event: AgentStreamEventPayload;
   timestamp: Date;
   timelineCursor: { epoch: string; seq: number };
 }): StreamItem[] | null {
   const { head, event, timestamp, timelineCursor } = params;
-  if (event.type !== "timeline" || event.item.type !== "assistant_message") {
+  if (event.type !== "timeline") {
     return null;
   }
-  const index = head.findLastIndex((item) => item.kind === "assistant_message");
-  const current = head[index];
-  if (!current || current.kind !== "assistant_message") {
-    return null;
+  if (event.item.type === "assistant_message") {
+    const incomingText = event.item.text;
+    const incomingId = event.item.messageId;
+    const index = head.findLastIndex((item) => {
+      if (item.kind !== "assistant_message") return false;
+      if (incomingId && item.messageId === incomingId) return true;
+      return !item.timelineCursor && incomingText.trim().startsWith(item.text.trim());
+    });
+    const current = head[index];
+    if (!current || current.kind !== "assistant_message") {
+      return null;
+    }
+    if (!incomingText.startsWith(current.text) && !(incomingId && current.messageId === incomingId)) {
+      if (!incomingText.trim().startsWith(current.text.trim())) {
+        return null;
+      }
+    }
+    const next = [...head];
+    next[index] = {
+      ...current,
+      text: incomingText,
+      timestamp,
+      timelineCursor,
+    };
+    return next;
   }
-  if (!event.item.text.startsWith(current.text)) {
-    return null;
+  if (event.item.type === "reasoning") {
+    const incomingText = event.item.text;
+    const index = head.findLastIndex(
+      (item) =>
+        item.kind === "thought" &&
+        !item.timelineCursor &&
+        (incomingText.startsWith(item.text) || incomingText.trim().startsWith(item.text.trim())),
+    );
+    const current = head[index];
+    if (!current || current.kind !== "thought") {
+      return null;
+    }
+    const next = [...head];
+    next[index] = {
+      ...current,
+      text: incomingText,
+      timestamp,
+      status: "ready",
+      timelineCursor,
+    };
+    return next;
   }
-  const next = [...head];
-  next[index] = {
-    ...current,
-    text: event.item.text,
-    timestamp,
-    timelineCursor,
-  };
-  return next;
+  return null;
 }
 
 function reconcileOverlappingProjectedAssistant(params: {
@@ -971,7 +1004,7 @@ function applyCanonicalForwardUnit(params: {
       acknowledgedClientMessageIds: [],
     };
   }
-  const replacedHead = replaceLiveAssistantWithProjectedText({
+  const replacedHead = replaceLiveBlockWithProjectedText({
     head: params.head,
     event,
     timestamp,
@@ -979,6 +1012,32 @@ function applyCanonicalForwardUnit(params: {
   });
   if (replacedHead) {
     return { tail: params.tail, head: replacedHead, acknowledgedClientMessageIds: [] };
+  }
+
+  // Enforce canonical ordering when a durable Reasoning row arrives while an unsequenced live assistant reply sits in
+  // `head` (e.g. Antigravity PLANNER_RESPONSE flushes [Reasoning seq N, Assistant seq N+1] after live text streamed):
+  // insert the canonical Reasoning row before the unsequenced live assistant reply instead of after it.
+  if (event.type === "timeline" && event.item.type === "reasoning") {
+    const firstUnsequencedAssistantIdx = params.head.findIndex(
+      (item) => item.kind === "assistant_message" && !item.timelineCursor,
+    );
+    if (firstUnsequencedAssistantIdx !== -1) {
+      const prefix = params.head.slice(0, firstUnsequencedAssistantIdx);
+      const suffix = params.head.slice(firstUnsequencedAssistantIdx);
+      const appliedPrefix = applyStreamEvent({
+        tail: params.tail,
+        head: prefix,
+        event,
+        timestamp,
+        source: "canonical",
+        timelineCursor,
+      });
+      return {
+        tail: appliedPrefix.tail,
+        head: [...appliedPrefix.head, ...suffix],
+        acknowledgedClientMessageIds: appliedPrefix.acknowledgedClientMessageIds ?? [],
+      };
+    }
   }
 
   const activeAssistant = params.head.findLast(
@@ -1634,14 +1693,40 @@ export function processAgentStreamEvent(
       };
     }
   } else {
-    streamResult = applyStreamEvent({
-      tail: sequencing.resetLiveTimeline ? [] : currentTail,
-      head: sequencing.resetLiveTimeline ? [] : currentHead,
-      event,
-      timestamp,
-      source: "live",
-      timelineCursor,
-    });
+    const baseTail = sequencing.resetLiveTimeline ? [] : currentTail;
+    const baseHead = sequencing.resetLiveTimeline ? [] : currentHead;
+    // If a sequenced Reasoning row arrives while an unsequenced live assistant reply is already in `head`, insert the
+    // thought before the unsequenced live assistant reply so thinking never renders after the final reply.
+    const firstUnsequencedAssistantIdx =
+      timelineCursor && event.type === "timeline" && event.item.type === "reasoning"
+        ? baseHead.findIndex((item) => item.kind === "assistant_message" && !item.timelineCursor)
+        : -1;
+    if (firstUnsequencedAssistantIdx !== -1) {
+      const prefix = baseHead.slice(0, firstUnsequencedAssistantIdx);
+      const suffix = baseHead.slice(firstUnsequencedAssistantIdx);
+      const applied = applyStreamEvent({
+        tail: baseTail,
+        head: prefix,
+        event,
+        timestamp,
+        source: "live",
+        timelineCursor,
+      });
+      streamResult = {
+        ...applied,
+        head: [...applied.head, ...suffix],
+        changedHead: true,
+      };
+    } else {
+      streamResult = applyStreamEvent({
+        tail: baseTail,
+        head: baseHead,
+        event,
+        timestamp,
+        source: "live",
+        timelineCursor,
+      });
+    }
   }
   const { tail, head, changedTail, changedHead } = streamResult;
 

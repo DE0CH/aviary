@@ -313,6 +313,7 @@ export function EaseHeight({
       testID={testID}
     >
       <View
+        collapsable={false}
         onLayout={onLayout}
         style={heightManaged ? (pin === "top" ? PINNED_TOP : PINNED_BOTTOM) : null}
       >

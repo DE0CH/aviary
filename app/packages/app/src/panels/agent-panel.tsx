@@ -1655,10 +1655,11 @@ function ActiveAgentComposer({
         renderInlineDrawer={false}
       />
       <Composer
+        key={`${serverId}:${agentId}`}
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
-        blurOnSubmit={isNative}
+        blurOnSubmit={false}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
         onChangeText={agentInputDraft.editText}

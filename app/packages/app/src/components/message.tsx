@@ -82,7 +82,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from "react-native-svg";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { PENDING_BUBBLE_OPACITY, PendingSendLine } from "@/yyc/pending-send";
 import { capAssistantMessageForRender, getUtf8ByteLength } from "./assistant-message-render-limit";
 import { getTurnDurationLabel } from "./assistant-turn-footer-label";
@@ -1614,6 +1614,7 @@ function ExpandableBadgeWebShimmerOverlay({
 }
 
 interface ExpandableBadgeLabelRowProps {
+  labelTestID?: string;
   label: string;
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
@@ -1640,6 +1641,7 @@ interface ExpandableBadgeLabelRowProps {
 }
 
 function ExpandableBadgeLabelRow({
+  labelTestID,
   label,
   labelStyle,
   secondaryLabel,
@@ -1671,6 +1673,7 @@ function ExpandableBadgeLabelRow({
       onLayout={shouldMeasureNativeShimmer ? onLabelRowLayout : undefined}
     >
       <Text
+        testID={labelTestID}
         style={labelStyle}
         numberOfLines={1}
         onLayout={shouldMeasureWebShimmer ? onLabelLayout : undefined}
@@ -2166,23 +2169,28 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isExpanded, isInteractive],
   );
 
+  const { theme } = useUnistyles();
   const isActive = isHovered || isExpanded;
 
   const labelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.label,
-      isActive && expandableBadgeStylesheet.labelActive,
-      isLoading && expandableBadgeStylesheet.labelLoading,
+      {
+        color: isActive || isLoading ? theme.colors.foreground : theme.colors.foregroundMuted,
+        ...(isLoading ? { opacity: 0.72 } : { opacity: 1 }),
+      },
     ],
-    [isActive, isLoading],
+    [isActive, isLoading, theme.colors.foreground, theme.colors.foregroundMuted],
   );
 
   const secondaryLabelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.secondaryLabel,
-      isActive && expandableBadgeStylesheet.secondaryLabelActive,
+      {
+        color: isActive ? theme.colors.foreground : theme.colors.foregroundMuted,
+      },
     ],
-    [isActive],
+    [isActive, theme.colors.foreground, theme.colors.foregroundMuted],
   );
 
   const shimmerLabelTextStyle = useMemo(
@@ -2248,6 +2256,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
         <View style={expandableBadgeStylesheet.headerRow}>
           <View style={expandableBadgeStylesheet.iconBadge}>{iconSlotNode}</View>
           <ExpandableBadgeLabelRow
+            labelTestID={testID ? `${testID}-label` : undefined}
             label={label}
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
@@ -2286,6 +2295,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
         >
           <View
             ref={detailWrapperRef}
+            collapsable={false}
             style={detailWrapperStyle}
             onPointerEnter={isWeb && onDetailHoverChange ? handleDetailHoverIn : undefined}
             onPointerLeave={isWeb && onDetailHoverChange ? handleDetailHoverOut : undefined}

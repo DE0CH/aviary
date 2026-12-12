@@ -69,10 +69,16 @@ export function HarnessHandoffStrip({
     const target = models.find((m) => m.id === prevId);
     const level = target ? levelForModel(target, {}) : null;
     useHarnessSwitchStore.getState().clear(agentId);
+    useHarnessSwitchStore
+      .getState()
+      .setPendingPick(agentId, { modelId: prevId, ...(level ? { level } : {}) });
     client
       .setAgentModel(agentId, prevId)
       .then(() => (level ? client.setAgentThinkingOption(agentId, level) : undefined))
-      .catch((err) => toast.error(toErrorMessage(err)));
+      .catch((err) => {
+        useHarnessSwitchStore.getState().setPendingPick(agentId, null);
+        toast.error(toErrorMessage(err));
+      });
   }, [agentId, client, handoff, isViewAsReadOnly, models, move?.previousModelId, toast]);
 
   if (!handoff) return null;

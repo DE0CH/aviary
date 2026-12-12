@@ -54,6 +54,7 @@ impl World {
             .person(person)
             .create_conversation(&CreateRequest {
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 model: None,
                 thinking: None,
                 idempotency_key: key.clone(),
@@ -153,6 +154,7 @@ async fn project_crud_and_person_isolation() {
     let bob_bad_conv = bob
         .create_conversation(&CreateRequest {
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             model: None,
             thinking: None,
             idempotency_key: "bob-bad".into(),
@@ -404,6 +406,7 @@ async fn project_resumable_upload_and_snapshot_share() {
     alice
         .create_conversation(&CreateRequest {
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             model: None,
             thinking: None,
             idempotency_key: "alice-private-chat".into(),

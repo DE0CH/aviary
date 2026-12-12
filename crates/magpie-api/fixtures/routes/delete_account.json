@@ -1,0 +1,23 @@
+{
+  "route": "delete_account",
+  "params": {
+    "provider": "google"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "provider": "google",
+        "connected": false,
+        "showInModelSelector": true
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "code": "bad_request",
+        "message": "unsupported provider"
+      }
+    }
+  ]
+}

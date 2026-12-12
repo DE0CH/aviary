@@ -39,6 +39,8 @@
 mod alloc;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
 mod api;
+#[allow(unsafe_code)] // SEEK_DATA/SEEK_HOLE + mmap buffers; every block has a SAFETY comment
+mod block_scratch;
 mod budget;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
 mod config;
@@ -392,6 +394,12 @@ fn main() {
     }
     if let Some(stage @ ("s3-put" | "s3-get")) = args.get(1).map(String::as_str) {
         std::process::exit(s3::main(stage == "s3-get", &args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("scratch-put") {
+        std::process::exit(block_scratch::put_main(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("scratch-get") {
+        std::process::exit(block_scratch::get_main(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("http-get") {
         std::process::exit(s3::http_get_main(&args[2..]));
