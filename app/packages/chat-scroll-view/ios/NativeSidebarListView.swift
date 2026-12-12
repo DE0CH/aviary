@@ -133,7 +133,7 @@ public final class NativeSidebarListView: ExpoView, UICollectionViewDelegate {
       cv.dequeueConfiguredReusableCell(using: cellReg, for: idx, item: id)
     }
     dataSource.supplementaryViewProvider = { cv, _, idx in
-      cv.dequeueConfiguredReusableSupplementaryView(using: headerReg, for: idx)
+      cv.dequeueConfiguredReusableSupplementary(using: headerReg, for: idx)
     }
   }
 

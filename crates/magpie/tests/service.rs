@@ -64,6 +64,7 @@ fn token(t: &common::Tokens, c: Caller) -> &str {
         Caller::Gateway => &t.gateway,
         Caller::Hermit => &t.hermit,
         Caller::Admin => &t.admin,
+        Caller::Observer => &t.observer,
         other => panic!("magpie has no {other} caller"),
     }
 }

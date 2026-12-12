@@ -99,6 +99,7 @@ pub struct Tokens {
     pub gateway: String,
     pub hermit: String,
     pub admin: String,
+    pub observer: String,
 }
 
 impl Tokens {
@@ -109,6 +110,7 @@ impl Tokens {
             gateway: t("gateway"),
             hermit: t("hermit"),
             admin: t("admin"),
+            observer: t("observer"),
         }
     }
 
@@ -118,6 +120,7 @@ impl Tokens {
             (Caller::Gateway, vec![self.gateway.clone()]),
             (Caller::Hermit, vec![self.hermit.clone()]),
             (Caller::Admin, vec![self.admin.clone()]),
+            (Caller::Observer, vec![self.observer.clone()]),
         ])
         .unwrap()
     }

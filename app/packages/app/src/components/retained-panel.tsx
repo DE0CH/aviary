@@ -1,5 +1,5 @@
 import React, { createContext, memo, type ReactNode, useContext } from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 
 const RetainedPanelActiveContext = createContext(true);
 
@@ -42,8 +42,13 @@ export const RetainedPanel = memo(function RetainedPanel({
 }: RetainedPanelProps) {
   const visibleStyle = StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.root, style);
   const panelStyle = active
-    ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.active)
-    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.hidden);
+    ? Platform.OS === "ios"
+      ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.active)
+      : visibleStyle
+    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(
+        visibleStyle,
+        Platform.OS === "ios" ? styles.hiddenIos : styles.hiddenDefault,
+      );
 
   return (
     <RetainedPanelActivity active={active}>
@@ -69,8 +74,8 @@ const styles = StyleSheet.create({
     opacity: 1,
     zIndex: 1,
   },
-  // Zero-relayout overlay stacking: avoids Yoga full-tree relayout on conversation/panel switch.
-  hidden: {
+  // Zero-relayout overlay stacking on iOS: avoids Yoga full-tree relayout on conversation/panel switch.
+  hiddenIos: {
     position: "absolute",
     top: 0,
     right: 0,
@@ -78,5 +83,8 @@ const styles = StyleSheet.create({
     left: 0,
     opacity: 0,
     zIndex: -1,
+  },
+  hiddenDefault: {
+    display: "none",
   },
 });
