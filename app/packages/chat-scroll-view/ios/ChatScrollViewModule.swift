@@ -3,7 +3,6 @@ import UIKit
 
 public final class ChatScrollViewModule: Module {
   public func definition() -> ModuleDefinition {
-    FabricRecycleHiddenGuard.installOnce()
     Name("ChatScrollView")
 
     OnCreate {
