@@ -1,6 +1,6 @@
 {
-  "platforms": ["apple"],
-  "apple": {
+  "platforms": ["ios", "android"],
+  "ios": {
     "modules": [
       "ChatScrollViewModule",
       "NativeModelMenuButtonModule",
@@ -9,5 +9,8 @@
       "NativeSheetModule",
       "NativeContextMenuModule"
     ]
+  },
+  "android": {
+    "modules": ["expo.modules.chatscrollview.ChatScrollViewModule"]
   }
 }
