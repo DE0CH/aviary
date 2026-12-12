@@ -983,12 +983,8 @@ mod tests {
 
     #[test]
     fn selects_hardware_nic_over_virtual_dummy0() {
-        let entries = vec![
-            ("dummy0".into(), false),
-            ("eth0".into(), true),
-            ("lo".into(), false),
-            ("wg0".into(), false),
-        ];
+        let entries =
+            vec![("dummy0".into(), false), ("eth0".into(), true), ("lo".into(), false), ("wg0".into(), false)];
         assert_eq!(select_primary_nic(&entries).as_deref(), Some("eth0"));
         assert_eq!(select_primary_nic(&[("dummy0".into(), false), ("lo".into(), false)]), None);
     }
