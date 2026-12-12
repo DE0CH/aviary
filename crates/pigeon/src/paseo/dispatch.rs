@@ -1299,12 +1299,7 @@ impl Handler {
             answers_by_question(input);
         }
         match self.calls().answer_ask(id, ask, &response).await {
-            Ok(()) => {
-                self.reply(
-                    "agent_permission_resolved",
-                    &json!({"agentId": id.to_string(), "requestId": ask, "resolution": &response}),
-                );
-            }
+            Ok(()) => {}
             Err(e) if e.code() == Some(&ErrorCode::AlreadyResolved) => {
                 self.reply(
                     "agent_permission_resolved",

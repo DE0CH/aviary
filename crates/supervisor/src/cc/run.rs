@@ -3475,7 +3475,8 @@ impl Driver {
                 let st = lock(&self.st);
                 st.run == RunKind::Held
                     && st.live.as_ref().is_some_and(|g| {
-                        g.harness != Harness::Antigravity && (g.etag != st.etag || !g.runs(s.model.as_deref()))
+                        g.harness == Harness::Qwen
+                            || (g.harness == Harness::Claude && (g.etag != st.etag || !g.runs(s.model.as_deref())))
                     })
             };
             if supersede {

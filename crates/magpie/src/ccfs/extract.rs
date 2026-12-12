@@ -640,7 +640,7 @@ mod tests {
         let long_thinking = "t".repeat(TEXT_MIN + 1024);
         let agy = serde_json::json!({
             "type": "PLANNER_RESPONSE",
-            "step": 4,
+            "step_index": 4,
             "thinking": long_thinking,
             "content": long_reply,
             "extra": "x".repeat(TEXT_MIN + 512),
