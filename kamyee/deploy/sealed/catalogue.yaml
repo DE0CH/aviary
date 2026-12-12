@@ -1,5 +1,5 @@
-# SealedSecret made by infra/seal.py from the store `yyc` (map: infra/secrets.txt). Don't edit: re-seal.
-# cert: ../aviary/kamyee/cluster/sealed-secrets-talos.pem sha256:70db496254a0bdef
+# SealedSecret made by infra/seal.py from the store `work` (map: kamyee/secrets.txt). Don't edit: re-seal.
+# cert: kamyee/cluster/sealed-secrets-talos.pem sha256:70db496254a0bdef
 ---
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
@@ -8,7 +8,7 @@ metadata:
   namespace: kamyee-chat
 spec:
   encryptedData:
-    catalogue.json: AgCAri851SCWyTXlTqRZcWO6H6sgjXzQIIUCKCeIMl8pBJCU65JcOEMvp71Mu6XcUpaGmuwhNUjKrBbfVfYDggyc5h0zl4ZysdE6VbQ9kJ4tSiIcLYVbJa2JJvjNzKSYMcEw1gh5C54HPMtIxs6i139f2vVVXsYfB4o5vbA3nb3dNiSTea9xRX5yFykG/zerEIW4Je/SToyEtQikksPOP+IvEN+Si4v4EcE52YxHPek/7laiGvx8XpQLTvciwcDnnj1JsWMXKCmwXkpBBMCrzSBzQnfGhqvky84plE06ecUHpGrGqdUgJQS9+r7hTlvPxh/vj0ZPZ/I8nUbKpWzBDDeUHCYmiwm5Fm61OeyO5rIiCRdVLq5Xr+yNUPlhIISC+Q2AqzNNmiXLjN98ilVdvZx26TMydJotB0kFs1F8XbNoFgBlpD2ls43m19xkeG7Z3pRTglq1KRw2EuXoaZfE0nDTmOY9O/tiOyRFC/G2MIKBR0+GBdYxxgzu4WSN9CvhAXdaRxnmz9rk5e6W1IUsZmHVnCMDtftco69UvTdRcQ1uC5HA18RCko66A1pAUrrgtvBB/rCPTVzk8hhcRPATSvldpvoLEWO4pKOBEVHLwAP33VfHdYSDrh+lHmkE5DP2c5eg74OrlmbTkny71QZNI98qouz1Oy5myxOIBd+kaJuvVAYNgXSazyb0XwnOchQr0ht0lebhwVg8ItrnVm1lBQVqXjPizsKjmObGyYDx5nqZsxFbf6cDjA8ErBQnmpfJLTOCQWAdxRxLNjDT6/3eb6zDkstIbEw8hHr0zeMaEqWWqpcStB+f/2YUEojpwRv+r0g=
+    catalogue.json: AgAkHZBI/xTnIakFw54TdZI62/D3X4ZahFPBHsRHRHi8KTZ1sF2Fh89FXNyvjK283oqIxAcPgKMAm5zvdwR7yoDcjXRE8Ej2yySyR/XPdfGXTOWMNX1NS1ERLTlQJuTxPqVKs9HxWDnaWDu9BIW9yUicgZACmqa5wwE3jf+4rvzzST75bX+gTxoOQq3+NfeAgNCwx2HvyPHe0fCO5vRhYeX3xqp7UsCJ+z8p1OX/RCv+VscRf0qjfVkQqxH8YridOmw/8iQdQqfU025PxCrY+pf/dhLqpX7LAN5aHqXOqbln8hyJNzHh6ifxw9O5PqbK8Y8trJ901mDsyFyQ90jRhrFC2R4UrwIh1moURBncHnXxsfiXKSOzUmgCoxVqQTZTb1sI557z0tpRlhEH/Mf4xp6c1y8DjH3qjxGP4LeOt+9qTN1/bRrNUcShjsUEFy6ql6E1qWStJrdXW7Kxf4Pfm7F2grYhhKH1iRC7L7uMPK6rrGdhVdJwOKlOYZiTf59CqOo+5ZZr1rTT3KCp8+cbWPRBiQ+ZD0To1lTzHM/+hLsHH4M2vBRqfhQtSe9WlK/Iaz8HJ7paa1noghdX2+yfxw28SjcawsodgwRIvWlNDW2pntkqx8x8GTood27c+sZMNhAz430D/tSyLtRN9uKh8Vj5Z6i/FYfUq7TJdfIaUivE5FJgM8dPGyD9WBXPdZ6QIgK5dIF3G9I5bztJTW5SjwZbgTYa4xpnVMBokHwj7iJFDIDk1FglL9lTUedP8QTJmxfZIFC8/iBaI+f4JJfYAGnirAFIax597falJ5bgmNX65fg6Y9obn0td9p2S90MvXjc8eZ88Qmw/CsC8xayTUUN+tvqJDUly
   template:
     metadata:
       name: catalogue
