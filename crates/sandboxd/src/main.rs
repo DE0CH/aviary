@@ -378,7 +378,7 @@ fn cli_out(s: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if init::should_run(std::process::id(), &args) {
+    if init::should_run(&args) {
         init::main();
     }
     paths::init();

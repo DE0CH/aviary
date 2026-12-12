@@ -45,11 +45,10 @@ fn log(msg: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-/// Whether the process should run as PID 1 init (PID 1, `argv[0]` ends in `/init` or equals `init`, or `argv[1] == "--init"`).
-pub fn should_run(pid: u32, args: &[String]) -> bool {
-    if pid == 1 {
-        return true;
-    }
+/// Whether the process should run as PID 1 init (`argv[0]` ends in `/init` or equals `init`, or `argv[1] == "--init"`).
+/// Note: we intentionally do NOT key off `pid == 1`, because `sandboxd` also runs as PID 1 inside container images
+/// (e.g. the gateway pod `images/sandboxd`), where `argv[0]` is `/usr/local/bin/sandboxd`.
+pub fn should_run(args: &[String]) -> bool {
     if args.get(1).map(String::as_str) == Some("--init") {
         return true;
     }
@@ -891,12 +890,12 @@ mod tests {
 
     #[test]
     fn detects_init_invocation_modes() {
-        assert!(should_run(1, &["/usr/local/bin/sandboxd".into()]));
-        assert!(should_run(42, &["/sbin/init".into()]));
-        assert!(should_run(42, &["init".into()]));
-        assert!(should_run(42, &["/usr/local/bin/sandboxd".into(), "--init".into()]));
-        assert!(!should_run(42, &["/usr/local/bin/sandboxd".into()]));
-        assert!(!should_run(42, &["/usr/local/bin/sandboxd".into(), "--version".into()]));
+        assert!(should_run(&["/sbin/init".into()]));
+        assert!(should_run(&["init".into()]));
+        assert!(should_run(&["/usr/local/bin/sandboxd".into(), "--init".into()]));
+        // Container PID 1 gateway runs `/usr/local/bin/sandboxd` directly without `--init` and must NOT run host init.
+        assert!(!should_run(&["/usr/local/bin/sandboxd".into()]));
+        assert!(!should_run(&["/usr/local/bin/sandboxd".into(), "--version".into()]));
     }
 
     #[test]
