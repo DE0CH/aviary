@@ -277,6 +277,7 @@ impl Model {
             picked_model: None,
             picked_thinking: None,
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             admitted_harness: None,
             closed: None,
             pending_messages: Vec::new(),

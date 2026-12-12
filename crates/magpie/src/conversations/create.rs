@@ -165,9 +165,9 @@ async fn create_tx(
     let inserted = t
         .query_opt(
             "insert into conversations (id, person, create_key, title, created_at, activity_at, origin, picked_model,
-                                        picked_thinking, harness, picked_harness, name_source, project_id,
-                                        search_space_id)
-             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, $10, $11, $12)
+                                        picked_thinking, harness, picked_harness, picked_auth_source, name_source,
+                                        project_id, search_space_id)
+             values ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $9, $10, $11, $12, $13)
              on conflict (person, create_key) do nothing
              returning id",
             &[
@@ -180,6 +180,7 @@ async fn create_tx(
                 &model,
                 &req.thinking.as_deref().map(str::trim),
                 &req.harness.as_str(),
+                &req.auth_source.as_str(),
                 &name_source,
                 &req.project_id,
                 &search_space_id,

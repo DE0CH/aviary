@@ -546,11 +546,16 @@ pub async fn admit(tx: &Tx<'_>, conversation: Uuid, person: &Person, m: &SendReq
     let conv = tx
         .query_one(
             "select provider_session_id, name_source, title_attempts, picked_model, picked_thinking,
-                    picked_harness, harness, harness_sessions
+                    picked_harness, harness, harness_sessions, person, picked_auth_source
                from conversations where id = $1",
             &[&conversation],
         )
         .await?;
+    let picked_harness = magpie_api::Harness::parse(conv.get(5)).unwrap_or_default();
+    let person_email: String = conv.get(8);
+    let requested_auth = magpie_api::AuthSource::parse(conv.get(9)).unwrap_or_default();
+    let auth_source =
+        crate::accounts::resolve_for_turn(tx, conversation, &person_email, picked_harness, requested_auth).await?;
     tx.execute(
         "insert into turns (id, conversation_id, origin, state, client_message_id, user_seq, start_seq, created_at,
                             deadline, model)
@@ -582,7 +587,8 @@ pub async fn admit(tx: &Tx<'_>, conversation: Uuid, person: &Person, m: &SendReq
         answers: Vec::new(),
         model: conv.get(3),
         thinking: conv.get(4),
-        harness: magpie_api::Harness::parse(conv.get(5)).unwrap_or_default(),
+        harness: picked_harness,
+        auth_source,
         carry_over,
         continue_last: false,
     };

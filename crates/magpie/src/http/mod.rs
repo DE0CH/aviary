@@ -3,6 +3,8 @@
 
 // a handler's error is its answer: the route tables (magpie 16) list them
 #[allow(clippy::missing_errors_doc)]
+pub mod accounts;
+#[allow(clippy::missing_errors_doc)]
 pub mod admin;
 #[allow(clippy::missing_errors_doc)]
 pub mod blobs;

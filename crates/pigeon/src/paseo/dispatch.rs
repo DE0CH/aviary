@@ -829,6 +829,12 @@ impl Handler {
             Err(e) => return failed(e, None),
         };
         let (model, thinking, harness) = self.draft_pick(agent.and_then(|a| a.get("config"))).await;
+        let requested_auth = agent
+            .and_then(|a| a.get("config"))
+            .and_then(|c| str_field(c, "authSource"))
+            .and_then(magpie_api::AuthSource::parse)
+            .unwrap_or_default();
+        let auth_source = self.validated_auth_source(harness, requested_auth).await;
         let project_id = str_field(&self.m, "aviaryProjectId")
             .or_else(|| agent.and_then(|a| str_field(a, "aviaryProjectId")))
             .and_then(|s| Uuid::parse_str(s).ok());
@@ -837,6 +843,7 @@ impl Handler {
             project_id,
             thinking,
             harness,
+            auth_source,
             idempotency_key: key.clone(),
             message: SendRequest {
                 client_message_id,
@@ -1024,9 +1031,15 @@ impl Handler {
             Err(_) => return Some(self.locale().unreachable().to_owned()),
         };
         let keeps = current.as_ref().is_none_or(|l| levels_of(&models, &wanted).contains(l));
+        let harness = crate::http::harness_of(&models, &wanted);
+        let requested_auth = str_field(&self.m, "authSource")
+            .and_then(magpie_api::AuthSource::parse)
+            .unwrap_or_default();
+        let auth_source = self.validated_auth_source(harness, requested_auth).await;
         let req = RenameRequest {
-            // the model's harness goes with the pick: the conversation's next turn runs in it
-            harness: Some(crate::http::harness_of(&models, &wanted)),
+            // the model's harness and auth source go with the pick: the conversation's next turn runs in them
+            harness: Some(harness),
+            auth_source: Some(auth_source),
             model: Some(wanted),
             thinking: (!keeps).then(String::new),
             ..RenameRequest::default()
@@ -1035,6 +1048,31 @@ impl Handler {
             Ok(_) => None,
             Err(Fail::NotFound) => Some(strings::NOT_FOUND.to_owned()),
             Err(_) => Some(self.locale().unreachable().to_owned()),
+        }
+    }
+
+    async fn validated_auth_source(
+        &self,
+        harness: magpie_api::Harness,
+        requested: magpie_api::AuthSource,
+    ) -> magpie_api::AuthSource {
+        if requested.is_org() {
+            return magpie_api::AuthSource::Org;
+        }
+        let Some(provider) = magpie_api::accounts::OAuthProvider::for_harness(harness) else {
+            return magpie_api::AuthSource::Org;
+        };
+        let Ok(res) = self.calls().list_accounts().await else {
+            return magpie_api::AuthSource::Org;
+        };
+        if res
+            .accounts
+            .iter()
+            .any(|a| a.provider == provider && a.connected && a.show_in_model_selector)
+        {
+            magpie_api::AuthSource::Personal
+        } else {
+            magpie_api::AuthSource::Org
         }
     }
 
@@ -1299,12 +1337,7 @@ impl Handler {
             answers_by_question(input);
         }
         match self.calls().answer_ask(id, ask, &response).await {
-            Ok(()) => {
-                self.reply(
-                    "agent_permission_resolved",
-                    &json!({"agentId": id.to_string(), "requestId": ask, "resolution": &response}),
-                );
-            }
+            Ok(()) => {}
             Err(e) if e.code() == Some(&ErrorCode::AlreadyResolved) => {
                 self.reply(
                     "agent_permission_resolved",

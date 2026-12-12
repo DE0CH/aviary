@@ -245,10 +245,9 @@ COPY Dockerfile requirements.in requirements.txt apt-wrapper.sh docker-wrapper.s
 # Qwen Code's way), `ask` (a question for the person, blocking until the answer: every harness's way) and
 # `video-check` (whether the generation's model watches video and hears sound, asked of the model route). Last, so a
 # new commit rebuilds only this layer.
-COPY --from=dist --chmod=755 supervisor supervisor-keeper /usr/local/bin/
+COPY --from=dist --chmod=755 supervisor supervisor-keeper vault-secret /usr/local/bin/
 RUN ln -s supervisor /usr/local/bin/sandbox-secret && ln -s supervisor /usr/local/bin/send-file \
-    && ln -s supervisor /usr/local/bin/ask && ln -s supervisor /usr/local/bin/video-check \
-    && ln -s supervisor /usr/local/bin/vault-secret
+    && ln -s supervisor /usr/local/bin/ask && ln -s supervisor /usr/local/bin/video-check
 
 ARG REVISION=dev
 ARG VERSION=dev

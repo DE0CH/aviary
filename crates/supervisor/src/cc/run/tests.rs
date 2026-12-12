@@ -870,6 +870,7 @@ impl World {
             CommandBody::StartTurn(StartTurn {
                 continue_last: false,
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 carry_over: None,
                 text: text.into(),
                 files: vec![],
@@ -920,6 +921,7 @@ impl World {
                 answers: Vec::new(),
                 model: model.map(str::to_owned),
                 thinking: None,
+                auth_source: magpie_api::AuthSource::Org,
             }),
         );
         (id, seq)
@@ -962,6 +964,7 @@ impl World {
                 answers: Vec::new(),
                 model: model.map(str::to_owned),
                 thinking: None,
+                auth_source: magpie_api::AuthSource::Org,
             }),
         );
         (id, seq)
@@ -1402,6 +1405,7 @@ async fn a_carried_over_conversation_is_written_into_the_workspace_for_the_new_h
         CommandBody::StartTurn(StartTurn {
             continue_last: false,
             harness: Harness::Qwen,
+            auth_source: magpie_api::AuthSource::Org,
             carry_over: Some(magpie_api::sandbox::CarryOver {
                 from: Harness::Claude,
                 name: "earlier-41.md".into(),
@@ -1875,6 +1879,7 @@ async fn a_continuation_asks_the_harness_to_go_on_and_writes_no_message() {
                 answers: Vec::new(),
                 model: Some("vendor/video".into()),
                 thinking: None,
+                auth_source: magpie_api::AuthSource::Org,
             }),
         );
         id
@@ -2431,6 +2436,7 @@ async fn a_restart_replays_a_written_prompt_exactly_once() {
             let s = StartTurn {
                 continue_last: false,
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 carry_over: None,
                 text: "say:once".into(),
                 files: vec![],
@@ -3653,6 +3659,7 @@ async fn a_parked_turns_answer_resumes_it_in_this_sandbox() {
         CommandBody::StartTurn(StartTurn {
             continue_last: false,
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             carry_over: None,
             text: String::new(),
             files: vec![],
@@ -3894,6 +3901,7 @@ async fn claude_is_switched_to_the_conversations_thinking_level_before_the_turn(
             CommandBody::StartTurn(StartTurn {
                 continue_last: false,
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 carry_over: None,
                 text: text.into(),
                 files: vec![],
@@ -3971,6 +3979,7 @@ async fn qwen_code_is_switched_to_the_conversations_thinking_level_none_included
             CommandBody::StartTurn(StartTurn {
                 continue_last: false,
                 harness: magpie_api::Harness::Qwen,
+                auth_source: magpie_api::AuthSource::Org,
                 carry_over: None,
                 text: text.into(),
                 files: vec![],
@@ -4417,6 +4426,7 @@ async fn an_antigravity_acp_turn_handles_effort_steering_cancel_and_background_h
             answers: Vec::new(),
             model: Some("gemini-4-neon".into()),
             harness: Harness::Antigravity,
+            auth_source: magpie_api::AuthSource::Org,
             thinking: Some(thinking.into()),
             carry_over: None,
             continue_last: false,
@@ -4592,6 +4602,7 @@ async fn an_antigravity_acp_resume_ignores_replayed_history() {
             answers: Vec::new(),
             model: Some("gemini-4-neon".into()),
             harness: Harness::Antigravity,
+            auth_source: magpie_api::AuthSource::Org,
             thinking: Some("high".into()),
             carry_over: None,
             continue_last: false,

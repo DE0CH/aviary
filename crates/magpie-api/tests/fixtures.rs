@@ -224,6 +224,29 @@ fn check_route(id: &str, f: &serde_json::Value) {
             check::<NoQuery, Json<magpie_api::user_env::PutUserEnvRequest>, Json<magpie_api::user_env::UserEnv>>(id, f);
         }
         "hermit_user_env" => check::<NoQuery, NoBody, Json<magpie_api::user_env::UserEnv>>(id, f),
+        "list_accounts" => check::<NoQuery, NoBody, Json<magpie_api::accounts::AccountsResponse>>(id, f),
+        "upsert_account" => {
+            check::<
+                NoQuery,
+                Json<magpie_api::accounts::UpsertAccountRequest>,
+                Json<magpie_api::accounts::OAuthAccountSummary>,
+            >(id, f);
+        }
+        "update_account" => {
+            check::<
+                NoQuery,
+                Json<magpie_api::accounts::UpdateAccountRequest>,
+                Json<magpie_api::accounts::OAuthAccountSummary>,
+            >(id, f);
+        }
+        "delete_account" => check::<NoQuery, NoBody, Json<magpie_api::accounts::OAuthAccountSummary>>(id, f),
+        "sandbox_oauth_token" => {
+            check::<
+                Json<magpie_api::accounts::SandboxOAuthTokenQuery>,
+                NoBody,
+                Json<magpie_api::accounts::SandboxOAuthToken>,
+            >(id, f);
+        }
         other => panic!("no typed check for route {other}"),
     }
 }

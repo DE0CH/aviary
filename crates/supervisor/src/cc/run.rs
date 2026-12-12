@@ -283,6 +283,8 @@ struct Gen {
     etag: String,
     /// The model it runs (`ANTHROPIC_MODEL`): the conversation's picked model, else the models route's default.
     model: String,
+    /// Credential source active for this generation (`org` or `personal`).
+    auth_source: magpie_api::AuthSource,
     /// Whether that is a picked model (`start_turn.model`) rather than the route's default.
     picked: bool,
     /// The thinking level it was last switched to ([`Driver::apply_thinking`]).
@@ -565,6 +567,8 @@ struct St {
     model: Option<String>,
     /// The thinking level the conversation's person picked, as the last `start_turn` said (`None`: model default).
     thinking: Option<String>,
+    /// Credential source for the current turn (`org` or `personal` BYOA OAuth).
+    auth_source: magpie_api::AuthSource,
     /// The release reason, once a forced release ends the turn.
     release: Option<String>,
     logged_types: HashSet<String>,
@@ -610,6 +614,7 @@ impl St {
             etag: String::new(),
             model: None,
             thinking: None,
+            auth_source: magpie_api::AuthSource::Org,
             release: None,
             logged_types: HashSet::new(),
             msg_seq: 0,
@@ -2571,7 +2576,28 @@ impl Driver {
         } else {
             None
         };
-        let env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
+        let requested_auth = lock(&self.st).auth_source;
+        let mut env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
+        let mut active_auth = magpie_api::AuthSource::Org;
+        if requested_auth == magpie_api::AuthSource::Personal
+            && let Some(provider) = magpie_api::accounts::OAuthProvider::for_harness(session.harness)
+        {
+            match self.reporter.calls().sandbox_oauth_token(provider.as_str()).await {
+                Ok(tok) => {
+                    env.push("AVIARY_AUTH_SOURCE=personal".to_owned());
+                    env.push(format!("AVIARY_PERSONAL_OAUTH_TOKEN={}", tok.token));
+                    env.push(format!("AVIARY_PERSONAL_OAUTH_EMAIL={}", tok.email));
+                    active_auth = magpie_api::AuthSource::Personal;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        error = %e,
+                        "personal oauth token unavailable; falling back to org auth"
+                    );
+                }
+            }
+        }
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
         if !descriptor.claude.personal_skills.is_empty() {
@@ -2633,7 +2659,8 @@ impl Driver {
                     launch::ASK_COMMAND
                 )
             };
-            let use_gemini_api = launch::antigravity_uses_gateway(&models.default);
+            let use_gemini_api =
+                active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
                 managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)
             })
@@ -2688,6 +2715,7 @@ impl Driver {
                 // what the managed files hold now (written at attach and at each start's step 1)
                 etag: st.etag.clone(),
                 model: models.default.clone(),
+                auth_source: active_auth,
                 picked,
                 thinking: Thinking::Unknown,
                 commands: None,
@@ -3475,7 +3503,8 @@ impl Driver {
                 let st = lock(&self.st);
                 st.run == RunKind::Held
                     && st.live.as_ref().is_some_and(|g| {
-                        g.harness != Harness::Antigravity && (g.etag != st.etag || !g.runs(s.model.as_deref()))
+                        g.harness == Harness::Qwen
+                            || (g.harness == Harness::Claude && (g.etag != st.etag || !g.runs(s.model.as_deref())))
                     })
             };
             if supersede {
@@ -3486,11 +3515,13 @@ impl Driver {
             // conversation on a new one; so does one on another model that it cannot be switched to in place
             // ([`Driver::apply_model`] switches the others once the generation is there). While a turn or
             // background tasks run, the generation stays: the change waits for the next turn that finds it free.
-            let (free, stale, other, live_antigravity_gw) = self.with(Change::State, |st, _| {
+            let (free, stale, auth_changed, other, live_antigravity_gw) = self.with(Change::State, |st, _| {
                 st.model.clone_from(&s.model);
                 st.thinking.clone_from(&s.thinking);
+                st.auth_source = s.auth_source;
                 let free = st.turn.is_none() && st.tracker.is_empty();
                 let stale = st.live.as_ref().is_some_and(|g| g.etag != st.etag);
+                let auth_changed = st.live.as_ref().is_some_and(|g| g.auth_source != st.auth_source);
                 let other = st
                     .live
                     .as_ref()
@@ -3501,9 +3532,9 @@ impl Driver {
                     .as_ref()
                     .filter(|g| g.harness == Harness::Antigravity && launch::antigravity_uses_gateway(&g.model))
                     .map(|g| (g.model.clone(), g.thinking.clone()));
-                (free, stale, other, live_antigravity_gw)
+                (free, stale, auth_changed, other, live_antigravity_gw)
             });
-            let mut end = free && stale;
+            let mut end = free && (stale || auth_changed);
             if free
                 && !end
                 && let Some((harness, current)) = other
@@ -4468,6 +4499,7 @@ impl Driver {
                         g.etag.clone()
                     },
                     model: g.model.clone(),
+                    auth_source: magpie_api::AuthSource::Org,
                     picked: g.picked,
                     thinking: Thinking::Unknown,
                     commands: None,

@@ -41,19 +41,22 @@ pub enum Caller {
     Tools,
     /// the external monitor reading hermit's ops snapshot.
     Monitor,
+    /// a read-only observer service (e.g., lobster, transcript-search, session-tail) reading magpie's Surface B.
+    Observer,
     /// an operator's tooling (runbooks, Claude).
     Admin,
 }
 
 impl Caller {
     /// Every caller.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Pigeon,
         Self::Magpie,
         Self::Hermit,
         Self::Gateway,
         Self::Tools,
         Self::Monitor,
+        Self::Observer,
         Self::Admin,
     ];
 
@@ -67,6 +70,7 @@ impl Caller {
             Self::Gateway => "GATEWAY",
             Self::Tools => "TOOLS",
             Self::Monitor => "MONITOR",
+            Self::Observer => "OBSERVER",
             Self::Admin => "ADMIN",
         }
     }
@@ -81,6 +85,7 @@ impl Caller {
             Self::Gateway => "gateway",
             Self::Tools => "tools",
             Self::Monitor => "monitor",
+            Self::Observer => "observer",
             Self::Admin => "admin",
         }
     }
@@ -151,8 +156,25 @@ impl Callers {
     /// When `callers` names a caller twice: a programming error, which each service's tests catch.
     #[must_use]
     pub fn from_env(callee: &str, callers: &[Caller]) -> Self {
+        Self::from_env_with_optional(callee, callers, &[])
+    }
+
+    /// Like [`Self::from_env`], plus optional callers admitted only when `<CALLEE>_ACCEPT_<CALLER>` is set.
+    ///
+    /// # Panics
+    /// When `required` or `optional` names a caller twice or shares a token across callers.
+    #[must_use]
+    pub fn from_env_with_optional(callee: &str, required: &[Caller], optional: &[Caller]) -> Self {
         let var = |c: Caller| format!("{callee}_ACCEPT_{}", c.env_name());
-        let lists = callers.iter().map(|c| (*c, env::required_list(&var(*c))));
+        let mut lists: Vec<(Caller, Vec<String>)> =
+            required.iter().map(|c| (*c, env::required_list(&var(*c)))).collect();
+        for c in optional {
+            match env::try_required_list(&var(*c)) {
+                Ok(tokens) => lists.push((*c, tokens)),
+                Err(env::EnvError::Missing(_)) => {}
+                Err(e) => env::abort_start("invalid env", e.name(), e.reason()),
+            }
+        }
         // required_list already refused empty lists and items
         match Self::new(lists) {
             Ok(callers) => callers,

@@ -86,6 +86,7 @@ impl World {
             .person(ALICE)
             .create_conversation(&CreateRequest {
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 model: None,
                 thinking: None,
                 idempotency_key: key.clone(),
@@ -2271,6 +2272,7 @@ async fn a_create_with_a_first_message_admits_one_first_turn() {
     let w = World::new("turn_create", None).await;
     let req = CreateRequest {
         harness: magpie_api::Harness::default(),
+        auth_source: magpie_api::AuthSource::Org,
         model: None,
         thinking: None,
         idempotency_key: "draft-7f3a".into(),
@@ -2313,6 +2315,7 @@ async fn a_create_with_a_first_message_admits_one_first_turn() {
         let client = w.a.pigeon();
         let req = CreateRequest {
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             model: None,
             thinking: None,
             idempotency_key: "draft-race".into(),
@@ -3928,6 +3931,7 @@ async fn a_turns_start_carries_the_conversations_picked_thinking_level() {
         idempotency_key: "draft-pick".into(),
         message: msg("draft-pick:initial-message", "hi"),
         harness: magpie_api::Harness::default(),
+        auth_source: magpie_api::AuthSource::Org,
         project_id: None,
     };
     let made =
@@ -3973,6 +3977,7 @@ async fn qwen_conversation(w: &World) -> Uuid {
         .person(ALICE)
         .create_conversation(&CreateRequest {
             harness: magpie_api::Harness::Qwen,
+            auth_source: magpie_api::AuthSource::Org,
             model: Some("vendor/video".into()),
             thinking: None,
             idempotency_key: key.clone(),

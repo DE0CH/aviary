@@ -256,6 +256,9 @@ pub fn agent_snapshot(c: &Conversation, v: &View<'_>) -> Value {
         "attentionReason": attention.map(|_| "permission"),
         "attentionTimestamp": attention.map(|a| a.created_at),
     });
+    if !c.auth_source.is_org() {
+        snapshot["authSource"] = json!(c.auth_source.as_str());
+    }
     // the app's context meter: the tokens of the conversation's last model call, of the window Claude Code runs its
     // model at (known once a turn has ended; the meter shows nothing before)
     if let (Some(used), Some(window)) = (c.context_tokens, c.context_window) {

@@ -1451,6 +1451,67 @@ impl Server for FixtureServer {
         self.received("hermit_user_env", &ctx, &json!({"person": person}), None, None);
         self.answer_json("hermit_user_env")
     }
+
+    async fn list_accounts(&self, ctx: Ctx) -> Result<magpie_api::accounts::AccountsResponse, ApiError> {
+        self.received("list_accounts", &ctx, &json!({}), None, None);
+        self.answer_json("list_accounts")
+    }
+
+    async fn upsert_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpsertAccountRequest,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        self.received(
+            "upsert_account",
+            &ctx,
+            &json!({"provider": provider}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("upsert_account")
+    }
+
+    async fn update_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+        body: magpie_api::accounts::UpdateAccountRequest,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        self.received(
+            "update_account",
+            &ctx,
+            &json!({"provider": provider}),
+            None,
+            Some(serde_json::to_value(&body).unwrap()),
+        );
+        self.answer_json("update_account")
+    }
+
+    async fn delete_account(
+        &self,
+        ctx: Ctx,
+        provider: String,
+    ) -> Result<magpie_api::accounts::OAuthAccountSummary, ApiError> {
+        self.received("delete_account", &ctx, &json!({"provider": provider}), None, None);
+        self.answer_json("delete_account")
+    }
+
+    async fn sandbox_oauth_token(
+        &self,
+        ctx: Ctx,
+        query: magpie_api::accounts::SandboxOAuthTokenQuery,
+    ) -> Result<magpie_api::accounts::SandboxOAuthToken, ApiError> {
+        self.received(
+            "sandbox_oauth_token",
+            &ctx,
+            &json!({}),
+            Some(serde_json::to_value(&query).unwrap()),
+            None,
+        );
+        self.answer_json("sandbox_oauth_token")
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2133,6 +2194,37 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
         "hermit_user_env" => c
             .service(None)
             .hermit_user_env(&param_str(&f, "person"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "list_accounts" => c
+            .person(PERSON)
+            .list_accounts()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upsert_account" => c
+            .person(PERSON)
+            .upsert_account(
+                &param_str(&f, "provider"),
+                &request::<magpie_api::accounts::UpsertAccountRequest>(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "update_account" => c
+            .person(PERSON)
+            .update_account(
+                &param_str(&f, "provider"),
+                &request::<magpie_api::accounts::UpdateAccountRequest>(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "delete_account" => c
+            .person(PERSON)
+            .delete_account(&param_str(&f, "provider"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_oauth_token" => c
+            .sandbox(None)
+            .sandbox_oauth_token(&query::<magpie_api::accounts::SandboxOAuthTokenQuery>(&f).provider)
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),

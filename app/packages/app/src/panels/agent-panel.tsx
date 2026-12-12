@@ -1659,7 +1659,7 @@ function ActiveAgentComposer({
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
-        blurOnSubmit={isNative}
+        blurOnSubmit={false}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
         onChangeText={agentInputDraft.editText}

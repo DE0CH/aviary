@@ -1,0 +1,29 @@
+{
+  "route": "update_account",
+  "params": {
+    "provider": "google"
+  },
+  "request": {
+    "showInModelSelector": false
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "provider": "google",
+        "connected": true,
+        "email": "tony.leung@gmail.com",
+        "plan": "Google AI Ultra",
+        "showInModelSelector": false,
+        "connectedAt": "2026-12-11T08:00:00.000Z"
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "account not connected"
+      }
+    }
+  ]
+}

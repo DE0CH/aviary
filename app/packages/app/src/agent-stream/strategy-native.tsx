@@ -400,14 +400,39 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     ));
   }, [liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
 
+  // Progressive tail-first cold mount: render only the bottom 15 history rows on Frame 1 of a cold
+  // conversation switch so the drawer/navigation animation stays 60/120fps, then hydrate older rows
+  // in chunks of 20 across idle frames while ChatScrollView's prepend anchor keeps scroll steady.
+  const INITIAL_TAIL_ROWS = 15;
+  const HYDRATE_CHUNK_ROWS = 20;
+  const [hydratedTailCount, setHydratedTailCount] = useState<number>(INITIAL_TAIL_ROWS);
+  const hydratedAgentRef = useRef<string | undefined>(agentId);
+  if (hydratedAgentRef.current !== agentId) {
+    hydratedAgentRef.current = agentId;
+    if (hydratedTailCount !== INITIAL_TAIL_ROWS) {
+      setHydratedTailCount(INITIAL_TAIL_ROWS);
+    }
+  }
+  useEffect(() => {
+    if (hydratedTailCount >= historyRows.length) return undefined;
+    const raf = requestAnimationFrame(() => {
+      setHydratedTailCount((prev) => Math.min(historyRows.length, prev + HYDRATE_CHUNK_ROWS));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [agentId, historyRows.length, hydratedTailCount]);
+
+  const visibleHistoryStart = Math.max(0, historyRows.length - hydratedTailCount);
   const renderedHistoryRows = useMemo(
     () =>
-      historyRows.map((item, index) => (
-        <View key={item.id} collapsable={false}>
-          {renderHistoryMountedRow(item, index, historyItems)}
-        </View>
-      )),
-    [historyItems, historyRows, renderHistoryMountedRow],
+      historyRows.slice(visibleHistoryStart).map((item, sliceIdx) => {
+        const index = visibleHistoryStart + sliceIdx;
+        return (
+          <View key={item.id} collapsable={false}>
+            {renderHistoryMountedRow(item, index, historyItems)}
+          </View>
+        );
+      }),
+    [historyItems, historyRows, renderHistoryMountedRow, visibleHistoryStart],
   );
 
   const allRows = useMemo(

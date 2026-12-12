@@ -1,0 +1,23 @@
+{
+  "route": "sandbox_oauth_token",
+  "query": {
+    "provider": "google"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "body": {
+        "provider": "google",
+        "email": "tony.leung@gmail.com",
+        "token": "1//test-refresh-token"
+      }
+    },
+    {
+      "status": 404,
+      "body": {
+        "code": "not_found",
+        "message": "no personal account connected"
+      }
+    }
+  ]
+}

@@ -166,6 +166,12 @@ pub const USER_ENV_REVISIONS: &str = "/v1/user-env/revisions";
 pub const USER_ENV_REVERT: &str = "/v1/user-env/revert";
 /// `GET` a person's personal environment (hermit, for sandbox descriptors).
 pub const HERMIT_USER_ENV: &str = "/v1/hermit/persons/{person}/user-env";
+/// `GET` the caller's connected personal OAuth (BYOA) accounts.
+pub const ACCOUNTS: &str = "/v1/accounts";
+/// `PUT`, `PATCH`, `DELETE` a personal OAuth (BYOA) provider connection.
+pub const ACCOUNT: &str = "/v1/accounts/{provider}";
+/// `GET` the owning person's decrypted personal OAuth token from inside a sandbox.
+pub const SANDBOX_OAUTH_TOKEN: &str = "/v1/sandbox/oauth-token";
 /// `GET` messages of another conversation in the sandbox's project.
 pub const SANDBOX_PROJECT_MESSAGES: &str = "/v1/sandbox/project/conversations/{otherId}/messages";
 /// `PUT` a teed upload's old asset path (the legacy-path set, until A7: [`crate::legacy`]).
@@ -292,6 +298,8 @@ pub const ADMIN_TIMELINE: &str = "/v1/admin/conversations/{id}/timeline";
 pub const ADMIN_TRANSCRIPT: &str = "/v1/admin/conversations/{id}/transcript";
 
 const PIGEON: &[Caller] = &[Caller::Pigeon];
+/// Surface B read-only routes: pigeon or a read-only Observer service (lobster, transcript-search, session-tail).
+const PIGEON_OBSERVER: &[Caller] = &[Caller::Pigeon, Caller::Observer];
 const GATEWAY: &[Caller] = &[Caller::Gateway];
 const HERMIT: &[Caller] = &[Caller::Hermit];
 const OPS: &[Caller] = &[Caller::Hermit, Caller::Admin];
@@ -368,11 +376,41 @@ const fn service(
 
 use Method::{Delete, Get, Patch, Post, Put};
 
+const fn person_read(id: &'static str, m: &'static str, path: &'static str, ok: &'static [u16]) -> Route {
+    Route {
+        id,
+        m: Some(m),
+        method: Get,
+        path,
+        callers: PIGEON_OBSERVER,
+        ok,
+        person: true,
+        lease: false,
+        admin: false,
+        surface: Surface::Person,
+    }
+}
+
+const fn pigeon_extra_read(id: &'static str, path: &'static str, ok: &'static [u16]) -> Route {
+    Route {
+        id,
+        m: None,
+        method: Get,
+        path,
+        callers: PIGEON_OBSERVER,
+        ok,
+        person: true,
+        lease: false,
+        admin: false,
+        surface: Surface::Person,
+    }
+}
+
 /// Every route magpie serves (magpie 16.1-16.4). Health is on :9090 and not part of this contract.
 pub const ROUTES: &[Route] = &[
-    // 16.1 pigeon
-    person("list_conversations", "M1", Get, CONVERSATIONS, &[200]),
-    person("get_conversation", "M2", Get, CONVERSATION, &[200]),
+    // 16.1 pigeon (+ Surface B read-only Observer on read endpoints)
+    person_read("list_conversations", "M1", CONVERSATIONS, &[200]),
+    person_read("get_conversation", "M2", CONVERSATION, &[200]),
     person("create_conversation", "M3", Post, CONVERSATIONS, &[201, 200]),
     person("get_creation", "M4", Get, CREATION, &[200]),
     person("rename_conversation", "M5", Patch, CONVERSATION, &[200]),
@@ -382,17 +420,17 @@ pub const ROUTES: &[Route] = &[
     person("send_turn", "M7", Post, TURNS, &[202, 200]),
     person("cancel_turn", "M8", Post, CANCEL, &[202]),
     pigeon_extra("wake_conversation", Post, CONVERSATION_WAKE, &[202]),
-    person("timeline", "M9", Get, TIMELINE, &[200]),
-    pigeon_extra("live", Get, LIVE, &[200, 204]),
+    person_read("timeline", "M9", TIMELINE, &[200]),
+    pigeon_extra_read("live", LIVE, &[200, 204]),
     person("prompts", "M10", Get, PROMPTS, &[200]),
     pigeon_extra("search", Get, SEARCH, &[200]),
     pigeon_extra("conversation_search", Post, CONVERSATION_SEARCH, &[200]),
-    pigeon_extra("transcript", Get, TRANSCRIPT, &[200]),
+    pigeon_extra_read("transcript", TRANSCRIPT, &[200]),
     person("answer_ask", "M11", Post, ASK_ANSWER, &[202]),
-    person("changes", "M12", Get, CHANGES, &[200]),
+    person_read("changes", "M12", CHANGES, &[200]),
     person("upload", "M13", Post, UPLOADS, &[201]),
-    person("files_raw", "M14", Get, FILES_RAW, &[200, 206]),
-    pigeon_extra("files_panel", Get, FILES, &[200]),
+    person_read("files_raw", "M14", FILES_RAW, &[200, 206]),
+    pigeon_extra_read("files_panel", FILES, &[200]),
     pigeon_extra("conversation_schedules", Get, CONVERSATION_SCHEDULES, &[200]),
     pigeon_extra("conversation_commands", Get, CONVERSATION_COMMANDS, &[200]),
     pigeon_extra("withdraw_pending", Delete, CONVERSATION_PENDING, &[200]),
@@ -506,11 +544,17 @@ pub const ROUTES: &[Route] = &[
     sandbox("sandbox_project_messages", Get, SANDBOX_PROJECT_MESSAGES, &[200], false),
     sandbox("sandbox_get_user_env", Get, SANDBOX_USER_ENV, &[200], false),
     sandbox("sandbox_put_user_env", Put, SANDBOX_USER_ENV, &[200], false),
+    sandbox("sandbox_oauth_token", Get, SANDBOX_OAUTH_TOKEN, &[200], false),
     // personal environment (person)
     pigeon_extra("get_user_env", Get, USER_ENV, &[200]),
     pigeon_extra("put_user_env", Put, USER_ENV, &[200]),
     pigeon_extra("list_user_env_revisions", Get, USER_ENV_REVISIONS, &[200]),
     pigeon_extra("revert_user_env", Post, USER_ENV_REVERT, &[200]),
+    // personal OAuth (BYOA) accounts
+    pigeon_extra("list_accounts", Get, ACCOUNTS, &[200]),
+    pigeon_extra("upsert_account", Put, ACCOUNT, &[200]),
+    pigeon_extra("update_account", Patch, ACCOUNT, &[200]),
+    pigeon_extra("delete_account", Delete, ACCOUNT, &[200]),
     // 16.3 hermit
     service("person_purge", Post, HERMIT_PERSON_PURGE, HERMIT, &[202], false),
     service("hermit_user_env", Get, HERMIT_USER_ENV, HERMIT, &[200], false),
@@ -715,7 +759,7 @@ mod tests {
                 assert!(r.path.starts_with("/v1/sandbox/"), "{}", r.id);
             }
         }
-        assert_eq!(ROUTES.len(), 129);
+        assert_eq!(ROUTES.len(), 134);
     }
 
     #[test]
@@ -744,5 +788,42 @@ mod tests {
         assert_eq!(fill(CREATION, &["draft 7f3a/x"]), "/v1/creations/draft%207f3a%2Fx");
         assert_eq!(decode_percent("Q3%20report%E6%96%B0.pdf"), "Q3 report新.pdf");
         assert_eq!(decode_percent("100%"), "100%");
+    }
+
+    #[test]
+    fn observer_routes_are_strictly_readonly_person_gets() {
+        let mut observer_ids: Vec<&str> = Vec::new();
+        for r in ROUTES {
+            if r.callers.contains(&Caller::Observer) {
+                assert_eq!(
+                    r.method,
+                    Method::Get,
+                    "Caller::Observer must only have GET routes, got {} {}",
+                    r.method.as_str(),
+                    r.id
+                );
+                assert_eq!(
+                    r.surface,
+                    Surface::Person,
+                    "Caller::Observer must only be on Surface::Person, got {}",
+                    r.id
+                );
+                assert!(r.person, "Caller::Observer route {} must require Aviary-Person", r.id);
+                assert!(!r.admin, "Caller::Observer route {} must not be admin", r.id);
+                assert!(!r.lease, "Caller::Observer route {} must not require lease", r.id);
+                observer_ids.push(r.id);
+            }
+        }
+        assert!(!observer_ids.is_empty(), "expected observer routes");
+        // Verify no mutation routes are granted to Observer.
+        for forbidden in [
+            "create_conversation",
+            "send_turn",
+            "cancel_turn",
+            "delete_conversation",
+            "answer_ask",
+        ] {
+            assert!(!observer_ids.contains(&forbidden));
+        }
     }
 }

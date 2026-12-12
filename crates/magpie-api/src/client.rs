@@ -17,6 +17,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use crate::accounts::{
+    AccountsResponse, OAuthAccountSummary, SandboxOAuthToken, SandboxOAuthTokenQuery, UpdateAccountRequest,
+    UpsertAccountRequest,
+};
 use crate::changes::{ChangesQuery, ChangesResponse};
 use crate::conversations::{Conversation, CreateRequest, CreateResponse, ListQuery, ListResponse, RenameRequest};
 use crate::errors::{ErrorCode, Refusal};
@@ -1076,6 +1080,36 @@ impl PersonCalls<'_> {
     pub async fn revert_user_env(&self, req: &RevertUserEnvRequest) -> Result<UserEnv, ClientError> {
         self.send_json("revert_user_env", &[], req).await
     }
+
+    /// Lists the person's connected personal OAuth (BYOA) accounts.
+    pub async fn list_accounts(&self) -> Result<AccountsResponse, ClientError> {
+        self.get("list_accounts", &[], NO_QUERY).await
+    }
+
+    /// Connects or updates a personal OAuth (BYOA) provider account.
+    pub async fn upsert_account(
+        &self,
+        provider: &str,
+        req: &UpsertAccountRequest,
+    ) -> Result<OAuthAccountSummary, ClientError> {
+        self.send_json("upsert_account", &[provider], req).await
+    }
+
+    /// Updates visibility of a connected personal OAuth provider in the model selector.
+    pub async fn update_account(
+        &self,
+        provider: &str,
+        req: &UpdateAccountRequest,
+    ) -> Result<OAuthAccountSummary, ClientError> {
+        self.send_json("update_account", &[provider], req).await
+    }
+
+    /// Disconnects a personal OAuth (BYOA) provider and falls back affected conversations to org auth.
+    pub async fn delete_account(&self, provider: &str) -> Result<OAuthAccountSummary, ClientError> {
+        self.client
+            .exec_json(&self.scope, route("delete_account"), &[provider], NO_QUERY, Body::None)
+            .await
+    }
 }
 
 /// The supervisor's calls (16.2). Made by [`Client::sandbox`]; every state change carries the lease.
@@ -1406,6 +1440,16 @@ impl SandboxCalls<'_> {
     pub async fn sandbox_put_user_env(&self, req: &PutUserEnvRequest) -> Result<UserEnv, ClientError> {
         self.client
             .exec_json(&self.scope, route("sandbox_put_user_env"), &[], NO_QUERY, json(req)?)
+            .await
+    }
+
+    /// Fetches the owning person's decrypted personal OAuth token for `provider` (scoped strictly to the sandbox's owner).
+    pub async fn sandbox_oauth_token(&self, provider: &str) -> Result<SandboxOAuthToken, ClientError> {
+        let q = SandboxOAuthTokenQuery {
+            provider: provider.to_owned(),
+        };
+        self.client
+            .exec_json(&self.scope, route("sandbox_oauth_token"), &[], Some(&q), Body::None)
             .await
     }
 }

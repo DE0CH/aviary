@@ -275,6 +275,7 @@ impl Poller {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn change(&mut self, conns: &[Arc<Conn>], ch: &Change, view: &View<'_>) {
         let c = ch.conversation_id;
         match &ch.body {

@@ -423,6 +423,10 @@ enum ApiRoute {
     UserEnvRevisions,
     /// `POST` [`compat::USER_ENV_REVERT`].
     UserEnvRevert,
+    /// `GET` [`compat::ACCOUNTS`].
+    Accounts,
+    /// `PUT`, `PATCH`, `DELETE` `<accounts>/{provider}`.
+    Account(String),
     Unknown,
 }
 
@@ -443,6 +447,7 @@ impl ApiRoute {
             p if p == compat::USER_ENV && (get || *method == Method::PUT) => return Self::UserEnv,
             p if p == compat::USER_ENV_REVISIONS && get => return Self::UserEnvRevisions,
             p if p == compat::USER_ENV_REVERT && post => return Self::UserEnvRevert,
+            p if p == compat::ACCOUNTS && get => return Self::Accounts,
             p if p == compat::PROJECTS && (get || post) => return Self::Projects,
             "/api/providers/claude/models" if get => return Self::Models,
             "/api/assets/files" if post => return Self::Upload,
@@ -620,6 +625,13 @@ impl ApiRoute {
                 return Self::ProjectShare(rest.to_owned());
             }
         }
+        if let Some(provider) = path.strip_prefix(compat::ACCOUNTS_PREFIX)
+            && !provider.is_empty()
+            && !provider.contains('/')
+            && (*method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE)
+        {
+            return Self::Account(provider.to_owned());
+        }
         Self::Unknown
     }
 
@@ -634,6 +646,8 @@ impl ApiRoute {
             Self::UserEnv => "user_env",
             Self::UserEnvRevisions => "user_env_revisions",
             Self::UserEnvRevert => "user_env_revert",
+            Self::Accounts => "accounts",
+            Self::Account(_) => "account",
             Self::Models => "models",
             Self::Upload => "upload",
             Self::FilesRaw(_) => "files_raw",
@@ -858,6 +872,8 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::UserEnv => user_env(app, &parts.method, body, &id).await,
         ApiRoute::UserEnvRevisions => user_env_revisions(app, query.as_deref(), &id).await,
         ApiRoute::UserEnvRevert => user_env_revert(app, body, &id).await,
+        ApiRoute::Accounts => accounts_list(app, &id).await,
+        ApiRoute::Account(provider) => account_mutate(app, &parts.method, &provider, body, &id).await,
         ApiRoute::Models => models(app, id.subject()).await,
         ApiRoute::Upload => uploads::upload(app, Request::from_parts(parts, body), &id).await,
         ApiRoute::UploadSessions => uploads::tus_create(app, &parts, &id).await,
@@ -1170,6 +1186,89 @@ async fn user_env_revert(app: &App, body: Body, id: &Identity) -> Response {
     match calls.revert_user_env(&req).await {
         Ok(env) => json(StatusCode::OK, &json!(env)),
         Err(e) => user_env_err(e),
+    }
+}
+
+fn accounts_err(e: magpie_api::client::ClientError) -> Response {
+    match e {
+        magpie_api::client::ClientError::Api(r) => api_error(
+            StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_REQUEST),
+            &r.code.to_string(),
+            &r.message,
+        ),
+        other => {
+            tracing::warn!(error = %other, "accounts: magpie failed");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "UNAVAILABLE",
+                "Could not load or update connected accounts.",
+            )
+        }
+    }
+}
+
+async fn accounts_list(app: &App, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to manage accounts.");
+    };
+    let accounts = match calls.list_accounts().await {
+        Ok(res) => res.accounts,
+        Err(e) => return accounts_err(e),
+    };
+    let org_models = models_for(app, id.subject().unwrap_or(""))
+        .await
+        .and_then(|v| v.get("OPTIONS").cloned())
+        .unwrap_or_else(|| json!([]));
+    json(
+        StatusCode::OK,
+        &json!({
+            "accounts": accounts,
+            "orgName": app.0.identity.product_name(),
+            "orgModels": org_models,
+        }),
+    )
+}
+
+async fn account_mutate(app: &App, method: &Method, provider: &str, body: Body, id: &Identity) -> Response {
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to manage accounts.");
+    };
+    if *method == Method::DELETE {
+        return match calls.delete_account(provider).await {
+            Ok(summary) => json(StatusCode::OK, &json!(summary)),
+            Err(e) => accounts_err(e),
+        };
+    }
+    let Some(bytes) = small_body(body, 32 * 1024).await else {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "BODY_TOO_LARGE",
+            "Account payload is too large.",
+        );
+    };
+    if *method == Method::PATCH {
+        let Ok(req) = serde_json::from_slice::<magpie_api::accounts::UpdateAccountRequest>(&bytes) else {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                "Invalid account update payload.",
+            );
+        };
+        return match calls.update_account(provider, &req).await {
+            Ok(summary) => json(StatusCode::OK, &json!(summary)),
+            Err(e) => accounts_err(e),
+        };
+    }
+    let Ok(req) = serde_json::from_slice::<magpie_api::accounts::UpsertAccountRequest>(&bytes) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Invalid account connect payload.",
+        );
+    };
+    match calls.upsert_account(provider, &req).await {
+        Ok(summary) => json(StatusCode::OK, &json!(summary)),
+        Err(e) => accounts_err(e),
     }
 }
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::AuthSource;
 use crate::Harness;
 use crate::Timestamp;
 use crate::errors::ErrorInfo;
@@ -68,6 +69,9 @@ pub struct Conversation {
     /// Claude Code while none was picked.
     #[serde(default, skip_serializing_if = "Harness::is_default")]
     pub harness: Harness,
+    /// Credential source for the picked model (`"org"` default or `"personal"` BYOA OAuth).
+    #[serde(default, skip_serializing_if = "AuthSource::is_org")]
+    pub auth_source: AuthSource,
     /// The harness of the most recently admitted turn (or the conversation's initial harness if none ran yet).
     /// Comparing `harness` against `admitted_harness` tells the client whether the next send will trigger a
     /// cross-harness summary carry-over (survives reloads and reverting before send).
@@ -425,6 +429,9 @@ pub struct CreateRequest {
     /// The harness of `model` (the caller reads it from the models route); absent: Claude Code.
     #[serde(default, skip_serializing_if = "Harness::is_default")]
     pub harness: Harness,
+    /// Credential source for `model` (`"org"` default or `"personal"` BYOA OAuth).
+    #[serde(default, skip_serializing_if = "AuthSource::is_org")]
+    pub auth_source: AuthSource,
 }
 
 /// M3 → 201 (200 for a repeat), and M4.
@@ -456,6 +463,9 @@ pub struct RenameRequest {
     /// With `model`: that model's harness (the caller reads it from the models route); absent: Claude Code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
+    /// With `model`: credential source (`"org"` or `"personal"` BYOA OAuth); absent: `"org"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_source: Option<AuthSource>,
     /// Pinned to the top of the person's list (`pinnedAt`: now, or kept when it already was) or unpinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,

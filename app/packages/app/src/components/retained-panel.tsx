@@ -42,7 +42,7 @@ export const RetainedPanel = memo(function RetainedPanel({
 }: RetainedPanelProps) {
   const visibleStyle = StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.root, style);
   const panelStyle = active
-    ? visibleStyle
+    ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.active)
     : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(visibleStyle, styles.hidden);
 
   return (
@@ -50,6 +50,8 @@ export const RetainedPanel = memo(function RetainedPanel({
       <View
         collapsable={false}
         pointerEvents={active ? "auto" : "none"}
+        accessibilityElementsHidden={!active}
+        importantForAccessibility={active ? "auto" : "no-hide-descendants"}
         style={panelStyle}
         testID={testID}
       >
@@ -63,7 +65,14 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
+  active: {
+    opacity: 1,
+    zIndex: 1,
+  },
+  // Zero-relayout overlay stacking: avoids Yoga full-tree relayout on conversation/panel switch.
   hidden: {
-    display: "none",
+    ...StyleSheet.absoluteFillObject,
+    opacity: 0,
+    zIndex: -1,
   },
 });

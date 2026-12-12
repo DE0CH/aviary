@@ -45,6 +45,7 @@ import {
   PanelLeft,
   MessageSquare,
   ChevronRight,
+  KeyRound,
   LogOut,
 } from "lucide-react-native";
 import { signOut } from "@/yyc/sign-out";
@@ -58,6 +59,7 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
+import { AccountsSection } from "@/screens/settings/accounts-section";
 import { ChatSection } from "@/screens/settings/chat/chat-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
 import {
@@ -183,6 +185,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chat", icon: MessageSquare, Content: ChatSection },
+  { id: "accounts", labelKey: "settings.sections.accounts", icon: KeyRound, Content: AccountsSection },
   {
     id: "terminal",
     labelKey: "settings.sections.terminal",
@@ -242,7 +245,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
 /** One host, configured on the server: no host settings group. */
 const SHOW_HOST_SETTINGS: boolean = false;
 
-const YYC_SECTION_IDS: ReadonlySet<SettingsSectionSlug> = new Set(["general", "appearance", "chat"]);
+const YYC_SECTION_IDS: ReadonlySet<SettingsSectionSlug> = new Set(["general", "appearance", "chat", "accounts"]);
 
 function isSectionAvailable(item: SidebarSectionItem, isDesktopApp: boolean): boolean {
   return (

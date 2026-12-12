@@ -43,6 +43,7 @@ pub async fn create_conversation(
                 model: None,
                 thinking: None,
                 harness: body.harness,
+                auth_source: magpie_api::AuthSource::Org,
                 idempotency_key: body.idempotency_key,
                 message: body.message,
                 project_id: None,

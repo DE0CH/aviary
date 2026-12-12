@@ -208,6 +208,7 @@ async fn legacy_paths_resolve_through_both_tables_any_number_of_times() {
     let created = a
         .create_conversation(&magpie_api::conversations::CreateRequest {
             harness: magpie_api::Harness::default(),
+            auth_source: magpie_api::AuthSource::Org,
             model: None,
             thinking: None,
             idempotency_key: "p3".into(),

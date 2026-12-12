@@ -2215,6 +2215,7 @@ export const zhHK: TranslationResources = {
     sections: {
       general: "通用",
       chat: "聊天",
+      accounts: "帳戶",
       appearance: "外觀",
       sidebar: "側邊欄",
       terminal: "終端",

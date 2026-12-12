@@ -772,6 +772,37 @@ async fn call(c: &Client, id: &str) -> Result<Value, ClientError> {
             .hermit_user_env(&param_str(&f, "person"))
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
+        "list_accounts" => c
+            .person(PERSON)
+            .list_accounts()
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "upsert_account" => c
+            .person(PERSON)
+            .upsert_account(
+                &param_str(&f, "provider"),
+                &request::<magpie_api::accounts::UpsertAccountRequest>(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "update_account" => c
+            .person(PERSON)
+            .update_account(
+                &param_str(&f, "provider"),
+                &request::<magpie_api::accounts::UpdateAccountRequest>(&f),
+            )
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "delete_account" => c
+            .person(PERSON)
+            .delete_account(&param_str(&f, "provider"))
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
+        "sandbox_oauth_token" => c
+            .sandbox(None)
+            .sandbox_oauth_token(&query::<magpie_api::accounts::SandboxOAuthTokenQuery>(&f).provider)
+            .await
+            .map(|v| serde_json::to_value(v).unwrap()),
         other => panic!("no client call for route {other}"),
     }
 }

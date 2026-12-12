@@ -23,5 +23,4 @@ pub mod sent_files;
 pub mod start;
 pub mod state;
 pub mod uploads;
-pub mod vault_secret;
 pub mod video_check;

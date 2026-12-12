@@ -57,6 +57,7 @@ impl World {
             .person(ALICE)
             .create_conversation(&CreateRequest {
                 harness: magpie_api::Harness::default(),
+                auth_source: magpie_api::AuthSource::Org,
                 model: None,
                 thinking: None,
                 idempotency_key: key.clone(),

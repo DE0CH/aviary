@@ -131,6 +131,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     workspaceId: snapshot.workspaceId,
     model: snapshot.model ?? null,
     pickedHarness: snapshot.pickedHarness ?? null,
+    authSource: snapshot.authSource ?? "org",
     admittedHarness: snapshot.admittedHarness ?? null,
     features: snapshot.features,
     thinkingOptionId: snapshot.thinkingOptionId ?? null,

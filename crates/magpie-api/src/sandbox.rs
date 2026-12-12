@@ -414,6 +414,9 @@ pub struct StartTurn {
     /// Code.
     #[serde(default, skip_serializing_if = "Harness::is_default")]
     pub harness: Harness,
+    /// Credential source for this turn (`"org"` default or `"personal"` BYOA OAuth).
+    #[serde(default, skip_serializing_if = "crate::AuthSource::is_org")]
+    pub auth_source: crate::AuthSource,
     /// Set on the first turn after the conversation changed harness: what the conversation held before, for the
     /// new harness to read.
     #[serde(default, skip_serializing_if = "Option::is_none")]

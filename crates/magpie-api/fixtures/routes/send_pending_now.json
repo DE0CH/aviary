@@ -22,6 +22,7 @@
           "startedAt": "2026-11-02T03:46:10.120Z",
           "origin": "person"
         },
+        "lastTurn": null,
         "sandbox": "ready",
         "asks": [],
         "run": {

@@ -103,7 +103,7 @@ public final class ChatScrollView: ExpoView, UIScrollViewDelegate {
     scrollView.showsVerticalScrollIndicator = true
     scrollView.contentInsetAdjustmentBehavior = .never
     scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-    scrollView.keyboardDismissMode = .none
+    scrollView.keyboardDismissMode = .interactive
     scrollView.delaysContentTouches = false
     scrollView.canCancelContentTouches = true
     scrollView.onLayoutPass = { [weak self] in

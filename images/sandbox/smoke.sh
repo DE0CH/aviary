@@ -66,8 +66,8 @@ check "label supervisor is the binary's sha256 ($image_sum)" test -n "$image_sum
 
 check "no tini, no /opt/agent, no /run/sbx-docker" \
   img_run "$img" -c '! command -v tini && ! test -e /usr/bin/tini && ! test -e /opt/agent && ! test -e /run/sbx-docker'
-check "supervisor, supervisor-keeper root 0755, sandbox-secret, send-file, ask and video-check -> supervisor" img_run "$img" -c '
-  for b in supervisor supervisor-keeper; do
+check "supervisor, supervisor-keeper, vault-secret root 0755, sandbox-secret, send-file, ask and video-check -> supervisor" img_run "$img" -c '
+  for b in supervisor supervisor-keeper vault-secret; do
     test "$(stat -c "%U %a" /usr/local/bin/$b)" = "root 755" || exit 1
   done
   test "$(readlink /usr/local/bin/sandbox-secret)" = supervisor
