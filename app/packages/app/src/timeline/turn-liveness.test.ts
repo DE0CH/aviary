@@ -76,13 +76,23 @@ describe("turn activity", () => {
       type: "snapshot",
       activeTurn: { turnId: "turn-1", startedAt: null },
     });
-    expect(paused.startedAt).toBeNull();
+    expect(paused).toEqual({
+      phase: "open",
+      turnId: "turn-1",
+      startedAt: null,
+      cancellationRequestId: null,
+    });
     const shifted = new Date("2026-07-31T10:01:30.000Z");
     const resumed = reduceTurnLiveness(paused, {
       type: "snapshot",
       activeTurn: { turnId: "turn-1", startedAt: shifted },
     });
-    expect(resumed.startedAt).toEqual(shifted);
+    expect(resumed).toEqual({
+      phase: "open",
+      turnId: "turn-1",
+      startedAt: shifted,
+      cancellationRequestId: null,
+    });
   });
 
   it("keeps submission-only activity untimed", () => {
