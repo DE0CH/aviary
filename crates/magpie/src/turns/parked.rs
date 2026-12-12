@@ -108,7 +108,8 @@ pub async fn park(tx: &Tx<'_>, person: &str, turn: &Turn, r: &TurnStateReport) -
     )
     .await?;
     tracing::info!(turn = %turn.id, asks = ?ids, "turn parked: its sandbox went while it waited only on its questions");
-    // an answer queued for a supervisor that no longer holds the question is the person's answer all the same
+    // an answer queued for a supervisor that no longer holds the question is the person's answer all the same;
+    // `cancel::answer` already emitted `ChangeBody::AskResolved` when the answer arrived, so only append the event.
     for (id, _) in &asks {
         if let Some(a) = super::cancel::stored_answer(tx, turn.conversation, id).await? {
             tx.execute(
@@ -118,7 +119,11 @@ pub async fn park(tx: &Tx<'_>, person: &str, turn: &Turn, r: &TurnStateReport) -
                 &[&turn.conversation, id],
             )
             .await?;
-            resolve(tx, person, turn.conversation, turn.id, id, a).await?;
+            let body = EventBody::AskResolved(AskResolved {
+                ask_id: id.clone(),
+                resolution: a,
+            });
+            events::append(tx, turn.conversation, NewEvent::of(&body)?.turn(Some(turn.id))).await?;
         }
     }
     let parked = Turn {
