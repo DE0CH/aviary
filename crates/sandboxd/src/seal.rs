@@ -369,9 +369,8 @@ impl Opener {
 
 // ---- the pipeline stage -------------------------------------------------------------------------------------------
 
-/// The key from `SBX_SEAL_KEY` (64 hex digits).
-fn key_from_env() -> Option<[u8; 32]> {
-    let hex = crate::env::seal_key()?;
+/// Parses a 64-hex-digit AES-256 key string.
+pub(crate) fn parse_hex_key(hex: &str) -> Option<[u8; 32]> {
     let b = hex.as_bytes();
     if b.len() != 64 {
         return None;
@@ -382,6 +381,12 @@ fn key_from_env() -> Option<[u8; 32]> {
         k[i] = (d(pair[0])? * 16 + d(pair[1])?) as u8;
     }
     Some(k)
+}
+
+/// The key from `SBX_SEAL_KEY` (64 hex digits).
+pub(crate) fn key_from_env() -> Option<[u8; 32]> {
+    let hex = crate::env::seal_key()?;
+    parse_hex_key(&hex)
 }
 
 /// Reads until `buf` is full or the input ends; how much was read.
@@ -399,7 +404,7 @@ fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 /// stdin sealed to stdout: full chunks (LZ4-compressed in place when strictly smaller), then the rest as last frame.
-fn seal_stream(
+pub(crate) fn seal_stream(
     k: &[u8; 32],
     r: &mut impl std::io::Read,
     w: &mut impl std::io::Write,
@@ -431,7 +436,7 @@ fn seal_stream(
 
 /// stdin opened to stdout; an error for anything but a whole stream under this key.
 /// Opens both uncompressed (legacy / incompressible) and LZ4-compressed frames.
-fn open_stream(
+pub(crate) fn open_stream(
     k: &[u8; 32],
     r: &mut impl std::io::Read,
     w: &mut impl std::io::Write,
