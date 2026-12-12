@@ -46,6 +46,169 @@ pub fn image_bucket_url(cfg: &Config, digest: &str) -> Option<String> {
         .map(|b| format!("https://{b}.s3.{}.amazonaws.com/images/{digest}.tar.zst", cfg.region))
 }
 
+/// The S3 URL of a cached minimal host kernel published to `fabric.aws.imageBucket`, reachable by the AMI builder
+/// through the subnet's S3 gateway endpoint without credentials.
+#[must_use]
+pub fn kernel_bucket_url(cfg: &Config, kernel_hash: &str) -> Option<String> {
+    cfg.image_bucket.as_deref().map(|b| {
+        format!(
+            "https://{b}.s3.{}.amazonaws.com/kernels/vmlinuz-{kernel_hash}",
+            cfg.region
+        )
+    })
+}
+
+/// Deterministic 12-hex SHA-256 prefix over the minimal kernel config so compiled `vmlinuz` artifacts are cached in S3
+/// across AMI bakes and rebuilt automatically whenever `kernel.config` changes.
+///
+/// # Errors
+/// Reading `kernel.config` failed.
+pub fn kernel_recipe_hash(host_dir: &std::path::Path) -> Result<String> {
+    let mut bytes = b"kernel-v1-6.12.22\n".to_vec();
+    bytes.extend_from_slice(&std::fs::read(host_dir.join("kernel.config"))?);
+    Ok(sha256_hex12(&bytes))
+}
+
+/// Deterministic tag (`minimal-<sha12>`) over the minimal non-Ubuntu host recipe (`build-minimal-root.sh`,
+/// `kernel.config`, `udhcpc.script`) stored in the AMI's `host` tag so any recipe change triggers an automatic rebake.
+///
+/// # Errors
+/// Reading any host recipe file failed.
+pub fn host_recipe_hash(host_dir: &std::path::Path) -> Result<String> {
+    let mut bytes = b"host-minimal-v1\n".to_vec();
+    for name in ["build-minimal-root.sh", "kernel.config", "udhcpc.script"] {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&std::fs::read(host_dir.join(name))?);
+        bytes.push(0);
+    }
+    Ok(format!("minimal-{}", sha256_hex12(&bytes)))
+}
+
+/// Compact pure-Rust FIPS 180-4 SHA-256 returning the first 12 lowercase hex chars (zero extra dependencies).
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+fn sha256_hex12(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+    format!("{:08x}{:04x}", h[0], h[1] >> 16)
+}
+
 /// The launch template's data: the config's instance type, that AMI, the group, a public IPv4 and an IPv6 address in
 /// the config's subnet (one AZ: host-to-host traffic is free), `IMDSv2` with hop limit 1, no instance profile, no key
 /// pair, gp3 of `fabric.aws.diskGiB` deleted with the instance, terminate on shutdown.
@@ -176,9 +339,10 @@ pub fn fill_scaler_policy(template: &str, cfg: &Config, account: &str, lt_id: &s
 pub fn bucket_policy(bucket: &str, endpoint: &str, account: &str) -> Value {
     let b = format!("arn:aws:s3:::{bucket}");
     let images = format!("arn:aws:s3:::{bucket}/images/*");
+    let kernels = format!("arn:aws:s3:::{bucket}/kernels/*");
     json!({"Version": "2012-10-17", "Statement": [
         {"Sid": "HostsReadThroughTheEndpoint", "Effect": "Allow", "Principal": "*", "Action": "s3:GetObject",
-         "Resource": images, "Condition": {"StringEquals": {"aws:SourceVpce": endpoint}}},
+         "Resource": [images, kernels], "Condition": {"StringEquals": {"aws:SourceVpce": endpoint}}},
         {"Sid": "TheScalerAsksWhetherAnImageIsThere", "Effect": "Allow",
          "Principal": {"AWS": format!("arn:aws:iam::{account}:user/{SCALER_USER}")},
          "Action": ["s3:GetObject", "s3:ListBucket"], "Resource": [b, images]},
@@ -186,7 +350,7 @@ pub fn bucket_policy(bucket: &str, endpoint: &str, account: &str) -> Value {
          "Principal": {"AWS": format!("arn:aws:iam::{account}:user/{CI_USER}")},
          "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:AbortMultipartUpload",
                     "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts"],
-         "Resource": [b, images]}]})
+         "Resource": [b, images, kernels]}]})
 }
 
 /// What an AMI holds, from its tags.
@@ -195,6 +359,7 @@ pub struct Held {
     pub image: Option<String>,
     pub sandboxd: Option<String>,
     pub runsc: Option<String>,
+    pub host: Option<String>,
 }
 
 /// `check`'s verdict on the template's AMI against the pins.
@@ -223,6 +388,19 @@ impl Verdict {
 /// Whether the template's AMI holds exactly the pins (the image's digest `want`) and the disk is the config's.
 #[must_use]
 pub fn verdict(cfg: &Config, want: &str, ami: &str, held: &Held, disk: Option<u32>) -> Verdict {
+    verdict_with_host(cfg, want, None, ami, held, disk)
+}
+
+/// Whether the template's AMI holds the three pins plus an optional host recipe pin (`host=<minimal-sha12>`).
+#[must_use]
+pub fn verdict_with_host(
+    cfg: &Config,
+    want: &str,
+    want_host: Option<&str>,
+    ami: &str,
+    held: &Held,
+    disk: Option<u32>,
+) -> Verdict {
     if !release_pin(&cfg.pin_sandboxd) {
         return Verdict::Stale(format!(
             "fabric.sandboxd '{}' is not an aviary-<sha12> release, so no AMI can hold it",
@@ -236,18 +414,22 @@ pub fn verdict(cfg: &Config, want: &str, ami: &str, held: &Held, disk: Option<u3
             cfg.pin_sandboxd
         ));
     }
+    let host_ok = want_host.is_none_or(|h| held.host.as_deref() == Some(h));
     let same = !want.is_empty()
         && held.image.as_deref() == Some(want)
         && held.sandboxd.as_deref() == Some(cfg.pin_sandboxd.as_str())
-        && held.runsc.as_deref() == Some(cfg.pin_runsc.as_str());
+        && held.runsc.as_deref() == Some(cfg.pin_runsc.as_str())
+        && host_ok;
     if !same {
         return Verdict::Stale(format!(
-            "{ami} holds image {} sandboxd {} runsc {}; the pins are {want} {} {}",
+            "{ami} holds image {} sandboxd {} runsc {} host {}; the pins are {want} {} {} {}",
             q(&held.image),
             q(&held.sandboxd),
             q(&held.runsc),
+            q(&held.host),
             cfg.pin_sandboxd,
-            cfg.pin_runsc
+            cfg.pin_runsc,
+            want_host.unwrap_or("*")
         ));
     }
     if disk != Some(cfg.disk_gib) {
@@ -378,5 +560,53 @@ mod tests {
                 "c6id.2xlarge"
             ])
         );
+    }
+
+    #[test]
+    fn sha256_matches_nist_vector_and_verdict_checks_host_recipe_tag() {
+        assert_eq!(sha256_hex12(b"abc"), "ba7816bf8f01");
+        assert_eq!(sha256_hex12(b""), "e3b0c44298fc");
+
+        let host_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fabric/host");
+        let kh = kernel_recipe_hash(&host_dir).unwrap();
+        let hh = host_recipe_hash(&host_dir).unwrap();
+        assert_eq!(kh.len(), 12);
+        assert!(hh.starts_with("minimal-") && hh.len() == 20, "{hh}");
+
+        let cfg = Config::from_value(&json!({
+            "sandbox": {"image": "ghcr.io/x/s@sha256:aa"},
+            "fabric": {
+                "sandboxd": "aviary-0123456789ab",
+                "runsc": "r1",
+                "aws": {
+                    "region": "eu-central-1",
+                    "subnet": "subnet-1",
+                    "launchTemplate": "t",
+                    "diskGiB": 40,
+                    "imageBucket": "my-bucket",
+                    "tags": {"app": "t"}
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            kernel_bucket_url(&cfg, &kh).as_deref(),
+            Some(format!("https://my-bucket.s3.eu-central-1.amazonaws.com/kernels/vmlinuz-{kh}").as_str())
+        );
+        let mut held = Held {
+            image: Some("aa".into()),
+            sandboxd: Some("aviary-0123456789ab".into()),
+            runsc: Some("r1".into()),
+            host: None,
+        };
+        assert!(matches!(
+            verdict_with_host(&cfg, "aa", Some(&hh), "ami-1", &held, Some(40)),
+            Verdict::Stale(_)
+        ));
+        held.host = Some(hh.clone());
+        assert!(matches!(
+            verdict_with_host(&cfg, "aa", Some(&hh), "ami-1", &held, Some(40)),
+            Verdict::Ok(_)
+        ));
     }
 }

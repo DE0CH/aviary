@@ -49,6 +49,8 @@ mod env;
 mod fixed;
 mod freeze;
 mod images;
+#[allow(unsafe_code)] // Linux PID 1 mount/rlimit/waitpid/reboot syscalls; every block has a SAFETY comment
+mod init;
 mod json;
 mod net;
 #[allow(unsafe_code)] // syscalls and fixed memory; every block has a SAFETY comment
@@ -375,9 +377,12 @@ fn cli_out(s: &str) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if init::should_run(std::process::id(), &args) {
+        init::main();
+    }
     paths::init();
     proc::init_runsc();
-    let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--version") {
         cli_out(&format!("sandboxd {} (rust)\n", env!("CARGO_PKG_VERSION")));
         return;

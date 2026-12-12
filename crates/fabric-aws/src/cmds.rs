@@ -265,10 +265,11 @@ pub fn held(aws: &dyn Aws, ami: &str) -> Result<Held> {
         image: tag("image"),
         sandboxd: tag("sandboxd"),
         runsc: tag("runsc"),
+        host: tag("host"),
     })
 }
 
-/// `current`: the template's default AMI, its tags (image, sandboxd, runsc) and the disk.
+/// `current`: the template's default AMI, its tags (image, sandboxd, runsc, host) and the disk.
 ///
 /// # Errors
 /// An AWS call failed.
@@ -276,9 +277,10 @@ pub fn current(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()> {
     let (ami, disk) = current_ami(aws, cfg)?;
     let h = held(aws, &ami)?;
     let o = |x: Option<String>| x.unwrap_or_default();
+    let host_suffix = h.host.as_deref().map_or_else(String::new, |v| format!(" host={v}"));
     writeln!(
         out,
-        "{ami} image={} sandboxd={} runsc={} disk={}",
+        "{ami} image={} sandboxd={} runsc={} disk={}{host_suffix}",
         o(h.image),
         o(h.sandboxd),
         o(h.runsc),
@@ -292,9 +294,17 @@ pub fn current(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()> {
 /// # Errors
 /// An AWS call failed.
 pub fn check(aws: &dyn Aws, cfg: &Config, want: &str) -> Result<Verdict> {
+    check_with_host(aws, cfg, want, None)
+}
+
+/// `check` with an optional expected minimal host recipe pin (`host=<minimal-sha12>`).
+///
+/// # Errors
+/// An AWS call failed.
+pub fn check_with_host(aws: &dyn Aws, cfg: &Config, want: &str, want_host: Option<&str>) -> Result<Verdict> {
     let (ami, disk) = current_ami(aws, cfg)?;
     let h = held(aws, &ami)?;
-    Ok(plan::verdict(cfg, want, &ami, &h, disk))
+    Ok(plan::verdict_with_host(cfg, want, want_host, &ami, &h, disk))
 }
 
 fn template_id(aws: &dyn Aws, cfg: &Config) -> Result<Option<(String, u64)>> {
