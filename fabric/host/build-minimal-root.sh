@@ -217,7 +217,7 @@ for extra in "$@"; do
   fi
 done
 
-[ -n "${DCONF:-}" ] && rm -rf "$DCONF" || true
+if [ -n "${DCONF:-}" ]; then rm -rf "$DCONF"; fi
 
 # Clean up mounts and verify ext4 cleanly before snapshotting.
 umount "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/boot/efi"

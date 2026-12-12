@@ -30,7 +30,9 @@ case "${1:-}" in
         255.255.0.0)     prefix=16 ;;
       esac
     fi
-    [ -n "${mtu:-}" ] && ip link set dev "$interface" mtu "$mtu" || true
+    if [ -n "${mtu:-}" ]; then
+      ip link set dev "$interface" mtu "$mtu" || true
+    fi
     ip -4 addr replace "${ip}/${prefix}" dev "$interface"
     if [ -n "${router:-}" ]; then
       for r in $router; do
@@ -41,7 +43,9 @@ case "${1:-}" in
     if [ -n "${dns:-}" ]; then
       tmp="/etc/resolv.conf.tmp.$$"
       : > "$tmp"
-      [ -n "${domain:-}" ] && echo "search $domain" >> "$tmp"
+      if [ -n "${domain:-}" ]; then
+        echo "search $domain" >> "$tmp"
+      fi
       for d in $dns; do
         echo "nameserver $d" >> "$tmp"
       done
