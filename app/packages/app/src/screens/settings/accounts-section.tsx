@@ -317,7 +317,7 @@ const styles = StyleSheet.create((theme) => ({
     color: "#a1a1aa",
   },
   subtitle: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   actionBtn: {
@@ -331,7 +331,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.primary,
   },
   connectText: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.primaryForeground,
   },
@@ -340,7 +340,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: "rgba(216, 132, 123, 0.4)",
   },
   disconnectText: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: "#d8847b",
   },
@@ -349,7 +349,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
   },
   cancelText: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
@@ -365,7 +365,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border,
   },
   toggleLabel: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
   },
   connectForm: {
@@ -378,7 +378,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: 8,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
     backgroundColor: theme.colors.surface0,
   },
@@ -388,7 +388,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   errorText: {
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
     color: "#d8847b",
     marginTop: 4,
   },

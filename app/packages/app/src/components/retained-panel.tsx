@@ -71,7 +71,11 @@ const styles = StyleSheet.create({
   },
   // Zero-relayout overlay stacking: avoids Yoga full-tree relayout on conversation/panel switch.
   hidden: {
-    ...StyleSheet.absoluteFillObject,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     opacity: 0,
     zIndex: -1,
   },
