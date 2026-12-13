@@ -1791,7 +1791,15 @@ async fn e4(h: &Harness) -> anyhow::Result<()> {
             let path = sent["path"].as_str().context("no path")?.to_owned();
             let original = std::fs::read(format!("{JFS}/ws/{id}/{path}")).context("the file on the mount")?;
             let want = sha2::Sha256::digest(&original);
-            std::fs::remove_file(format!("{JFS}/ws/{id}/{path}")).context("rm on mount")?;
+            let rm_m = marker("E4RM");
+            h.script(slow(&rm_m, 60_000, 1)).await?;
+            send(&mut ws, &id, &format!("Hold to remove workspace copy ({rm_m})")).await?;
+            let pod = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
+            let (ok, out) = h.exec(&pod, &["rm", &format!("/workspace/{path}")]).await?;
+            ensure!(ok, "rm: {out}");
+            let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
             let resp = h
                 .pigeon(
                     Method::GET,
