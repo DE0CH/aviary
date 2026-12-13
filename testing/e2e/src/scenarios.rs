@@ -310,9 +310,6 @@ async fn e2(h: &Harness) -> anyhow::Result<()> {
     r
 }
 
-/// The conversation E3 left (E19 probes its sandbox).
-static E3_CONVERSATION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
 /// E3: a tool turn writes /workspace/a.txt; the file downloads byte-equal and is on the `JuiceFS` mount.
 async fn e3(h: &Harness) -> anyhow::Result<()> {
     let token = h.mint(ALICE, 3600, None).await?;
@@ -345,7 +342,6 @@ async fn e3(h: &Harness) -> anyhow::Result<()> {
         ensure!(status == 200 && &body[..] == b"hi\n", "download: {status} {body:?}");
         let on_host = std::fs::read(format!("{JFS}/ws/{id}/a.txt")).context("ws/<id>/a.txt on the JuiceFS mount")?;
         ensure!(on_host == b"hi\n", "the mount's copy: {on_host:?}");
-        let _ = E3_CONVERSATION.set(id);
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -358,16 +354,13 @@ async fn e3(h: &Harness) -> anyhow::Result<()> {
 
 /// E19: from a sandbox Pod, nothing but the proxy is reachable.
 async fn e19(h: &Harness) -> anyhow::Result<()> {
-    let id = E3_CONVERSATION
-        .get()
-        .context("e19 runs after e3 (it probes e3's sandbox)")?;
     let m = marker("E19");
     h.script(slow(&m, 60_000, 1)).await?;
     as_alice(h, |mut ws| async move {
         let r = async {
-            send(&mut ws, id, &format!("Hold for network probes ({m})")).await?;
-            let name = sandbox_of(h, id).await?;
-            in_the_pause(&mut ws, id).await?;
+            let id = create(&mut ws, &format!("Hold for network probes ({m})")).await?;
+            let name = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
             let magpie = h.pod_ip("magpie").await?;
             let hermit = h.pod_ip("hermit").await?;
             let svc: k8s_openapi::api::core::v1::Service =
@@ -402,7 +395,7 @@ async fn e19(h: &Harness) -> anyhow::Result<()> {
                 .await?;
             ensure!(ok && out.trim() == "403", "the proxy from the sandbox: {ok} {out}");
             let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
-            let _ = turn_end_kind(&mut ws, id, Duration::from_secs(30)).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
             Ok(())
         }
         .await;
