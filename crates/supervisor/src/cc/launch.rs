@@ -206,7 +206,10 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
             if start.extra_context.is_empty() {
                 a.push(format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}"));
             } else {
-                a.push(format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}\n\n{}", start.extra_context));
+                a.push(format!(
+                    "{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}\n\n{}",
+                    start.extra_context
+                ));
             }
             a
         }
@@ -465,10 +468,11 @@ mod tests {
         for t in ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"] {
             assert!(DISALLOWED_TOOLS.split(',').any(|d| d == t), "{t}");
         }
-        assert!(
-            a.windows(2)
-                .any(|w| w == ["--append-system-prompt", &format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")])
-        );
+        assert!(a.windows(2).any(|w| w
+            == [
+                "--append-system-prompt",
+                &format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")
+            ]));
         assert_eq!(a[a.len() - 2..], ["--session-id".to_owned(), "c1".to_owned()]);
         assert!(a.iter().any(|x| x == "--include-partial-messages"));
         for absent in ["--model", "--mcp-config", "--resume-session-at"] {
