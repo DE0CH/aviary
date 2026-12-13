@@ -220,7 +220,15 @@ impl Server for App {
             });
         }
         let reason = ReleaseReason::from(body.reason);
-        let force = reason != ReleaseReason::Requested;
+        if reason == ReleaseReason::Requested {
+            // Legacy hermit-jarvis does not own Jarvis 4 router wakeups/auto-pause; ignore soft turn-end
+            // releases so router-scheduled wakeups still land until Jarvis 4 cuts over directly to hermit.
+            return Ok(ReleaseSandboxReply {
+                released: 0,
+                sandbox: Some(row.sandbox()),
+            });
+        }
+        let force = true;
         let row = db::update(&self.pool, row.id, |r| {
             if r.state == SandboxState::Gone {
                 return false;
