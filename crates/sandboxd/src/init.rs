@@ -21,7 +21,7 @@ use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -572,25 +572,239 @@ fn setup_network_and_userdata() -> Option<ParsedUserData> {
     }
 }
 
-fn find_root_disk_name() -> Option<String> {
+/// Root partition layout discovered from `/sys/dev/block/<major>:<minor>` or `/proc/mounts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootPartition {
+    /// Whole-disk basename, e.g. `"nvme0n1"` or `"xvda"`.
+    pub disk: String,
+    /// Partition basename, e.g. `"nvme0n1p2"` or `"xvda2"`.
+    pub part: String,
+    /// 1-based partition number, e.g. `2`.
+    pub part_num: u32,
+}
+
+/// Decode a Linux `st_dev` value into `(major, minor)` device numbers (glibc/musl `sys/sysmacros.h` layout).
+pub fn dev_major_minor(dev: u64) -> (u64, u64) {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    (major, minor)
+}
+
+/// Parse a kernel block partition basename (e.g. `"nvme0n1p2"`, `"xvda2"`, `"sda2"`) into its parent disk,
+/// partition device name, and 1-based partition number.
+pub fn parse_root_partition(part_name: &str, explicit_part_num: Option<u32>) -> Option<RootPartition> {
+    let base = part_name.trim().strip_prefix("/dev/").unwrap_or(part_name.trim());
+    if base.is_empty() || base == "root" {
+        return None;
+    }
+    if let Some((disk, num_str)) = base.rsplit_once('p')
+        && !disk.is_empty()
+        && disk.chars().last().is_some_and(|c| c.is_ascii_digit())
+        && let Ok(parsed_num) = num_str.parse::<u32>()
+    {
+        return Some(RootPartition {
+            disk: disk.to_owned(),
+            part: base.to_owned(),
+            part_num: explicit_part_num.unwrap_or(parsed_num),
+        });
+    }
+    let digit_start = base.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+    if digit_start == 0 || digit_start >= base.len() {
+        return None;
+    }
+    let disk = &base[..digit_start];
+    let parsed_num = base[digit_start..].parse::<u32>().ok()?;
+    Some(RootPartition {
+        disk: disk.to_owned(),
+        part: base.to_owned(),
+        part_num: explicit_part_num.unwrap_or(parsed_num),
+    })
+}
+
+/// Whether the root partition has significant unallocated space (> 16 MiB) remaining on the backing disk.
+pub fn needs_root_grow(disk_sectors: u64, part_start: u64, part_size: u64) -> bool {
+    const SLACK_SECTORS: u64 = 32_768; // 16 MiB (well above GPT backup header + 1 MiB alignment)
+    let part_end = part_start.saturating_add(part_size);
+    disk_sectors.saturating_sub(part_end) > SLACK_SECTORS
+}
+
+/// Rewrite an `sfdisk -d` GPT dump to relocate the backup GPT header to the end of the grown disk (by stripping
+/// `last-lba:`) and expand `part_dev` to fill all remaining sectors (by stripping its `size=` field while keeping
+/// `start=`, `type=`, `uuid=`, `name=`, and all other partitions intact).
+pub fn rewrite_sfdisk_dump_for_grow(dump: &str, part_dev: &str) -> Option<String> {
+    let mut out = String::with_capacity(dump.len());
+    let mut matched = false;
+    for line in dump.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("last-lba:") {
+            continue;
+        }
+        if let Some((lhs, rhs)) = line.split_once(':')
+            && lhs.trim() == part_dev
+        {
+            matched = true;
+            let kept: Vec<&str> = rhs
+                .split(',')
+                .map(str::trim)
+                .filter(|field| !field.is_empty() && !field.starts_with("size="))
+                .collect();
+            out.push_str(lhs.trim());
+            out.push_str(" : ");
+            out.push_str(&kept.join(", "));
+            out.push('\n');
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    matched.then_some(out)
+}
+
+fn find_root_partition() -> Option<RootPartition> {
+    // Prefer metadata("/").dev() -> /sys/dev/block/<major>:<minor>, which resolves the true partition even when
+    // the kernel mounted root=PARTUUID=... directly without an initramfs (where /proc/mounts lists `/dev/root`).
+    if let Ok(meta) = fs::metadata("/") {
+        let (maj, min) = dev_major_minor(meta.dev());
+        let sys_link = format!("/sys/dev/block/{maj}:{min}");
+        if let Ok(target) = fs::read_link(&sys_link)
+            && let Some(part_name) = target.file_name().and_then(|n| n.to_str())
+        {
+            let part_num =
+                fs::read_to_string(format!("{sys_link}/partition")).ok().and_then(|s| s.trim().parse::<u32>().ok());
+            if let Some(rp) = parse_root_partition(part_name, part_num) {
+                return Some(rp);
+            }
+        }
+    }
     let mounts = fs::read_to_string("/proc/mounts").ok()?;
     for line in mounts.lines() {
         let mut cols = line.split_whitespace();
         let src = cols.next()?;
         let dst = cols.next()?;
         if dst == "/"
-            && let Some(base) = src.strip_prefix("/dev/")
+            && let Some(rp) = parse_root_partition(src, None)
         {
-            // Strip partition suffix (`nvme0n1p2` -> `nvme0n1`, `xvda1` -> `xvda`).
-            if let Some((disk, _)) = base.rsplit_once('p')
-                && disk.starts_with("nvme")
-            {
-                return Some(disk.to_owned());
-            }
-            return Some(base.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned());
+            return Some(rp);
         }
     }
     None
+}
+
+fn read_sysfs_u64(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn root_fs_total_bytes() -> Option<u64> {
+    // SAFETY: static NUL-terminated path and valid zeroed `libc::statvfs` out-parameter.
+    unsafe {
+        let mut st: libc::statvfs = core::mem::zeroed();
+        if libc::statvfs(c"/".as_ptr(), &raw mut st) != 0 {
+            return None;
+        }
+        let bsize = if st.f_frsize > 0 { st.f_frsize } else { st.f_bsize };
+        Some(bsize.saturating_mul(st.f_blocks))
+    }
+}
+
+/// Online-grow GPT root partition 2 and its ext4 filesystem when the EBS volume attached at boot (e.g. 220 GiB)
+/// is larger than the baked minimal AMI snapshot (32 GiB). Idempotent (~0 ms no-op when already grown).
+fn grow_root_filesystem() {
+    let t0 = Instant::now();
+    let Some(root) = find_root_partition() else {
+        log("grow_root_filesystem: could not determine root partition");
+        return;
+    };
+    let disk_dev = format!("/dev/{}", root.disk);
+    let part_dev = format!("/dev/{}", root.part);
+    let disk_sectors_path = format!("/sys/block/{}/size", root.disk);
+    let part_start_path = format!("/sys/block/{}/{}/start", root.disk, root.part);
+    let part_size_path = format!("/sys/block/{}/{}/size", root.disk, root.part);
+
+    let (Some(disk_sectors), Some(part_start), Some(mut part_sectors)) =
+        (read_sysfs_u64(&disk_sectors_path), read_sysfs_u64(&part_start_path), read_sysfs_u64(&part_size_path))
+    else {
+        log(&format!("grow_root_filesystem: missing sysfs geometry for {part_dev}"));
+        return;
+    };
+
+    let mut grew_partition = false;
+    if needs_root_grow(disk_sectors, part_start, part_sectors) {
+        let dump = match Command::new("sfdisk").args(["-d", &disk_dev]).output() {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+            Ok(out) => {
+                log(&format!(
+                    "grow_root_filesystem: sfdisk -d {disk_dev} failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+                return;
+            }
+            Err(e) => {
+                log(&format!("grow_root_filesystem: sfdisk -d {disk_dev}: {e}"));
+                return;
+            }
+        };
+        let Some(rewritten) = rewrite_sfdisk_dump_for_grow(&dump, &part_dev) else {
+            log(&format!("grow_root_filesystem: {part_dev} not found in sfdisk dump of {disk_dev}"));
+            return;
+        };
+        let mut child = match Command::new("sfdisk")
+            .args(["--no-reread", "--force", &disk_dev])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                log(&format!("grow_root_filesystem: spawn sfdisk {disk_dev}: {e}"));
+                return;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(rewritten.as_bytes());
+        }
+        match child.wait_with_output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                log(&format!(
+                    "grow_root_filesystem: sfdisk {disk_dev} failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+                return;
+            }
+            Err(e) => {
+                log(&format!("grow_root_filesystem: wait sfdisk {disk_dev}: {e}"));
+                return;
+            }
+        }
+        let range = format!("{}:{}", root.part_num, root.part_num);
+        if !run_cmd("partx", &["-u", "-n", &range, &disk_dev]) {
+            log(&format!("grow_root_filesystem: partx -u -n {range} {disk_dev} failed"));
+            return;
+        }
+        if let Some(updated) = read_sysfs_u64(&part_size_path) {
+            part_sectors = updated;
+        }
+        grew_partition = true;
+    }
+
+    let part_bytes = part_sectors.saturating_mul(512);
+    let fs_needs_grow = grew_partition
+        || root_fs_total_bytes().is_some_and(|fs_bytes| part_bytes.saturating_sub(fs_bytes) > (64 << 20));
+    if fs_needs_grow {
+        if run_cmd("resize2fs", &[&part_dev]) {
+            let new_gib = root_fs_total_bytes().unwrap_or(part_bytes) >> 30;
+            log(&format!("grew root {part_dev} to ~{new_gib} GiB in {} ms", t0.elapsed().as_millis()));
+        } else {
+            log(&format!("grow_root_filesystem: resize2fs {part_dev} failed"));
+        }
+    }
+}
+
+fn find_root_disk_name() -> Option<String> {
+    find_root_partition().map(|r| r.disk)
 }
 
 fn discover_nvme_candidates() -> Vec<NvmeCandidate> {
@@ -818,9 +1032,12 @@ pub fn main() -> ! {
     let _ = fs::create_dir_all("/var/lib/sbx/scratch");
     let _ = fs::create_dir_all("/var/log/sbx");
 
-    // Run local NVMe scratch format/mount IN PARALLEL with DHCP + IMDSv2 user-data fetch.
+    // Run root partition/ext4 expansion and local NVMe scratch format/mount IN PARALLEL with DHCP + IMDSv2 fetch
+    // so `/` is expanded to the full EBS volume size before `sandboxd` starts pulling any images (0 ms boot penalty).
+    let grow_thread = std::thread::spawn(grow_root_filesystem);
     let nvme_thread = std::thread::spawn(mount_local_nvme_scratch);
     let parsed = setup_network_and_userdata();
+    let _ = grow_thread.join();
     let nvme_mounted = nvme_thread.join().unwrap_or(false);
 
     let reserve_memory = parsed.as_ref().map_or(DEFAULT_RESERVE_BYTES, |p| p.reserve_memory);
@@ -987,5 +1204,61 @@ mod tests {
             vec![("dummy0".into(), false), ("eth0".into(), true), ("lo".into(), false), ("wg0".into(), false)];
         assert_eq!(select_primary_nic(&entries).as_deref(), Some("eth0"));
         assert_eq!(select_primary_nic(&[("dummy0".into(), false), ("lo".into(), false)]), None);
+    }
+
+    #[test]
+    fn decodes_linux_dev_major_minor() {
+        assert_eq!(dev_major_minor((259 << 8) | 2), (259, 2));
+        assert_eq!(dev_major_minor((259 << 8) | (1 << 20)), (259, 256));
+    }
+
+    #[test]
+    fn parses_root_partition_for_nvme_and_xen_devices() {
+        assert_eq!(
+            parse_root_partition("nvme0n1p2", None),
+            Some(RootPartition { disk: "nvme0n1".into(), part: "nvme0n1p2".into(), part_num: 2 })
+        );
+        assert_eq!(
+            parse_root_partition("/dev/xvda2", Some(2)),
+            Some(RootPartition { disk: "xvda".into(), part: "xvda2".into(), part_num: 2 })
+        );
+        assert_eq!(
+            parse_root_partition("/dev/sda1", None),
+            Some(RootPartition { disk: "sda".into(), part: "sda1".into(), part_num: 1 })
+        );
+        assert_eq!(parse_root_partition("/dev/root", None), None);
+        assert_eq!(parse_root_partition("nvme0n1", None), None);
+    }
+
+    #[test]
+    fn detects_when_root_partition_needs_growth() {
+        // 32 GiB partition on 220 GiB EBS disk -> must grow
+        assert!(needs_root_grow(220 * 2_097_152, 133_120, 32 * 2_097_152 - 135_168));
+        // Already fills 220 GiB disk (only GPT backup header slack left) -> no-op
+        assert!(!needs_root_grow(220 * 2_097_152, 133_120, 220 * 2_097_152 - 133_120 - 34));
+    }
+
+    #[test]
+    fn rewrites_sfdisk_gpt_dump_to_expand_partition_2_preserving_partuuid() {
+        let dump = "\
+label: gpt
+label-id: 11111111-2222-3333-4444-555555555555
+device: /dev/nvme0n1
+unit: sectors
+first-lba: 34
+last-lba: 67108830
+sector-size: 512
+
+/dev/nvme0n1p1 : start=        2048, size=      131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=AAAAAAAA-0001-4000-8000-000000000001, name=\"SBXESP\"
+/dev/nvme0n1p2 : start=      133120, size=    66975677, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=5B800001-0002-4000-8000-000000000002, name=\"sbxroot\"
+";
+        let rewritten = rewrite_sfdisk_dump_for_grow(dump, "/dev/nvme0n1p2").unwrap();
+        assert!(!rewritten.contains("last-lba:"), "last-lba must be stripped so sfdisk relocates backup GPT header");
+        assert!(rewritten.contains("/dev/nvme0n1p1 : start=        2048, size=      131072"));
+        assert!(rewritten.contains(
+            "/dev/nvme0n1p2 : start=      133120, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=5B800001-0002-4000-8000-000000000002, name=\"sbxroot\""
+        ));
+        assert!(!rewritten.contains("size=    66975677"));
+        assert!(rewrite_sfdisk_dump_for_grow(dump, "/dev/nvme0n1p9").is_none());
     }
 }

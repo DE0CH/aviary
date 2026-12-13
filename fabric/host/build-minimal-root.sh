@@ -112,7 +112,7 @@ mount -t sysfs sysfs "$ROOT/sys"
 
 chroot "$ROOT" /sbin/apk add --no-cache \
   busybox iproute2 nftables wireguard-tools-wg curl ca-certificates \
-  zstd tar coreutils rsync e2fsprogs util-linux procps-ng fuse3 >/dev/null
+  zstd tar coreutils rsync e2fsprogs e2fsprogs-extra util-linux sfdisk partx procps-ng fuse3 >/dev/null
 chroot "$ROOT" /usr/sbin/update-ca-certificates >/dev/null 2>&1 || true
 
 # Minimal static host files
@@ -164,7 +164,7 @@ chroot "$ROOT" /usr/local/bin/runsc --version
 chroot "$ROOT" /usr/local/bin/juicefs version
 chroot "$ROOT" /usr/local/bin/crane version
 chroot "$ROOT" /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c \
-  'command -v ip nft wg curl zstd tar cp rsync mkfs.ext4 mount swapon udhcpc sysctl >/dev/null'
+  'command -v ip nft wg curl zstd tar cp rsync mkfs.ext4 resize2fs sfdisk partx mount swapon udhcpc sysctl >/dev/null'
 
 # Create standard sandboxd directory tree
 install -d -m 700 "$ROOT/etc/sbx" "$ROOT/etc/sbx/tls" "$ROOT/var/lib/sbx" "$ROOT/var/lib/sbx/images" "$ROOT/var/lib/sbx/scratch" "$ROOT/var/log/sbx"
