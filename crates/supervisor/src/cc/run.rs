@@ -2651,12 +2651,18 @@ impl Driver {
             let (uid, gid) = (self.cfg.launch.uid, self.cfg.launch.gid);
             let claude = descriptor.claude.clone();
             let extra = if extra_context.is_empty() {
-                format!("{}\n\n{}", launch::QWEN_SEND_FILE, launch::ASK_COMMAND)
+                format!(
+                    "{}\n\n{}\n\n{}",
+                    launch::QWEN_SEND_FILE,
+                    launch::ASK_COMMAND,
+                    launch::TURN_RELEASE_NOTE
+                )
             } else {
                 format!(
-                    "{}\n\n{}\n\n{extra_context}",
+                    "{}\n\n{}\n\n{}\n\n{extra_context}",
                     launch::QWEN_SEND_FILE,
-                    launch::ASK_COMMAND
+                    launch::ASK_COMMAND,
+                    launch::TURN_RELEASE_NOTE
                 )
             };
             let use_gemini_api =

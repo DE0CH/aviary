@@ -310,9 +310,6 @@ async fn e2(h: &Harness) -> anyhow::Result<()> {
     r
 }
 
-/// The conversation E3 left (E19 probes its sandbox).
-static E3_CONVERSATION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
 /// E3: a tool turn writes /workspace/a.txt; the file downloads byte-equal and is on the `JuiceFS` mount.
 async fn e3(h: &Harness) -> anyhow::Result<()> {
     let token = h.mint(ALICE, 3600, None).await?;
@@ -345,7 +342,6 @@ async fn e3(h: &Harness) -> anyhow::Result<()> {
         ensure!(status == 200 && &body[..] == b"hi\n", "download: {status} {body:?}");
         let on_host = std::fs::read(format!("{JFS}/ws/{id}/a.txt")).context("ws/<id>/a.txt on the JuiceFS mount")?;
         ensure!(on_host == b"hi\n", "the mount's copy: {on_host:?}");
-        let _ = E3_CONVERSATION.set(id);
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -358,45 +354,54 @@ async fn e3(h: &Harness) -> anyhow::Result<()> {
 
 /// E19: from a sandbox Pod, nothing but the proxy is reachable.
 async fn e19(h: &Harness) -> anyhow::Result<()> {
-    let id = E3_CONVERSATION
-        .get()
-        .context("e19 runs after e3 (it probes e3's sandbox)")?;
-    let pod = h.sandbox_pod(id).await?.context("e3's sandbox Pod is gone")?;
-    let name = pod.metadata.name.clone().unwrap_or_default();
-    let magpie = h.pod_ip("magpie").await?;
-    let hermit = h.pod_ip("hermit").await?;
-    let svc: k8s_openapi::api::core::v1::Service =
-        kube::Api::namespaced(h.kube.clone(), crate::NS).get("magpie").await?;
-    let magpie_svc = svc.spec.and_then(|s| s.cluster_ip).unwrap_or_default();
-    let probes = [
-        ("magpie by name", "http://magpie/healthz".to_owned()),
-        ("magpie's Service", format!("http://{magpie_svc}/healthz")),
-        ("a magpie Pod", format!("http://{magpie}:8080/healthz")),
-        ("hermit's port 8080", format!("http://{hermit}:8080/healthz")),
-        ("the internet", "https://1.1.1.1/".to_owned()),
-    ];
-    for (what, url) in probes {
-        let (ok, out) = h
-            .exec(
-                &name,
-                &["curl", "-sS", "-o", "/dev/null", "-m", "5", "--noproxy", "*", &url],
-            )
-            .await?;
-        ensure!(!ok, "a sandbox reached {what} ({url}) without the proxy: {out}");
-    }
-    // the control: the proxy itself answers (403 for a path outside a fixed name's routes)
-    let (ok, out) = h
-        .exec(
-            &name,
-            &[
-                "sh",
-                "-c",
-                "curl -sS -o /dev/null -w '%{http_code}' -m 10 -x \"$HTTP_PROXY\" http://magpie/healthz",
-            ],
-        )
-        .await?;
-    ensure!(ok && out.trim() == "403", "the proxy from the sandbox: {ok} {out}");
-    Ok(())
+    let m = marker("E19");
+    h.script(slow(&m, 60_000, 1)).await?;
+    as_alice(h, |mut ws| async move {
+        let r = async {
+            let id = create(&mut ws, &format!("Hold for network probes ({m})")).await?;
+            let name = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
+            let magpie = h.pod_ip("magpie").await?;
+            let hermit = h.pod_ip("hermit").await?;
+            let svc: k8s_openapi::api::core::v1::Service =
+                kube::Api::namespaced(h.kube.clone(), crate::NS).get("magpie").await?;
+            let magpie_svc = svc.spec.and_then(|s| s.cluster_ip).unwrap_or_default();
+            let probes = [
+                ("magpie by name", "http://magpie/healthz".to_owned()),
+                ("magpie's Service", format!("http://{magpie_svc}/healthz")),
+                ("a magpie Pod", format!("http://{magpie}:8080/healthz")),
+                ("hermit's port 8080", format!("http://{hermit}:8080/healthz")),
+                ("the internet", "https://1.1.1.1/".to_owned()),
+            ];
+            for (what, url) in probes {
+                let (ok, out) = h
+                    .exec(
+                        &name,
+                        &["curl", "-sS", "-o", "/dev/null", "-m", "5", "--noproxy", "*", &url],
+                    )
+                    .await?;
+                ensure!(!ok, "a sandbox reached {what} ({url}) without the proxy: {out}");
+            }
+            // the control: the proxy itself answers (403 for a path outside a fixed name's routes)
+            let (ok, out) = h
+                .exec(
+                    &name,
+                    &[
+                        "sh",
+                        "-c",
+                        "curl -sS -o /dev/null -w '%{http_code}' -m 10 -x \"$HTTP_PROXY\" http://magpie/healthz",
+                    ],
+                )
+                .await?;
+            ensure!(ok && out.trim() == "403", "the proxy from the sandbox: {ok} {out}");
+            let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
+            Ok(())
+        }
+        .await;
+        (ws, r)
+    })
+    .await
 }
 
 /// E16: the ops page through pigeon (admin only) and hermit's snapshot for the monitor.
@@ -549,8 +554,11 @@ async fn cc(h: &Harness) -> anyhow::Result<()> {
         turn_end_nth(&mut ws, &id, 2).await?;
         send(&mut ws, &id, &format!("After compaction ({m}-after)")).await?;
         turn_end_nth(&mut ws, &id, 3).await?;
-        let pod = h.sandbox_pod(&id).await?.context("the sandbox went away")?;
-        let pod = pod.metadata.name.clone().unwrap_or_default();
+        let hold_m = format!("{m}-hold");
+        h.script(slow(&hold_m, 60_000, 1)).await?;
+        send(&mut ws, &id, &format!("Hold to inspect transcript ({hold_m})")).await?;
+        let pod = sandbox_of(h, &id).await?;
+        in_the_pause(&mut ws, &id).await?;
         let dir = "/home/sandbox/.claude/projects/-workspace";
         let (ok, main) = h.exec(&pod, &["cat", &format!("{dir}/{id}.jsonl")]).await?;
         ensure!(ok, "the main transcript: {main}");
@@ -568,6 +576,8 @@ async fn cc(h: &Harness) -> anyhow::Result<()> {
             ok && meta.contains("general-purpose"),
             "the subagent's meta file: {meta}"
         );
+        let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+        let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
         let lines: Vec<Value> = main.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         ensure!(
             lines
@@ -822,7 +832,14 @@ async fn e10(h: &Harness) -> anyhow::Result<()> {
             ensure!(ok, "kill -9 the supervisor: {out}");
             let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
             ensure!(end["type"] == "turn_completed", "the turn ended {end}");
-            let lines = transcript(h, &pod, &id).await?;
+            let hold_m = format!("{m}-hold");
+            h.script(slow(&hold_m, 60_000, 1)).await?;
+            send(&mut ws, &id, &format!("Hold to inspect transcript ({hold_m})")).await?;
+            let hold_pod = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
+            let lines = transcript(h, &hold_pod, &id).await?;
+            let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
             let mut seen = std::collections::BTreeSet::new();
             for l in &lines {
                 if let Some(u) = l["uuid"].as_str() {
@@ -875,10 +892,10 @@ async fn e11(h: &Harness) -> anyhow::Result<()> {
                 deleted.elapsed()
             );
             send(&mut ws, &id, &format!("Again on a new computer ({m}-again)")).await?;
-            let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
-            ensure!(end["type"] == "turn_completed", "the next turn ended {end}");
             let new_pod = sandbox_of(h, &id).await?;
             ensure!(new_pod != pod, "the same sandbox Pod");
+            let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
+            ensure!(end["type"] == "turn_completed", "the next turn ended {end}");
             resumed(h, &id).await
         }
         .await;
@@ -908,15 +925,20 @@ async fn e12(h: &Harness) -> anyhow::Result<()> {
             let id = create(&mut ws, &format!("Before the idle release ({})", marker("E12"))).await?;
             let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
             ensure!(end["type"] == "turn_completed", "the first turn ended {end}");
-            let pod = sandbox_of(h, &id).await?;
+            let pod = h.sandbox_pod(&id).await?;
             let waited = Instant::now();
-            // the socket keeps reading meanwhile: pigeon's pings want their pongs (pigeon 7.1.3)
-            let until = Instant::now() + Duration::from_secs(300);
-            while h.sandbox_pod(&id).await?.is_some() {
-                ensure!(Instant::now() < until, "{pod} not released within 300 s");
-                let _ = ws.drain(Duration::from_secs(3)).await;
+            if let Some(pod) = pod {
+                let name = pod.metadata.name.as_deref().unwrap_or("<unnamed>");
+                // the socket keeps reading meanwhile: pigeon's pings want their pongs (pigeon 7.1.3)
+                let until = Instant::now() + Duration::from_secs(300);
+                while h.sandbox_pod(&id).await?.is_some() {
+                    ensure!(Instant::now() < until, "{name} not released within 300 s");
+                    let _ = ws.drain(Duration::from_secs(3)).await;
+                }
+                eprintln!("e12: {name} released {:?} after the turn", waited.elapsed());
+            } else {
+                eprintln!("e12: sandbox already released immediately after the turn");
             }
-            eprintln!("e12: {pod} released {:?} after the turn", waited.elapsed());
             send(&mut ws, &id, "After the release").await?;
             let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
             ensure!(
@@ -1384,12 +1406,13 @@ async fn e7(h: &Harness) -> anyhow::Result<()> {
 /// an overwrite), and the append at the file's size. It takes the conversation's lease from the supervisor, so it
 /// runs last on a conversation of its own.
 async fn stale(h: &Harness) -> anyhow::Result<()> {
+    let m = marker("STALE");
+    h.script(slow(&m, 60_000, 1)).await?;
     as_alice(h, |mut ws| async move {
         let r = async {
-            let id = create(&mut ws, &format!("A sandbox to write in ({})", marker("STALE"))).await?;
-            let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
-            ensure!(end["type"] == "turn_completed", "the turn ended {end}");
+            let id = create(&mut ws, &format!("A sandbox to write in ({m})")).await?;
             let pod = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
             let script = r#"
 set -u
 m=http://magpie/v1/sandbox
@@ -1430,6 +1453,8 @@ echo "read $(curl -sS -m 10 -x "$HTTP_PROXY" $H -H "aviary-lease: $lease" "$m/cc
             );
             ensure!(line("next").ends_with(" 200") && line("next").contains("\"size\":8"), "the next append: {}", line("next"));
             ensure!(line("read") == "read b25lCnR3bwo=", "magpie's file: {}", line("read"));
+            let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
             Ok(())
         }
         .await;
@@ -1759,9 +1784,15 @@ async fn e4(h: &Harness) -> anyhow::Result<()> {
             let path = sent["path"].as_str().context("no path")?.to_owned();
             let original = std::fs::read(format!("{JFS}/ws/{id}/{path}")).context("the file on the mount")?;
             let want = sha2::Sha256::digest(&original);
+            let rm_m = marker("E4RM");
+            h.script(slow(&rm_m, 60_000, 1)).await?;
+            send(&mut ws, &id, &format!("Hold to remove workspace copy ({rm_m})")).await?;
             let pod = sandbox_of(h, &id).await?;
+            in_the_pause(&mut ws, &id).await?;
             let (ok, out) = h.exec(&pod, &["rm", &format!("/workspace/{path}")]).await?;
             ensure!(ok, "rm: {out}");
+            let _ = ws.rpc("cancel_agent_request", json!({"agentId": id})).await;
+            let _ = turn_end_kind(&mut ws, &id, Duration::from_secs(30)).await;
             let resp = h
                 .pigeon(
                     Method::GET,

@@ -170,6 +170,11 @@ then prints the answer. Only the user's answer ends the question: if the command
 background, the question stays open, `ask wait ID` waits for it again and `ask status ID` looks once. Where these \
 instructions name AskUserQuestion, this command is it.";
 
+/// Tells every harness that the sandbox is released on turn end and only `/workspace` persists across turns.
+pub const TURN_RELEASE_NOTE: &str = "Your sandbox is released immediately when each turn ends, and the next turn \
+starts in a fresh container. Only /workspace persists between turns; files outside /workspace (such as /tmp, caches, \
+and background processes) are not kept. Put anything needed across turns in /workspace.";
+
 /// The argv of 6.1 (`bin` is the harness's binary in a sandbox).
 #[must_use]
 pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
@@ -199,9 +204,12 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
                 "--append-system-prompt",
             ]);
             if start.extra_context.is_empty() {
-                a.push(ASK_COMMAND.to_owned());
+                a.push(format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}"));
             } else {
-                a.push(format!("{ASK_COMMAND}\n\n{}", start.extra_context));
+                a.push(format!(
+                    "{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}\n\n{}",
+                    start.extra_context
+                ));
             }
             a
         }
@@ -219,9 +227,12 @@ pub fn argv(bin: &str, session: &Session, start: &Start) -> Vec<String> {
             a.extend(QWEN_EXCLUDED_TOOLS.iter().map(|t| format!("--exclude-tools={t}")));
             a.extend(["--model".to_owned(), start.model.clone()]);
             let instructions = if start.instructions.is_empty() {
-                format!("{QWEN_SEND_FILE}\n\n{ASK_COMMAND}")
+                format!("{QWEN_SEND_FILE}\n\n{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")
             } else {
-                format!("{}\n\n{QWEN_SEND_FILE}\n\n{ASK_COMMAND}", start.instructions)
+                format!(
+                    "{}\n\n{QWEN_SEND_FILE}\n\n{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}",
+                    start.instructions
+                )
             };
             a.extend(["--append-system-prompt".to_owned(), instructions]);
             a
@@ -457,7 +468,11 @@ mod tests {
         for t in ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"] {
             assert!(DISALLOWED_TOOLS.split(',').any(|d| d == t), "{t}");
         }
-        assert!(a.windows(2).any(|w| w == ["--append-system-prompt", ASK_COMMAND]));
+        assert!(a.windows(2).any(|w| w
+            == [
+                "--append-system-prompt",
+                &format!("{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")
+            ]));
         assert_eq!(a[a.len() - 2..], ["--session-id".to_owned(), "c1".to_owned()]);
         assert!(a.iter().any(|x| x == "--include-partial-messages"));
         for absent in ["--model", "--mcp-config", "--resume-session-at"] {
@@ -504,7 +519,7 @@ mod tests {
         let at = a.iter().position(|x| x == "--append-system-prompt").unwrap();
         assert_eq!(
             a[at + 1],
-            format!("You help the staff.\n\n{QWEN_SEND_FILE}\n\n{ASK_COMMAND}")
+            format!("You help the staff.\n\n{QWEN_SEND_FILE}\n\n{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")
         );
         assert!(
             a.iter().any(|x| x == "--exclude-tools=ask_user_question"),
@@ -529,7 +544,10 @@ mod tests {
         // no managed instructions: how it sends files alone
         let bare = argv(QWEN_BIN, &Session::new(Harness::Qwen, "c1"), &Start::default());
         let at = bare.iter().position(|x| x == "--append-system-prompt").unwrap();
-        assert_eq!(bare[at + 1], format!("{QWEN_SEND_FILE}\n\n{ASK_COMMAND}"));
+        assert_eq!(
+            bare[at + 1],
+            format!("{QWEN_SEND_FILE}\n\n{ASK_COMMAND}\n\n{TURN_RELEASE_NOTE}")
+        );
     }
 
     /// Qwen Code refuses a session id that is not a UUID of version 1 to 5 (it prints its usage and exits): a

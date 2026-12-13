@@ -833,9 +833,13 @@ async fn units(core: &Core, sizing: &Sizing) -> Result<HashMap<String, u32>, Fab
 
 /// 13.6: an AWS host with no non-gone rows (none migrating to it either), not booting, older than
 /// `minHostLifetimeSeconds` -> `TerminateInstances`, row `gone`. Decided under the placement lock, so no placement
-/// lands on it meanwhile.
+/// lands on it meanwhile. An active host whose free slots are still needed to cover active warm typing hints,
+/// waiting sandboxes, or `spareSlots` (`plan.need`) is kept even when `minHostLifetimeSeconds` is 0.
 async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, FabricError> {
     let min_life = ms(secs(core.cfg.file.fabric.min_host_lifetime_seconds));
+    let sizing = Gvisor::sizing(&core.cfg);
+    let dead = secs(core.cfg.file.fabric.host_dead_seconds);
+    let cfg = &core.cfg;
     let gone = aviary_pg::tx!(&core.pool, |t| -> Result<Option<HostRow>, aviary_pg::Error> {
         t.execute(
             "select pg_advisory_xact_lock($1::int4, $2::int4)",
@@ -856,6 +860,19 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
             return Ok(None);
         };
         let h = HostRow::from_row(&r)?;
+        if h.status == HostStatus::Active {
+            let rules = placement::rules_in(t, sizing, dead).await?;
+            let plan = infra_pool::plan_in(t, cfg, &rules, false).await?;
+            if plan.need > 0 {
+                let host_slots = match (h.mem_total, h.mem_reserve, h.cpus) {
+                    (Some(mt), Some(mr), Some(c)) => sizing.slots(mt, mr, c, h.max_sandboxes),
+                    _ => plan.per_host,
+                };
+                if plan.available.saturating_sub(host_slots) < plan.need {
+                    return Ok(None);
+                }
+            }
+        }
         let reason = if h.status == HostStatus::Active {
             "empty".to_owned()
         } else {
