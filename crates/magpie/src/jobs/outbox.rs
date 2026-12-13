@@ -116,6 +116,22 @@ async fn deleted_release_applies(pool: &Pool, conversation: Uuid) -> Result<bool
     Ok(row.is_none_or(|r| r.get::<_, bool>(0)))
 }
 
+/// Whether a soft `release_sandbox {reason: requested}` for `conversation` still applies: the conversation is still
+/// `idle` with no active turn and no queued follow-up messages.
+async fn idle_release_applies(pool: &Pool, conversation: Uuid) -> Result<bool> {
+    let row = pool
+        .get()
+        .await?
+        .query_opt(
+            "select run_state = 'idle' and active_turn is null
+                and not exists (select 1 from pending_messages where conversation_id = $1)
+             from conversations where id = $1",
+            &[&conversation],
+        )
+        .await?;
+    Ok(row.is_none_or(|r| r.get::<_, bool>(0)))
+}
+
 /// How one call ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -233,6 +249,19 @@ where
                 .execute("delete from outbox where id = $1", &[&id])
                 .await?;
             tracing::info!(id, conversation = %conversation_id, "outbox release dropped: the conversation was restored");
+            continue;
+        }
+        if let Item::ReleaseSandbox {
+            conversation_id,
+            reason: ConversationReleaseReason::Requested,
+        } = &item
+            && !idle_release_applies(pool, *conversation_id).await?
+        {
+            pool.get()
+                .await?
+                .execute("delete from outbox where id = $1", &[&id])
+                .await?;
+            tracing::info!(id, conversation = %conversation_id, "outbox release dropped: the conversation is no longer idle");
             continue;
         }
         let outcome = tokio::time::timeout(limits::OUTBOX_CALL_TIMEOUT, deliver.deliver(&item))

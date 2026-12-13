@@ -140,9 +140,25 @@ fn is_scratch_disk_full(code: Option<&str>, detail: Option<&str>) -> bool {
     lower.contains("enospc") || lower.contains("no space left on device")
 }
 
+/// Whether a failed turn's error code already means its sandbox is gone (no live sandbox left to release).
+fn is_sandbox_gone_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "sandbox.lost"
+                | "sandbox.failed"
+                | "sandbox.busy"
+                | "sandbox.deleted"
+                | "sandbox.offboarded"
+                | "sandbox.start_failed"
+        )
+    )
+}
+
 /// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`) or scratch-disk exhaustion, enqueues a clean
 /// sandbox recycle so the next turn starts in a fresh container while preserving `/workspace` and history.
-async fn record_failure(tx: &Tx<'_>, turn: &Turn, code: Option<&str>, detail: Option<&str>) -> Result<()> {
+/// Returns `true` when a sandbox release was already enqueued.
+async fn record_failure(tx: &Tx<'_>, turn: &Turn, code: Option<&str>, detail: Option<&str>) -> Result<bool> {
     if code == Some("run.oom") || is_scratch_disk_full(code, detail) {
         tracing::error!(
             conversation = %turn.conversation,
@@ -159,16 +175,16 @@ async fn record_failure(tx: &Tx<'_>, turn: &Turn, code: Option<&str>, detail: Op
             },
         )
         .await?;
-    } else {
-        tracing::warn!(
-            conversation = %turn.conversation,
-            turn = %turn.id,
-            code = code.unwrap_or(""),
-            detail = detail.unwrap_or(""),
-            "turn failed"
-        );
+        return Ok(true);
     }
-    Ok(())
+    tracing::warn!(
+        conversation = %turn.conversation,
+        turn = %turn.id,
+        code = code.unwrap_or(""),
+        detail = detail.unwrap_or(""),
+        "turn failed"
+    );
+    Ok(false)
 }
 
 /// Ends `turn` (not ended yet; its conversation is locked by the caller, owned by `person`).
@@ -188,9 +204,11 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
         .error
         .as_ref()
         .map(|e| e.detail.clone().unwrap_or_else(|| e.message.clone()));
-    if ending.outcome == TurnOutcome::Failed {
-        record_failure(tx, turn, code.as_deref(), detail.as_deref()).await?;
-    }
+    let recycled = if ending.outcome == TurnOutcome::Failed {
+        record_failure(tx, turn, code.as_deref(), detail.as_deref()).await?
+    } else {
+        false
+    };
     tx.execute(
         "update turns set state = $2, ended_at = now(), end_seq = $3, error_code = $4, error_detail = $5,
                 usage = coalesce($6, usage), duration_ms = coalesce(coalesce(parked_ms, 0) + $7, duration_ms, parked_ms), deadline = null,
@@ -241,10 +259,30 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
                 last_turn = $2,
                 activity_at = now()
              from old where c.id = $1
-             returning old.sandbox_phase",
+             returning old.sandbox_phase, c.deleted_at is not null",
             &[&turn.conversation, &turn.id, &run_state, &background],
         )
         .await?;
+    let deleted: bool = row.get(1);
+    if !recycled && run_state == "idle" && !deleted && !is_sandbox_gone_code(code.as_deref()) {
+        let has_pending: bool = tx
+            .query_one(
+                "select exists (select 1 from pending_messages where conversation_id = $1)",
+                &[&turn.conversation],
+            )
+            .await?
+            .get(0);
+        if !has_pending {
+            crate::jobs::outbox::enqueue(
+                tx,
+                &crate::jobs::outbox::Item::ReleaseSandbox {
+                    conversation_id: turn.conversation,
+                    reason: hermit_api::sandbox::ConversationReleaseReason::Requested,
+                },
+            )
+            .await?;
+        }
+    }
     if row.get::<_, Option<String>>(0).as_deref() == Some("preparing") {
         changes::emit(
             tx,

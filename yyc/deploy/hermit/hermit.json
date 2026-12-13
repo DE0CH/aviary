@@ -85,7 +85,7 @@
     "cpuOvercommit": 3,
     "spareSlots": 0,
     "minAvailableMemory": "256Mi",
-    "minHostLifetimeSeconds": 900,
+    "minHostLifetimeSeconds": 0,
     "hostDeadSeconds": 30,
     "gatewayDeadSeconds": 120,
     "gatewaySettleSeconds": 120,
