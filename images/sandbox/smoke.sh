@@ -345,7 +345,7 @@ done
 check "a start_turn from magpie ran Claude Code to the end: ${end:-no end}" test "$end" = completed
 x sh -c 'cat /var/lib/supervisor/run/*/stdout.ndjson' > "$work/stdout.ndjson" 2>/dev/null
 claude_pid=$(x sh -c 'for p in /proc/[0-9]*; do
-  if [ "$(tr "\0" " " < $p/cmdline 2>/dev/null | cut -d" " -f1)" = /opt/claude-code/bin/claude ]; then basename $p; fi
+  if [ "$(tr "\0" "\n" < $p/cmdline 2>/dev/null | head -n1)" = /opt/claude-code/bin/claude ]; then basename $p; fi
 done' | head -1)
 check "Claude Code runs as uid 1000 from /opt/claude-code/bin/claude (pid ${claude_pid:-none})" \
   x sh -c "test -n '$claude_pid' && test \"\$(awk '/^Uid:/ {print \$2}' /proc/$claude_pid/status)\" = 1000"

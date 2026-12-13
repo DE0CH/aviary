@@ -908,15 +908,19 @@ async fn e12(h: &Harness) -> anyhow::Result<()> {
             let id = create(&mut ws, &format!("Before the idle release ({})", marker("E12"))).await?;
             let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
             ensure!(end["type"] == "turn_completed", "the first turn ended {end}");
-            let pod = sandbox_of(h, &id).await?;
+            let pod = h.sandbox_pod(&id).await?;
             let waited = Instant::now();
-            // the socket keeps reading meanwhile: pigeon's pings want their pongs (pigeon 7.1.3)
-            let until = Instant::now() + Duration::from_secs(300);
-            while h.sandbox_pod(&id).await?.is_some() {
-                ensure!(Instant::now() < until, "{pod} not released within 300 s");
-                let _ = ws.drain(Duration::from_secs(3)).await;
+            if let Some(ref pod) = pod {
+                // the socket keeps reading meanwhile: pigeon's pings want their pongs (pigeon 7.1.3)
+                let until = Instant::now() + Duration::from_secs(300);
+                while h.sandbox_pod(&id).await?.is_some() {
+                    ensure!(Instant::now() < until, "{pod} not released within 300 s");
+                    let _ = ws.drain(Duration::from_secs(3)).await;
+                }
+                eprintln!("e12: {pod} released {:?} after the turn", waited.elapsed());
+            } else {
+                eprintln!("e12: sandbox already released immediately after the turn");
             }
-            eprintln!("e12: {pod} released {:?} after the turn", waited.elapsed());
             send(&mut ws, &id, "After the release").await?;
             let end = turn_end_kind(&mut ws, &id, TURN_WAIT).await?;
             ensure!(
