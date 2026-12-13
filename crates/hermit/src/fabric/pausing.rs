@@ -325,9 +325,9 @@ pub fn checkpoint_object(id: Uuid, generation: i64) -> String {
 pub const fn checkpoint_backoff(consecutive_failures: u32) -> std::time::Duration {
     match consecutive_failures {
         0 => std::time::Duration::ZERO,
-        1 => std::time::Duration::from_secs(120),
-        2 => std::time::Duration::from_secs(300),
-        _ => std::time::Duration::from_secs(900),
+        1 => std::time::Duration::from_mins(2),
+        2 => std::time::Duration::from_mins(5),
+        _ => std::time::Duration::from_mins(15),
     }
 }
 
@@ -376,7 +376,7 @@ impl CheckpointTracker {
             },
         );
         if self.failures.len() > 256 {
-            let cutoff = now.checked_sub(std::time::Duration::from_secs(3600));
+            let cutoff = now.checked_sub(std::time::Duration::from_hours(1));
             if let Some(cutoff) = cutoff {
                 self.failures.retain(|k, v| *k == id || v.next_allowed_at >= cutoff);
             }
@@ -620,28 +620,28 @@ mod tests {
         assert!(!tr.try_begin(c, t0), "concurrency cap of 2 must be enforced");
 
         // 1st failure -> 2m backoff
-        assert_eq!(tr.finish(a, false, t0), Some(std::time::Duration::from_secs(120)));
+        assert_eq!(tr.finish(a, false, t0), Some(std::time::Duration::from_mins(2)));
         assert!(!tr.try_begin(a, t0 + std::time::Duration::from_secs(119)));
-        assert!(tr.try_begin(a, t0 + std::time::Duration::from_secs(120)));
+        assert!(tr.try_begin(a, t0 + std::time::Duration::from_mins(2)));
 
         // 2nd failure -> 5m backoff
-        let t1 = t0 + std::time::Duration::from_secs(120);
-        assert_eq!(tr.finish(a, false, t1), Some(std::time::Duration::from_secs(300)));
+        let t1 = t0 + std::time::Duration::from_mins(2);
+        assert_eq!(tr.finish(a, false, t1), Some(std::time::Duration::from_mins(5)));
         assert!(!tr.try_begin(a, t1 + std::time::Duration::from_secs(299)));
-        assert!(tr.try_begin(a, t1 + std::time::Duration::from_secs(300)));
+        assert!(tr.try_begin(a, t1 + std::time::Duration::from_mins(5)));
 
         // 3rd+ failure -> 15m cap
-        let t2 = t1 + std::time::Duration::from_secs(300);
-        assert_eq!(tr.finish(a, false, t2), Some(std::time::Duration::from_secs(900)));
-        let t3 = t2 + std::time::Duration::from_secs(900);
+        let t2 = t1 + std::time::Duration::from_mins(5);
+        assert_eq!(tr.finish(a, false, t2), Some(std::time::Duration::from_mins(15)));
+        let t3 = t2 + std::time::Duration::from_mins(15);
         assert!(tr.try_begin(a, t3));
-        assert_eq!(tr.finish(a, false, t3), Some(std::time::Duration::from_secs(900)));
+        assert_eq!(tr.finish(a, false, t3), Some(std::time::Duration::from_mins(15)));
 
         // Commit resets failure count completely
-        let t4 = t3 + std::time::Duration::from_secs(900);
+        let t4 = t3 + std::time::Duration::from_mins(15);
         assert!(tr.try_begin(a, t4));
         assert_eq!(tr.finish(a, true, t4), None);
         assert!(tr.try_begin(a, t4));
-        assert_eq!(tr.finish(a, false, t4), Some(std::time::Duration::from_secs(120)));
+        assert_eq!(tr.finish(a, false, t4), Some(std::time::Duration::from_mins(2)));
     }
 }

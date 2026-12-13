@@ -608,6 +608,9 @@ pub fn parse_root_partition(part_name: &str, explicit_part_num: Option<u32>) -> 
             part_num: explicit_part_num.unwrap_or(parsed_num),
         });
     }
+    if base.starts_with("nvme") || base.starts_with("mmcblk") || base.starts_with("loop") {
+        return None;
+    }
     let digit_start = base.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
     if digit_start == 0 || digit_start >= base.len() {
         return None;
