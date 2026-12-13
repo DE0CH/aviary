@@ -1678,15 +1678,15 @@ websockets==17.4 \
     --hash=sha256:f5f06f59e19aa0770aaf651ce91c196fa620b35aed49a7e6c36e7335f3f83db7 \
     --hash=sha256:fcac44d917672ad6257ad64b80b5168306f168a78cab5c0612e4c699caed18cf
     # via yt-dlp
-xlsxwriter==3.3.5 \
-    --hash=sha256:428f41ab403564b0c4572112aa1f6ff92bbe2a4a75eb2f18e4e631b8d3645808 \
-    --hash=sha256:655bd84020f3edbff5b5b6bd188d0b9865064c999aafccdae63e44d3f9dadf7e
+xlsxwriter==3.3.6 \
+    --hash=sha256:685797489e0a88470efa96c433ff463e0991edd136ca85f99811f549947efe0b \
+    --hash=sha256:eca2c42e07de1b00a7c32154661c7b52b198cb0efa37774e3d2c4b5d79125593
     # via
     #   -r images/sandbox/requirements.in
     #   python-pptx
-yt-dlp==2026.12.6 \
-    --hash=sha256:3001cfa50c0f272c708a4c4b309fbfd0548334ae85b09d5488e338d878c62a75 \
-    --hash=sha256:68889fa4cd4a5fc89487cd0c53bb7e33ec1ec8213df249604a6a6bb7adde1992
+yt-dlp==2026.12.12 \
+    --hash=sha256:76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974 \
+    --hash=sha256:972667be758bdcecc53a45bd8cadd16b90f36acc8d8e3678bda3edbb7fe44b0a
     # via -r images/sandbox/requirements.in
 yt-dlp-ejs==0.9.0 \
     --hash=sha256:26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b \
