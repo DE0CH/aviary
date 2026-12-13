@@ -504,7 +504,7 @@ impl Pipeline {
             let mut none = [0u8; 0];
             let o = collect(&self.kids[i], &mut none, if failed { 5_000 } else { timeout_ms });
             codes[i] = o.code;
-            let _ = errs[i].push(o.err.as_str().trim());
+            errs[i].push_lossy(crate::util::tail_chars(o.err.as_str().trim(), 260));
             if o.code != 0 {
                 failed = true;
             }
@@ -514,17 +514,18 @@ impl Pipeline {
         }
         let mut e = Error::new(500, "");
         for i in 0..self.n {
-            let _ = core::fmt::Write::write_fmt(
-                &mut e.msg,
-                format_args!(
-                    "{}{}: exit {}{}{}",
-                    if i == 0 { "" } else { " | " },
-                    self.names[i].as_str(),
-                    codes[i],
-                    if errs[i].as_str().is_empty() { "" } else { ": " },
-                    errs[i].as_str()
-                ),
-            );
+            if i > 0 {
+                e.msg.push_lossy(" | ");
+            }
+            let mut hdr = Str::<64>::new();
+            let _ =
+                core::fmt::Write::write_fmt(&mut hdr, format_args!("{}: exit {}", self.names[i].as_str(), codes[i]));
+            e.msg.push_lossy(hdr.as_str());
+            if !errs[i].as_str().is_empty() {
+                e.msg.push_lossy(": ");
+                let cap = if codes[i] != 0 { 240 } else { 60 };
+                e.msg.push_lossy(crate::util::tail_chars(errs[i].as_str(), cap));
+            }
         }
         Err(e)
     }
@@ -538,6 +539,80 @@ impl Pipeline {
             close(k.stderr);
         }
     }
+
+    /// Aborts still-running stages and reaps all stages, returning a compact summary of any stage that had already
+    /// exited non-zero (for example `s3-put` failing with 403 and breaking the pipe into `stream-sink`).
+    pub fn abort_and_report(self) -> Str<300> {
+        let mut out = Str::<300>::new();
+        for i in (0..self.n).rev() {
+            let k = self.kids[i];
+            if let Some(code) = wait(k.pid, false) {
+                let err = drain_stderr(k.stderr);
+                close(k.stdout);
+                if code != 0 {
+                    if !out.is_empty() {
+                        out.push_lossy(" | ");
+                    }
+                    let mut hdr = Str::<64>::new();
+                    let _ =
+                        core::fmt::Write::write_fmt(&mut hdr, format_args!("{}: exit {code}", self.names[i].as_str()));
+                    out.push_lossy(hdr.as_str());
+                    let trimmed = err.as_str().trim();
+                    if !trimmed.is_empty() {
+                        out.push_lossy(": ");
+                        out.push_lossy(crate::util::tail_chars(trimmed, 180));
+                    }
+                }
+            } else {
+                kill(k.pid);
+                wait(k.pid, true);
+                close(k.stdout);
+                close(k.stderr);
+            }
+        }
+        out
+    }
+}
+
+/// Drains already-buffered bytes from a closed/exited child's stderr pipe without blocking, keeping the last 300 bytes.
+fn drain_stderr(fd: i32) -> Str<300> {
+    if fd < 0 {
+        return Str::new();
+    }
+    let mut err_tail = [0u8; 300];
+    let mut err_len = 0usize;
+    let mut scratch = [0u8; 4096];
+    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // Bound reads to 16 chunks so a grandchild holding the fd open cannot stall abort.
+    for _ in 0..16 {
+        // SAFETY: `pfd` is a valid single pollfd entry.
+        let r = unsafe { libc::poll(&raw mut pfd, 1, 0) };
+        if r <= 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP)) == 0 {
+            break;
+        }
+        // SAFETY: `scratch` is writable for `scratch.len()` bytes.
+        let k = unsafe { libc::read(fd, scratch.as_mut_ptr().cast(), scratch.len()) };
+        if k <= 0 {
+            break;
+        }
+        let src = &scratch[..k as usize];
+        if src.len() >= err_tail.len() {
+            let l = err_tail.len();
+            err_tail.copy_from_slice(&src[src.len() - l..]);
+            err_len = l;
+        } else {
+            let keep = (err_tail.len() - src.len()).min(err_len);
+            err_tail.copy_within(err_len - keep..err_len, 0);
+            err_tail[keep..keep + src.len()].copy_from_slice(src);
+            err_len = keep + src.len();
+        }
+    }
+    close(fd);
+    let mut et = &err_tail[..err_len];
+    while !et.is_empty() && core::str::from_utf8(et).is_err() {
+        et = &et[1..];
+    }
+    Str::lossy(core::str::from_utf8(et).unwrap_or(""))
 }
 
 /// `a | b`, run to its end. Errors carry both stderrs.
@@ -577,6 +652,42 @@ mod tests {
                 .err()
                 .unwrap();
         assert!(e.msg.as_str().contains("sh: exit 4: broke"), "{}", e.msg.as_str());
+        // long stderr (>300 bytes, like tar ENOSPC spam) must preserve its tail instead of being dropped
+        let long = start_pipeline(&[
+            (&["printf", "x"], &[]),
+            (
+                &[
+                    "sh",
+                    "-c",
+                    "cat >/dev/null; i=0; while [ $i -lt 20 ]; do echo \"tar: file-$i: Cannot write: No space left on device\" >&2; i=$((i+1)); done; exit 2",
+                ],
+                &[],
+            ),
+        ])
+        .ok()
+        .unwrap()
+        .finish(5_000)
+        .err()
+        .unwrap();
+        assert!(
+            long.msg.as_str().contains("sh: exit 2:") && long.msg.as_str().contains("No space left on device"),
+            "{}",
+            long.msg.as_str()
+        );
+        // abort_and_report surfaces a downstream stage that already exited non-zero without stalling on upstream
+        let p = start_pipeline(&[
+            (&["sh", "-c", "sleep 30"], &[]),
+            (&["sh", "-c", "echo 'HTTP 403 AccessDenied' >&2; exit 1"], &[]),
+        ])
+        .ok()
+        .unwrap();
+        crate::util::sleep_ms(100);
+        let report = p.abort_and_report();
+        assert!(
+            report.as_str().contains("sh: exit 1:") && report.as_str().contains("HTTP 403 AccessDenied"),
+            "{}",
+            report.as_str()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

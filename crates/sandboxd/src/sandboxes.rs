@@ -1051,14 +1051,24 @@ impl Sandboxes {
         )?;
         let o = run(argv, sc.small, 15 * 60_000)?;
         if o.code != 0 {
-            mem.abort();
-            let tail = tail_chars(o.err.as_str().trim(), 300);
+            let pipe_err = mem.abort_and_report();
+            let tail = tail_chars(o.err.as_str().trim(), 220);
+            let mut detail: Str<360> = Str::new();
+            detail.push_lossy(tail);
+            if !pipe_err.is_empty() {
+                detail.push_lossy("; pipeline: ");
+                detail.push_lossy(tail_chars(pipe_err.as_str(), 120));
+            }
             // a paused one (a frozen sandbox's eviction) that is still paused is still here, as a running one is
             if matches!(self.status(name, sc.big).as_str(), "running" | "paused") {
-                return Err(err!(409, "the freeze failed before the sandbox stopped; it still runs here: {tail}"));
+                return Err(err!(
+                    409,
+                    "the freeze failed before the sandbox stopped; it still runs here: {}",
+                    detail.as_str()
+                ));
             }
             self.cleanup(&lk, name, Some(e.spec.ip.as_str()));
-            return Err(err!(502, "the freeze failed after the sandbox stopped; it is lost: {tail}"));
+            return Err(err!(502, "the freeze failed after the sandbox stopped; it is lost: {}", detail.as_str()));
         }
         let memory_ms = mono_ms() - t0;
         let lost = |s: &Self, why: &str| {
@@ -1213,10 +1223,16 @@ impl Sandboxes {
         guard.armed = false;
 
         if co_code != 0 || ro.code != 0 {
-            mem.abort();
+            let pipe_err = mem.abort_and_report();
             crate::util::remove_file(ckpt_img.as_str());
-            let why = if co_code != 0 { co_err.as_str() } else { tail_chars(ro.err.as_str().trim(), 250) };
-            return Err(err!(409, "checkpoint failed: {why}"));
+            let why = if co_code != 0 { co_err.as_str() } else { tail_chars(ro.err.as_str().trim(), 200) };
+            let mut detail: Str<380> = Str::new();
+            detail.push_lossy(tail_chars(why, 220));
+            if !pipe_err.is_empty() {
+                detail.push_lossy("; pipeline: ");
+                detail.push_lossy(tail_chars(pipe_err.as_str(), 140));
+            }
+            return Err(err!(409, "checkpoint failed: {}", detail.as_str()));
         }
         if let Err(x) = mem.finish(5 * 60_000) {
             crate::util::remove_file(ckpt_img.as_str());

@@ -313,20 +313,86 @@ async fn evict(
 }
 
 /// Allocates the S3 object prefix for generational checkpoint `gen` of sandbox `id`.
+/// Uses the `frozen/{id}/` prefix so it is authorized by the freeze bucket IAM policy (`frozen/*`) and shares
+/// the per-sandbox incremental chunk store (`frozen/{id}/chunks/*`) with freeze/evict.
 #[must_use]
 pub fn checkpoint_object(id: Uuid, generation: i64) -> String {
-    format!("checkpoints/{id}/gen-{generation}-{}", Uuid::new_v4().simple())
+    format!("frozen/{id}/gen-{generation}-{}", Uuid::new_v4().simple())
+}
+
+/// Exponential backoff after consecutive background generational checkpoint failures: 2m -> 5m -> 15m.
+#[must_use]
+pub const fn checkpoint_backoff(consecutive_failures: u32) -> std::time::Duration {
+    match consecutive_failures {
+        0 => std::time::Duration::ZERO,
+        1 => std::time::Duration::from_secs(120),
+        2 => std::time::Duration::from_secs(300),
+        _ => std::time::Duration::from_secs(900),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CheckpointFailure {
+    consecutive: u32,
+    next_allowed_at: std::time::Instant,
+}
+
+/// Tracks in-flight background generational checkpoints (max 2 concurrent) and per-sandbox failure backoff so a
+/// failing checkpoint never storms gVisor every scaler tick.
+#[derive(Debug, Default)]
+pub struct CheckpointTracker {
+    in_flight: std::collections::HashSet<Uuid>,
+    failures: std::collections::HashMap<Uuid, CheckpointFailure>,
+}
+
+impl CheckpointTracker {
+    /// Reserves a slot for `id` if under the concurrency cap, not already running, and not in failure backoff.
+    pub fn try_begin(&mut self, id: Uuid, now: std::time::Instant) -> bool {
+        if self.in_flight.len() >= 2 || self.in_flight.contains(&id) {
+            return false;
+        }
+        if self.failures.get(&id).is_some_and(|f| now < f.next_allowed_at) {
+            return false;
+        }
+        self.in_flight.insert(id);
+        true
+    }
+
+    /// Releases the in-flight slot for `id`, resetting backoff on commit or advancing exponential backoff on failure.
+    /// Returns the backoff duration applied on failure (`None` on success).
+    pub fn finish(&mut self, id: Uuid, ok: bool, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.in_flight.remove(&id);
+        if ok {
+            self.failures.remove(&id);
+            return None;
+        }
+        let consecutive = self.failures.get(&id).map_or(1, |f| f.consecutive.saturating_add(1));
+        let wait = checkpoint_backoff(consecutive);
+        self.failures.insert(
+            id,
+            CheckpointFailure {
+                consecutive,
+                next_allowed_at: now + wait,
+            },
+        );
+        if self.failures.len() > 256 {
+            let cutoff = now.checked_sub(std::time::Duration::from_secs(3600));
+            if let Some(cutoff) = cutoff {
+                self.failures.retain(|k, v| *k == id || v.next_allowed_at >= cutoff);
+            }
+        }
+        Some(wait)
+    }
 }
 
 /// Spawns non-blocking background generational checkpoints (Priority 1E Tier 4) for up to 2 `ready` sandboxes whose
 /// latest committed checkpoint is missing or older than `checkpoints.interval_seconds`.
-#[allow(clippy::implicit_hasher)]
 pub async fn schedule_checkpoints(
     core: &Arc<Core>,
     clients: &Clients,
     ec2: Option<&Arc<dyn Ec2>>,
     key: Option<&FreezeKey>,
-    in_flight: &Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
+    tracker: &Arc<std::sync::Mutex<CheckpointTracker>>,
 ) -> usize {
     let Some(cp_cfg) = core.cfg.file.fabric.checkpoints.as_ref().filter(|c| c.enabled) else {
         return 0;
@@ -350,7 +416,7 @@ pub async fn schedule_checkpoints(
                      s.ready_at
                    ) <= now() - ($1::bigint * interval '1 second')
              order by s.ready_at asc
-             limit 4",
+             limit 8",
             &[&interval_secs],
         )
         .await
@@ -358,6 +424,7 @@ pub async fn schedule_checkpoints(
         return 0;
     };
 
+    let now = std::time::Instant::now();
     let mut spawned = 0usize;
     for r in rows {
         let id: Uuid = match r.try_get(0) {
@@ -378,18 +445,17 @@ pub async fn schedule_checkpoints(
         };
         let max_gen: i64 = r.try_get(4).unwrap_or(0);
         {
-            let mut set = in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if set.len() >= 2 || set.contains(&id) {
+            let mut tr = tracker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !tr.try_begin(id, now) {
                 continue;
             }
-            set.insert(id);
         }
         let core = Arc::clone(core);
         let clients = clients.clone();
         let ec2 = Arc::clone(ec2);
         let key = key.clone();
         let bucket = freeze_cfg.bucket.clone();
-        let in_flight = Arc::clone(in_flight);
+        let tracker = Arc::clone(tracker);
         tokio::spawn(async move {
             let res = run_one_checkpoint(
                 &core,
@@ -404,13 +470,20 @@ pub async fn schedule_checkpoints(
                 max_gen + 1,
             )
             .await;
-            if let Err(e) = res {
-                tracing::warn!(sandbox = %id, host = %host, error = %e, "background generational checkpoint skipped");
-            }
-            in_flight
+            let backoff = tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&id);
+                .finish(id, res.is_ok(), std::time::Instant::now());
+            if let Err(e) = res {
+                let retry_in_secs = backoff.map_or(0, |d| d.as_secs());
+                tracing::warn!(
+                    sandbox = %id,
+                    host = %host,
+                    retry_in_secs,
+                    error = %e,
+                    "background generational checkpoint skipped"
+                );
+            }
         });
         spawned += 1;
     }
@@ -520,5 +593,55 @@ mod tests {
             objects(&o),
             vec![o.clone(), format!("{o}.scratch"), format!("frozen/{id}/chunks/*")]
         );
+    }
+
+    #[test]
+    fn checkpoint_object_uses_frozen_prefix_and_shared_chunk_store() {
+        let id = Uuid::from_u128(9);
+        let o = checkpoint_object(id, 3);
+        assert!(o.starts_with(&format!("frozen/{id}/gen-3-")), "{o}");
+        assert_eq!(
+            objects(&o),
+            vec![o.clone(), format!("{o}.scratch"), format!("frozen/{id}/chunks/*")]
+        );
+    }
+
+    #[test]
+    fn checkpoint_tracker_enforces_concurrency_and_exponential_backoff() {
+        let mut tr = CheckpointTracker::default();
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let c = Uuid::from_u128(3);
+        let t0 = std::time::Instant::now();
+
+        assert!(tr.try_begin(a, t0));
+        assert!(!tr.try_begin(a, t0), "duplicate in-flight must be skipped");
+        assert!(tr.try_begin(b, t0));
+        assert!(!tr.try_begin(c, t0), "concurrency cap of 2 must be enforced");
+
+        // 1st failure -> 2m backoff
+        assert_eq!(tr.finish(a, false, t0), Some(std::time::Duration::from_secs(120)));
+        assert!(!tr.try_begin(a, t0 + std::time::Duration::from_secs(119)));
+        assert!(tr.try_begin(a, t0 + std::time::Duration::from_secs(120)));
+
+        // 2nd failure -> 5m backoff
+        let t1 = t0 + std::time::Duration::from_secs(120);
+        assert_eq!(tr.finish(a, false, t1), Some(std::time::Duration::from_secs(300)));
+        assert!(!tr.try_begin(a, t1 + std::time::Duration::from_secs(299)));
+        assert!(tr.try_begin(a, t1 + std::time::Duration::from_secs(300)));
+
+        // 3rd+ failure -> 15m cap
+        let t2 = t1 + std::time::Duration::from_secs(300);
+        assert_eq!(tr.finish(a, false, t2), Some(std::time::Duration::from_secs(900)));
+        let t3 = t2 + std::time::Duration::from_secs(900);
+        assert!(tr.try_begin(a, t3));
+        assert_eq!(tr.finish(a, false, t3), Some(std::time::Duration::from_secs(900)));
+
+        // Commit resets failure count completely
+        let t4 = t3 + std::time::Duration::from_secs(900);
+        assert!(tr.try_begin(a, t4));
+        assert_eq!(tr.finish(a, true, t4), None);
+        assert!(tr.try_begin(a, t4));
+        assert_eq!(tr.finish(a, false, t4), Some(std::time::Duration::from_secs(120)));
     }
 }
