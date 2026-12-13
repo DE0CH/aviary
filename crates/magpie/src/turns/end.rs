@@ -155,6 +155,32 @@ fn is_sandbox_gone_code(code: Option<&str>) -> bool {
     )
 }
 
+/// Enqueues a soft sandbox release when a turn ends in `idle` with no queued follow-up messages and the sandbox is
+/// not already gone.
+async fn release_if_idle(tx: &Tx<'_>, conversation: Uuid, code: Option<&str>) -> Result<()> {
+    if is_sandbox_gone_code(code) {
+        return Ok(());
+    }
+    let has_pending: bool = tx
+        .query_one(
+            "select exists (select 1 from pending_messages where conversation_id = $1)",
+            &[&conversation],
+        )
+        .await?
+        .get(0);
+    if !has_pending {
+        crate::jobs::outbox::enqueue(
+            tx,
+            &crate::jobs::outbox::Item::ReleaseSandbox {
+                conversation_id: conversation,
+                reason: hermit_api::sandbox::ConversationReleaseReason::Requested,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`) or scratch-disk exhaustion, enqueues a clean
 /// sandbox recycle so the next turn starts in a fresh container while preserving `/workspace` and history.
 /// Returns `true` when a sandbox release was already enqueued.
@@ -264,24 +290,8 @@ pub async fn end(tx: &Tx<'_>, person: &str, turn: &Turn, ending: Ending) -> Resu
         )
         .await?;
     let deleted: bool = row.get(1);
-    if !recycled && run_state == "idle" && !deleted && !is_sandbox_gone_code(code.as_deref()) {
-        let has_pending: bool = tx
-            .query_one(
-                "select exists (select 1 from pending_messages where conversation_id = $1)",
-                &[&turn.conversation],
-            )
-            .await?
-            .get(0);
-        if !has_pending {
-            crate::jobs::outbox::enqueue(
-                tx,
-                &crate::jobs::outbox::Item::ReleaseSandbox {
-                    conversation_id: turn.conversation,
-                    reason: hermit_api::sandbox::ConversationReleaseReason::Requested,
-                },
-            )
-            .await?;
-        }
+    if !recycled && run_state == "idle" && !deleted {
+        release_if_idle(tx, turn.conversation, code.as_deref()).await?;
     }
     if row.get::<_, Option<String>>(0).as_deref() == Some("preparing") {
         changes::emit(
