@@ -38,6 +38,18 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// Returns the last `n` bytes (adjusted forward to a UTF-8 char boundary) of `s`.
+pub(crate) fn tail_chars(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut i = s.len() - n;
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    &s[i..]
+}
+
 /// An io::Error's message without allocating (its Display allocates for OS errors).
 pub fn io_msg(e: &std::io::Error) -> Str<160> {
     let mut s = Str::new();

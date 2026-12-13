@@ -243,13 +243,18 @@ fn premake_upper(spec: &Spec, upper: &str) -> Res<()> {
 }
 
 fn premake_dir(image: &str, upper: &str, rel: &str) -> Res<()> {
+    let lower_root = path!("/var/lib/sbx/images/{image}/rootfs");
+    premake_dir_from(lower_root.as_str(), upper, rel)
+}
+
+fn premake_dir_from(lower_root: &str, upper: &str, rel: &str) -> Res<()> {
     use std::os::unix::fs::MetadataExt;
     {
         let up = paths::join(upper, rel);
         if std::fs::symlink_metadata(up.as_str()).is_ok() {
             return Ok(());
         }
-        let lower = path!("/var/lib/sbx/images/{image}/rootfs{rel}");
+        let lower = paths::join(lower_root, rel);
         let (mode, uid, gid) = match std::fs::symlink_metadata(lower.as_str()) {
             Ok(m) if m.is_dir() => (m.mode() & 0o7777, m.uid(), m.gid()),
             Ok(_) => return Ok(()), // not a directory in the image: leave it to the overlay
@@ -308,18 +313,23 @@ pub fn ensure_nvme_workspace(spec: &Spec) -> Res<P> {
 }
 
 /// Keeps `/home/claude/workspace -> /workspace` resolving transparently for transcripts referencing legacy paths
-/// when `/home/claude` is not mounted separately.
+/// when `/home/claude` is not mounted separately. Uses `premake_dir_from` so `upper/home` and `upper/home/claude`
+/// inherit the lower image's `uid`/`gid`/`mode` instead of shadowing `/home/claude` as `root:root (0755)`.
 fn ensure_legacy_workspace_link(spec: &Spec, upper: &str) {
+    let lower_root = path!("/var/lib/sbx/images/{}/rootfs", spec.image.as_str());
+    ensure_legacy_workspace_link_from(spec, lower_root.as_str(), upper);
+}
+
+fn ensure_legacy_workspace_link_from(spec: &Spec, lower_root: &str, upper: &str) {
     if spec.mounts().any(|(_, p)| p == "/home/claude" || p.starts_with("/home/claude/")) {
         return;
     }
-    let home_claude = paths::join(upper, "/home/claude");
     let link = paths::join(upper, "/home/claude/workspace");
     if std::fs::symlink_metadata(link.as_str()).is_ok() {
         return;
     }
-    let _ = crate::util::mkdir(paths::join(upper, "/home").as_str(), 0o755);
-    let _ = crate::util::mkdir(home_claude.as_str(), 0o755);
+    let _ = premake_dir_from(lower_root, upper, "/home");
+    let _ = premake_dir_from(lower_root, upper, "/home/claude");
     let _ = std::os::unix::fs::symlink("/workspace", link.as_str());
 }
 
@@ -646,6 +656,46 @@ mod tests {
         assert_eq!(workspace_dir("c0ffee-1").as_str(), "/var/lib/sbx/jfs/ws/c0ffee-1");
         // /drive is made in the upper layer like /workspace (a migration's destination, see MOUNT_PATHS)
         assert!(MOUNT_PATHS.contains(&"/drive") && MOUNT_PATHS.contains(&"/workspace"));
+    }
+
+    #[test]
+    fn legacy_workspace_link_preserves_lower_home_claude_ownership_and_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let base = std::env::temp_dir().join(format!("sbx-legacy-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let lower = base.join("lower");
+        let upper = base.join("upper");
+        let lower_home = lower.join("home");
+        let lower_claude = lower_home.join("claude");
+        std::fs::create_dir_all(&lower_claude).unwrap();
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::set_permissions(&lower_home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&lower_claude, std::fs::Permissions::from_mode(0o750)).unwrap();
+
+        let body = br#"{"name":"sbx-abc","ip":"10.98.0.10","image":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"memory":2147483648,"mounts":[]}"#;
+        let spec = Spec::parse(body, "10.98.0.0/16").ok().unwrap();
+        ensure_legacy_workspace_link_from(&spec, lower.to_str().unwrap(), upper.to_str().unwrap());
+
+        let lm = std::fs::symlink_metadata(&lower_claude).unwrap();
+        let um = std::fs::symlink_metadata(upper.join("home/claude")).unwrap();
+        assert_eq!(um.uid(), lm.uid());
+        assert_eq!(um.gid(), lm.gid());
+        assert_eq!(um.mode() & 0o7777, 0o750, "upper/home/claude must inherit lower mode");
+        assert_eq!(
+            std::fs::read_link(upper.join("home/claude/workspace")).unwrap(),
+            std::path::Path::new("/workspace")
+        );
+
+        // When /home/claude is mounted separately, ensure_legacy_workspace_link_from does nothing.
+        let upper2 = base.join("upper2");
+        std::fs::create_dir_all(&upper2).unwrap();
+        let mounted = br#"{"name":"sbx-abc","ip":"10.98.0.10","image":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cpu":1,"memory":2147483648,"mounts":[{"folder":"home/c0ffee-1","path":"/home/claude"}]}"#;
+        let spec2 = Spec::parse(mounted, "10.98.0.0/16").ok().unwrap();
+        ensure_legacy_workspace_link_from(&spec2, lower.to_str().unwrap(), upper2.to_str().unwrap());
+        assert!(std::fs::symlink_metadata(upper2.join("home/claude")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

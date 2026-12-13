@@ -11,7 +11,7 @@ use crate::json::{self, Val, W};
 use crate::net;
 use crate::proc::{self, Io, collect, quiet, run, spawn};
 use crate::runsc;
-use crate::util::{Error, Log, Res, each_dir_entry, iso, mono_ms, now_ms, read_file};
+use crate::util::{Error, Log, Res, each_dir_entry, iso, mono_ms, now_ms, read_file, tail_chars};
 use crate::{err, path, paths};
 use core::fmt::Write as _;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -2145,17 +2145,6 @@ fn notify_relay(to: &str, msg: &[u8; 8]) -> bool {
     }
     let mut ok = [0u8; 2];
     c.read_exact(&mut ok).is_ok() && &ok == b"OK"
-}
-
-fn tail_chars(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        return s;
-    }
-    let mut i = s.len() - n;
-    while !s.is_char_boundary(i) {
-        i += 1;
-    }
-    &s[i..]
 }
 
 /// How long a sandbox's console is served after it ended.
