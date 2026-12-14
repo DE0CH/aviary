@@ -140,6 +140,9 @@ pub struct HostInfo {
     /// EC2 instance type this AWS host was launched with (for Spot rebalance cooldown tracking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_type: Option<String>,
+    /// EC2 purchase market (`"on-demand"` or `"spot"`), recorded at launch for Spot consolidation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<String>,
 }
 
 impl HostInfo {
@@ -192,6 +195,7 @@ impl HostInfo {
             last_pass_at: prev.and_then(|p| p.last_pass_at),
             subnet_id: prev.and_then(|p| p.subnet_id.clone()),
             instance_type: prev.and_then(|p| p.instance_type.clone()),
+            market: prev.and_then(|p| p.market.clone()),
         }
     }
 
@@ -282,6 +286,18 @@ impl HostRow {
     #[must_use]
     pub fn is_gateway(&self) -> bool {
         self.kind == HostKind::Gateway
+    }
+
+    /// Whether this AWS host was launched as On-Demand (eligible for background Spot consolidation).
+    #[must_use]
+    pub fn is_on_demand(&self) -> bool {
+        self.kind == HostKind::Aws && self.info.as_ref().and_then(|i| i.market.as_deref()) == Some("on-demand")
+    }
+
+    /// Whether this AWS host was launched as Spot.
+    #[must_use]
+    pub fn is_spot(&self) -> bool {
+        self.kind == HostKind::Aws && self.info.as_ref().and_then(|i| i.market.as_deref()) == Some("spot")
     }
 
     /// Answered within `dead` (13.3: placeable only while seen within `hostDeadSeconds`).

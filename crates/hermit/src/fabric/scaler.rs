@@ -399,6 +399,13 @@ async fn steps(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
         }
     }
 
+    // 9b. Background Spot consolidation: demand launches always use On-Demand for fast cold starts;
+    // once steady-state sandboxes are Ready and eligible for live migration, periodically probe Spot
+    // capacity and live-migrate off On-Demand onto Spot with zero disruption.
+    if let Ok(Launch::Launched) = consolidate_to_spot(g, core, &infra, &sizing, &units).await {
+        report.launched.push("spot-consolidation".into());
+    }
+
     // 10. a host that holds only frozen sandboxes is empty in the repacking (they take no capacity): they are
     // evicted, and the next pass finds the host empty and releases it. An urgently draining host evacuates every
     // sandbox (frozen and running) straight to object storage.
@@ -835,6 +842,140 @@ async fn units(core: &Core, sizing: &Sizing) -> Result<HashMap<String, u32>, Fab
 /// `minHostLifetimeSeconds` -> `TerminateInstances`, row `gone`. Decided under the placement lock, so no placement
 /// lands on it meanwhile. An active host whose free slots are still needed to cover active warm typing hints,
 /// waiting sandboxes, or `spareSlots` (`plan.need`) is kept even when `minHostLifetimeSeconds` is 0.
+/// Background Spot consolidation (Step 9b):
+/// - Phase B: if an Active Spot host already has free slots for an Active On-Demand host whose sandboxes are all
+///   `ready` and past `migration.min_age_seconds`, mark the On-Demand host `retiring` (`spot-consolidation`) so
+///   `moves()` live-migrates them onto Spot with zero disruption.
+/// - Phase A: otherwise, when no host is booting or retiring and `spot_probe_seconds` has elapsed since the last
+///   probe, try launching 1 transient Spot host (`LaunchMarket::SpotOnly`); if Spot is dry, keep On-Demand untouched.
+#[allow(clippy::too_many_lines)]
+async fn consolidate_to_spot(
+    g: &Gvisor,
+    core: &Core,
+    infra: &InfraPool<'_>,
+    sizing: &Sizing,
+    units: &HashMap<String, u32>,
+) -> Result<Launch, FabricError> {
+    let f = &core.cfg.file.fabric;
+    if !f.aws.spot || f.aws.spot_probe_seconds == 0 {
+        return Ok(Launch::Planned);
+    }
+    let live = hosts::live(&core.pool).await?;
+    let aws_hosts: Vec<&HostRow> = live.iter().filter(|h| h.kind == HostKind::Aws).collect();
+    if aws_hosts.is_empty() {
+        return Ok(Launch::Planned);
+    }
+    let min_age_ms = ms(secs(f.migration.min_age_seconds));
+    let conn = core.pool.get().await?;
+
+    // Active, non-draining On-Demand hosts with >= 1 sandbox where EVERY sandbox is ready & past min_age_seconds.
+    let mut eligible_od: Vec<(&HostRow, u32)> = Vec::new();
+    for &h in &aws_hosts {
+        if !h.is_on_demand() || h.status != HostStatus::Active || h.drain_mode() != HostDrain::None {
+            continue;
+        }
+        let u = units.get(&h.name).copied().unwrap_or(0);
+        if u == 0 {
+            continue;
+        }
+        let all_migratable: bool = conn
+            .query_one(
+                "select not exists(
+                   select 1 from sandboxes s
+                   where s.host = $1 and s.status <> 'gone'
+                     and (s.status <> 'ready' or s.migrating_to is not null
+                          or s.created_at > now() - $2::bigint * interval '1 millisecond')
+                 )",
+                &[&h.name, &min_age_ms],
+            )
+            .await?
+            .get(0);
+        if all_migratable {
+            eligible_od.push((h, u));
+        }
+    }
+    if eligible_od.is_empty() {
+        return Ok(Launch::Planned);
+    }
+
+    // Phase B: if an Active, non-draining Spot host can absorb an eligible On-Demand host, retire On-Demand now.
+    let fb = &f.aws.fallback_host;
+    let default_slots = sizing
+        .slots(
+            i64::try_from(crate::config::parse_quantity(&fb.memory).unwrap_or(0)).unwrap_or(0),
+            i64::try_from(crate::config::parse_quantity(&fb.reserve).unwrap_or(0)).unwrap_or(0),
+            i32::try_from(fb.cpus).unwrap_or(1),
+            None,
+        )
+        .max(1);
+    let active_spot: Vec<(&HostRow, u32)> = aws_hosts
+        .iter()
+        .copied()
+        .filter(|h| h.is_spot() && h.status == HostStatus::Active && h.drain_mode() == HostDrain::None)
+        .map(|h| {
+            let total = match (h.mem_total, h.mem_reserve, h.cpus) {
+                (Some(mt), Some(mr), Some(c)) => sizing.slots(mt, mr, c, h.max_sandboxes),
+                _ => default_slots,
+            };
+            let used = units.get(&h.name).copied().unwrap_or(0);
+            (h, total.saturating_sub(used))
+        })
+        .collect();
+
+    for (od, od_units) in &eligible_od {
+        if let Some((sp, _)) = active_spot.iter().find(|(_, free)| *free >= *od_units) {
+            let changed = conn
+                .execute(
+                    "update hosts set status = 'retiring', retire_by = 'spot-consolidation'
+                     where name = $1 and status = 'active'",
+                    &[&od.name],
+                )
+                .await?;
+            if changed > 0 {
+                tracing::info!(
+                    on_demand = %od.name,
+                    spot = %sp.name,
+                    units = od_units,
+                    "retiring On-Demand host for live migration onto Spot host"
+                );
+                hosts::event(
+                    &core.pool,
+                    "retire",
+                    Some(&od.name),
+                    None,
+                    serde_json::json!({"reason": "spot-consolidation", "target": sp.name}),
+                )
+                .await;
+            }
+            return Ok(Launch::Planned);
+        }
+    }
+
+    // Phase A: no Active Spot host can absorb yet; periodically probe Spot if no host is booting or retiring.
+    let any_booting_or_retiring = aws_hosts
+        .iter()
+        .any(|h| h.status == HostStatus::Booting || h.drain_mode() != HostDrain::None);
+    if any_booting_or_retiring {
+        return Ok(Launch::Planned);
+    }
+    let probe_every = std::time::Duration::from_secs(f.aws.spot_probe_seconds);
+    let due = {
+        let mut last = g
+            .last_spot_probe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = last.is_none_or(|l| l.elapsed() >= probe_every);
+        if due {
+            *last = Some(tokio::time::Instant::now());
+        }
+        due
+    };
+    if !due {
+        return Ok(Launch::Planned);
+    }
+    infra.launch_spot_consolidation().await
+}
+
 async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, FabricError> {
     let min_life = ms(secs(core.cfg.file.fabric.min_host_lifetime_seconds));
     let sizing = Gvisor::sizing(&core.cfg);
@@ -862,13 +1003,32 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
         let h = HostRow::from_row(&r)?;
         if h.status == HostStatus::Active {
             let rules = placement::rules_in(t, sizing, dead).await?;
-            let plan = infra_pool::plan_in(t, cfg, &rules, false).await?;
+            let plan = infra_pool::plan_in(t, cfg, &rules, true).await?;
             if plan.need > 0 {
                 let host_slots = match (h.mem_total, h.mem_reserve, h.cpus) {
                     (Some(mt), Some(mr), Some(c)) => sizing.slots(mt, mr, c, h.max_sandboxes),
                     _ => plan.per_host,
                 };
                 if plan.available.saturating_sub(host_slots) < plan.need {
+                    return Ok(None);
+                }
+            }
+            // Keep a freshly-booted empty Spot consolidation host alive while an Active On-Demand host holds
+            // sandboxes ready to live-migrate onto it.
+            if h.is_spot() && cfg.file.fabric.aws.spot {
+                let od_busy: bool = t
+                    .query_one(
+                        "select exists(
+                           select 1 from hosts od
+                           where od.kind = 'aws' and od.status = 'active'
+                             and od.info->>'market' = 'on-demand'
+                             and exists(select 1 from sandboxes s where s.host = od.name and s.status <> 'gone')
+                         )",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                if od_busy {
                     return Ok(None);
                 }
             }

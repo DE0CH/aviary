@@ -71,6 +71,16 @@ spec:
   owner: hermit
   ensure: present
 ---
+# Fresh database for aviary's hermit (distinct from legacy hermit-jarvis's `hermit` database to avoid migration collision)
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: chat-db-hermit-fabric, namespace: services }
+spec:
+  cluster: { name: chat-db }
+  name: hermit_fabric
+  owner: hermit
+  ensure: present
+---
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata: { name: chat-db-store, namespace: services }

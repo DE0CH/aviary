@@ -8,7 +8,7 @@ import type { BytePlusSeedanceModelPricing, RouteAuth, RouteMeter, VertexImagePr
 import { parseServiceAccount, type VertexConfig } from "./vertex.ts";
 
 export const EGRESS_CONFIG_PATH = "/etc/egress/egress.json";
-const REASONING: ReadonlySet<string> = new Set(["none", "low", "medium", "high", "max"]);
+const REASONING: ReadonlySet<string> = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
 const MODALITIES: ReadonlySet<string> = new Set(["text", "image", "video", "audio", "file"]);
 
 export interface EgressTranscription {
@@ -53,8 +53,8 @@ export interface EgressModel {
 }
 
 /** The harnesses a model can name. */
-export type Harness = "claude" | "qwen";
-const HARNESSES = new Set<string>(["claude", "qwen"]);
+export type Harness = "claude" | "qwen" | "antigravity";
+const HARNESSES = new Set<string>(["claude", "qwen", "antigravity"]);
 const UPSTREAMS = new Set<string>(["openrouter", "vertex"]);
 
 /** Which verified fact an `identityHeaders` header carries. */

@@ -257,6 +257,14 @@ impl<'a> InfraPool<'a> {
         launch(self.g, self.core, reason, transient).await
     }
 
+    /// Probes AWS for Spot capacity to launch a single transient Spot consolidation host (never falls back to On-Demand).
+    ///
+    /// # Errors
+    /// A database or non-capacity EC2 error.
+    pub async fn launch_spot_consolidation(&self) -> Result<Launch, FabricError> {
+        launch_spot_consolidation(self.g, self.core).await
+    }
+
     /// `TerminateInstances` for a host whose row is already `gone`, and its `terminate` event.
     pub async fn terminate_instance(&self, h: &HostRow, reason: &str) {
         terminate_instance(self.g, self.core, h, reason).await;
@@ -375,9 +383,82 @@ pub async fn launch(g: &Gvisor, core: &Core, reason: &str, transient: bool) -> R
         plan.per_host
     );
     for p in planned {
-        run_instance(g, core, &p, &gw_key, &why, transient).await?;
+        // Demand and retiring-host replacement launches always pick On-Demand for fast, predictable cold start
+        // and disruption-free Spot eviction recovery; background Spot consolidation moves steady-state sandboxes
+        // onto Spot via live migration once capacity is available.
+        run_instance(g, core, &p, &gw_key, &why, transient, LaunchMarket::OnDemandOnly).await?;
     }
     Ok(Launch::Launched)
+}
+
+/// Probes AWS for Spot capacity and launches a single transient Spot consolidation host (never falling back to
+/// On-Demand). Returns `Launch::Planned` silently when Spot capacity is unavailable or all candidates are cooled down.
+///
+/// # Errors
+/// Database errors or non-capacity EC2 errors.
+pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch, FabricError> {
+    let f = &core.cfg.file.fabric;
+    if g.ec2.is_none() || !f.aws.spot || f.aws.spot_probe_seconds == 0 {
+        return Ok(Launch::Planned);
+    }
+    let subnets = f.aws.effective_subnets();
+    let instance_types = f.aws.effective_instance_types();
+    let now_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
+    let candidates = g
+        .spot_cooldowns
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .spot_candidates(&subnets, &instance_types, now_ms);
+    if candidates.is_empty() {
+        return Ok(Launch::Planned);
+    }
+    let max_hosts = usize::try_from(f.aws.max_hosts).unwrap_or(usize::MAX).saturating_add(1);
+    let host_cidr = &f.host_cidr;
+    let gateway = &f.gateway.name;
+    let planned: Option<(Planned, String)> =
+        aviary_pg::tx!(&core.pool, |t| -> Result<Option<(Planned, String)>, FabricError> {
+            t.execute(
+                "select pg_advisory_xact_lock($1::int4, $2::int4)",
+                &[&LOCK_CLASS, &LOCK_LAUNCH],
+            )
+            .await?;
+            let live = hosts::live_in(t).await?;
+            let Some(gw_key) = live
+                .iter()
+                .find(|h| h.name == *gateway)
+                .and_then(|h| h.wg_public_key.clone())
+            else {
+                return Ok(None);
+            };
+            let aws_count = live.iter().filter(|h| h.kind == HostKind::Aws).count();
+            if aws_count >= max_hosts {
+                return Ok(None);
+            }
+            if live
+                .iter()
+                .any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting)
+            {
+                return Ok(None);
+            }
+            let used: BTreeSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
+            let Some(ip) = placement::free_address(host_cidr, &used, 10, Some(251)) else {
+                return Ok(None);
+            };
+            let ip = IpAddr::V4(ip);
+            let keys = ec2::wg_keys().map_err(|_| FabricError("no random source".into()))?;
+            let url = format!("https://{ip}:{}", sandboxd_api::PORT);
+            let name = insert_host(t, &url, ip, &keys.public_key, &|| {
+                ec2::host_name().map_err(|_| FabricError("no random source".into()))
+            })
+            .await?;
+            Ok(Some((Planned { name, keys, wg_ip: ip }, gw_key)))
+        })
+        .await?;
+    let Some((p, gw_key)) = planned else {
+        return Ok(Launch::Planned);
+    };
+    let launched = run_instance(g, core, &p, &gw_key, "spot consolidation", true, LaunchMarket::SpotOnly).await?;
+    Ok(if launched { Launch::Launched } else { Launch::Planned })
 }
 
 /// Inserts a new host's `booting` row under a name from `names` (the launch pass: [`ec2::host_name`], random), drawn
@@ -539,6 +620,15 @@ struct LaunchOutcome {
 /// when `aws.spot` is true, or `[On-Demand]` when false). For each market with multiple candidates, tries
 /// `CreateFleet(Type=instant)` first (falling back to sequential `RunInstances` only if `CreateFleet` is unsupported
 /// or unauthorized); on capacity exhaustion, advances across candidates and markets identically for Spot and On-Demand.
+/// Which EC2 purchase market(s) a launch attempt may try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchMarket {
+    /// On-Demand only: used for demand cold-starts and retiring-host replacements (fast, predictable boot).
+    OnDemandOnly,
+    /// Spot only: used for background consolidation probes (no On-Demand fallback if Spot is dry).
+    SpotOnly,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn launch_across_candidates(
     ec2: &dyn ec2::Ec2,
@@ -549,6 +639,7 @@ async fn launch_across_candidates(
     candidates: &[(&str, Option<&str>)],
     fallback_subnet: &str,
     fallback_type: Option<&str>,
+    launch_market: LaunchMarket,
 ) -> LaunchOutcome {
     let fallback_pair = [(fallback_subnet, fallback_type)];
     let list = if candidates.is_empty() {
@@ -556,7 +647,10 @@ async fn launch_across_candidates(
     } else {
         candidates
     };
-    let markets: &[bool] = if aws.spot { &[true, false] } else { &[false] };
+    let markets: &[bool] = match launch_market {
+        LaunchMarket::OnDemandOnly => &[false],
+        LaunchMarket::SpotOnly => &[true],
+    };
     let mut spot_fallback: Option<String> = None;
     let mut last_err: Option<ec2::Ec2Error> = None;
     let mut last_subnet = fallback_subnet.to_owned();
@@ -695,9 +789,10 @@ async fn run_instance(
     gw_key: &str,
     reason: &str,
     transient: bool,
-) -> Result<(), FabricError> {
+    launch_market: LaunchMarket,
+) -> Result<bool, FabricError> {
     let (Some(ec2), Some(secrets)) = (&g.ec2, &g.host_secrets) else {
-        return Ok(());
+        return Ok(false);
     };
     let f = &core.cfg.file.fabric;
     let ud = user_data(&core.cfg, &p.name, p.wg_ip, &p.keys.private_key, gw_key, secrets).to_string();
@@ -722,17 +817,27 @@ async fn run_instance(
             }),
             subnet: default_subnet.to_owned(),
             instance_type: default_type.map(str::to_owned),
-            market: if f.aws.spot { "spot" } else { "on-demand" },
+            market: if launch_market == LaunchMarket::SpotOnly {
+                "spot"
+            } else {
+                "on-demand"
+            },
             spot_fallback: None,
         }
     } else {
-        let candidates = if f.aws.spot {
+        let candidates = if launch_market == LaunchMarket::SpotOnly {
             g.spot_cooldowns
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .spot_candidates(&subnets, &instance_types, now_ms)
         } else {
-            Vec::new()
+            let mut all = Vec::with_capacity(subnets.len() * instance_types.len());
+            for &s in &subnets {
+                for &ity in &instance_types {
+                    all.push((s, ity));
+                }
+            }
+            all
         };
         launch_across_candidates(
             ec2.as_ref(),
@@ -743,6 +848,7 @@ async fn run_instance(
             &candidates,
             default_subnet,
             default_type,
+            launch_market,
         )
         .await
     };
@@ -752,6 +858,7 @@ async fn run_instance(
             let init_info = serde_json::json!({
                 "subnetId": chosen_subnet,
                 "instanceType": chosen_type,
+                "market": market,
             });
             c.execute(
                 "update hosts set instance_id = $2, private_ip = $3, info = coalesce(info, '{}'::jsonb) || $4::jsonb where name = $1",
@@ -779,6 +886,25 @@ async fn run_instance(
                 ev["spotFallback"] = serde_json::json!(code);
             }
             hosts::event(&core.pool, "launch", Some(&p.name), None, ev).await;
+            // Push the new host's WireGuard public key to hermit-gw immediately (tens of ms) while EC2 is still
+            // provisioning, instead of waiting for the next scaler tick.
+            if let Err(e) = g.push_gateway_peers(core).await {
+                tracing::warn!(host = %p.name, error = %e, "immediate gateway peer push after launch failed");
+            }
+            Ok(true)
+        }
+        Err(e) if launch_market == LaunchMarket::SpotOnly && ec2::is_spot_fallback_error(&e.code) => {
+            c.execute(
+                "update hosts set status = 'gone', gone_at = now(), gone_reason = 'spot capacity unavailable' where name = $1",
+                &[&p.name],
+            )
+            .await?;
+            tracing::info!(
+                host = %p.name,
+                code = %e.code,
+                "spot consolidation probe: no Spot capacity available; keeping On-Demand host"
+            );
+            Ok(false)
         }
         Err(e) => {
             let why = crate::db::clip(&format!("launch failed: {e}"), 500);
@@ -796,9 +922,9 @@ async fn run_instance(
                 serde_json::json!({"reason": reason, "code": e.code, "error": crate::db::clip(&e.message, 300)}),
             )
             .await;
+            Ok(false)
         }
     }
-    Ok(())
 }
 
 /// `TerminateInstances` for a host whose row is already `gone`, and its `terminate` event.
@@ -1056,6 +1182,7 @@ mod tests {
             instance_type: Some("m6id.xlarge".into()),
             instance_types: vec!["m6id.xlarge".into(), "c6id.xlarge".into()],
             rebalance_cooldown_seconds: 1800,
+            spot_probe_seconds: 300,
             tags: std::collections::BTreeMap::new(),
             fallback_host: crate::config::FallbackHost {
                 memory: "15Gi".into(),
@@ -1153,6 +1280,7 @@ mod tests {
             instance_type: Some("m6id.xlarge".into()),
             instance_types: vec!["m6id.xlarge".into()],
             rebalance_cooldown_seconds: 1800,
+            spot_probe_seconds: 300,
             tags: std::collections::BTreeMap::new(),
             fallback_host: crate::config::FallbackHost {
                 memory: "15Gi".into(),
@@ -1305,6 +1433,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn launch_across_candidates_uses_create_fleet_instant_with_fallback() {
         let aws = crate::config::AwsJson {
             region: "eu-central-1".into(),
@@ -1316,6 +1445,7 @@ mod tests {
             instance_type: Some("m6id.xlarge".into()),
             instance_types: vec!["m6id.xlarge".into(), "r6id.xlarge".into()],
             rebalance_cooldown_seconds: 1800,
+            spot_probe_seconds: 300,
             tags: std::collections::BTreeMap::new(),
             fallback_host: crate::config::FallbackHost {
                 memory: "15Gi".into(),
@@ -1336,8 +1466,19 @@ mod tests {
             fleet_calls: std::sync::Mutex::new(Vec::new()),
             run_calls: std::sync::Mutex::new(Vec::new()),
         };
-        let out =
-            launch_across_candidates(&ok, &aws, "aws-1", "{}", &[], &cands, "subnet-1a", Some("m6id.xlarge")).await;
+        // 1. SpotOnly probe succeeds via CreateFleet(instant)
+        let out = launch_across_candidates(
+            &ok,
+            &aws,
+            "aws-1",
+            "{}",
+            &[],
+            &cands,
+            "subnet-1a",
+            Some("m6id.xlarge"),
+            LaunchMarket::SpotOnly,
+        )
+        .await;
         assert_eq!(out.result.unwrap().id, "i-fleet-spot");
         assert_eq!(out.subnet, "subnet-1b");
         assert_eq!(out.instance_type.as_deref(), Some("r6id.xlarge"));
@@ -1345,22 +1486,53 @@ mod tests {
         assert_eq!(*ok.fleet_calls.lock().unwrap(), vec![(true, 2)]);
         assert!(ok.run_calls.lock().unwrap().is_empty());
 
-        // 2. Spot dry: immediate On-Demand CreateFleet(instant) fallback in 2nd call
+        // 2. OnDemandOnly demand launch skips Spot completely (1 call, fast cold start)
         let od = FleetFakeEc2 {
             spot_fleet_err: Some("InsufficientInstanceCapacity"),
             ondemand_fleet_ok: true,
             fleet_calls: std::sync::Mutex::new(Vec::new()),
             run_calls: std::sync::Mutex::new(Vec::new()),
         };
-        let out =
-            launch_across_candidates(&od, &aws, "aws-2", "{}", &[], &cands, "subnet-1a", Some("m6id.xlarge")).await;
+        let out = launch_across_candidates(
+            &od,
+            &aws,
+            "aws-2",
+            "{}",
+            &[],
+            &cands,
+            "subnet-1a",
+            Some("m6id.xlarge"),
+            LaunchMarket::OnDemandOnly,
+        )
+        .await;
         assert_eq!(out.result.unwrap().id, "i-fleet-od");
         assert_eq!(out.market, "on-demand");
-        assert_eq!(out.spot_fallback.as_deref(), Some("InsufficientInstanceCapacity"));
-        assert_eq!(*od.fleet_calls.lock().unwrap(), vec![(true, 2), (false, 2)]);
+        assert_eq!(*od.fleet_calls.lock().unwrap(), vec![(false, 2)]);
         assert!(od.run_calls.lock().unwrap().is_empty());
 
-        // 3. UnauthorizedOperation before IAM rollout: falls back to sequential RunInstances
+        // 3. SpotOnly when Spot is dry: returns error without falling back to On-Demand
+        let dry = FleetFakeEc2 {
+            spot_fleet_err: Some("InsufficientInstanceCapacity"),
+            ondemand_fleet_ok: true,
+            fleet_calls: std::sync::Mutex::new(Vec::new()),
+            run_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let out = launch_across_candidates(
+            &dry,
+            &aws,
+            "aws-2b",
+            "{}",
+            &[],
+            &cands,
+            "subnet-1a",
+            Some("m6id.xlarge"),
+            LaunchMarket::SpotOnly,
+        )
+        .await;
+        assert!(out.result.is_err());
+        assert_eq!(*dry.fleet_calls.lock().unwrap(), vec![(true, 2)]);
+
+        // 4. UnauthorizedOperation before IAM rollout: falls back to sequential RunInstances
         let unauth = FleetFakeEc2 {
             spot_fleet_err: Some("UnauthorizedOperation"),
             ondemand_fleet_ok: false,
@@ -1376,6 +1548,7 @@ mod tests {
             &cands,
             "subnet-1a",
             Some("m6id.xlarge"),
+            LaunchMarket::SpotOnly,
         )
         .await;
         assert_eq!(out.result.unwrap().id, "i-run");

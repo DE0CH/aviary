@@ -5,6 +5,28 @@
   },
   "models": [
     {
+      "id": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "harness": "antigravity",
+      "reasoning": "high",
+      "thinking": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "modalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "file"
+      ],
+      "visibleTo": [
+        "chendeyao000@gmail.com"
+      ]
+    },
+    {
       "id": "deepseek/deepseek-v4.1-flash-1017",
       "label": "DeepSeek V4.1 Flash",
       "harness": "claude",

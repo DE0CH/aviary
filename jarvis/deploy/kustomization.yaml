@@ -1,21 +1,29 @@
-# Jarvis 4's chat (DE0CH/jarvis4 aviary/README.md): aviary's pigeon and magpie (the same builds as YYC AI), Jarvis 4's
-# hermit-jarvis, their Postgres chat-db. https://chat.deyaochen.com (pigeon) and https://chat-gw.deyaochen.com (the
-# session machines' gateway listener), both through the tunnel `services` (k8s/edge) behind Access (infra/cloudflare.py).
+# Jarvis 4's chat (single-namespace org deploy, identical layout to yyc/deploy and kamyee/deploy):
+# aviary's pigeon, magpie, hermit, egress, and Postgres chat-db in namespace `services`.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 # applied by the deploy run into Jarvis 4's tenant namespace (it was the Flux tenant's targetNamespace)
 namespace: services
 # branding.yaml: the chat's own look (app/packages/app src/yyc/brand.ts: the app bundle holds
 # neutral files under /branding/, pigeon mounts these over them), written by jarvis/branding.py from branding/
-resources: [db.yaml, magpie.yaml, pigeon.yaml, hermit.yaml, egress/egress.yaml, network.yaml, branding.yaml]
+resources: [db.yaml, magpie.yaml, pigeon.yaml, hermit/hermit.yaml, egress/egress.yaml, network.yaml, branding.yaml]
 # The tags are written by the deploy run (docs/DEPLOY.md: aviary-deploy set, from deploy/images.json): each image's tag
 # is the last commit that changed its part, the same builds as YYC AI's. `deploy` is a placeholder, never what runs.
 images:
   - {name: pigeon, newName: ghcr.io/de0ch/pigeon, newTag: "deploy"}
   - {name: magpie, newName: ghcr.io/de0ch/magpie, newTag: "deploy"}
+  - {name: hermit, newName: ghcr.io/de0ch/hermit, newTag: "deploy"}
   - {name: pigeon-app, newName: ghcr.io/de0ch/pigeon-app, newTag: "deploy"}
   - {name: egress, newName: ghcr.io/de0ch/egress, newTag: "deploy"}
 configMapGenerator:
+  - name: hermit-config
+    namespace: services
+    files:
+      - hermit/hermit.json
+      - hermit/catalogue.json
+      - hermit/system-prompt.md
+      - hermit/sandbox-rules.md
+      - hermit/title-system.md
   - name: egress-config
     namespace: services
     files: [egress/egress.json]

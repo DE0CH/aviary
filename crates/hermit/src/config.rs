@@ -435,10 +435,17 @@ pub struct AwsJson {
     /// Cooldown duration (seconds) after an early (<5 min) Spot rebalance/interruption on an `(AZ/subnet, instanceType)` pair.
     #[serde(default = "default_rebalance_cooldown_seconds")]
     pub rebalance_cooldown_seconds: u64,
+    /// Interval (seconds) between background Spot capacity probes while On-Demand hosts are running (`0` disables consolidation).
+    #[serde(default = "default_spot_probe_seconds")]
+    pub spot_probe_seconds: u64,
 }
 
 fn default_rebalance_cooldown_seconds() -> u64 {
     1200
+}
+
+fn default_spot_probe_seconds() -> u64 {
+    300
 }
 
 impl AwsJson {

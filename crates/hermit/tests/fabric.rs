@@ -2843,40 +2843,52 @@ async fn images_no_one_uses_go_from_the_bucket() {
     }
 }
 
-/// `fabric.aws.spot`: launches Spot instances when available and falls back immediately to On-Demand on Spot
-/// capacity errors without failing the launch.
+/// `fabric.aws.spot`: demand cold-start launches always pick On-Demand for fast boot; once an On-Demand host holds
+/// steady-state Ready sandboxes past `minAgeSeconds`, background Spot consolidation probes Spot and launches a Spot
+/// replacement without falling back to On-Demand when Spot is dry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn spot_launches_and_falls_back_to_on_demand() {
     let rig = Rig::new(
         "fabric_spot",
         |v| {
             v["fabric"]["aws"]["spot"] = json!(true);
+            v["fabric"]["aws"]["spotProbeSeconds"] = json!(1);
+            v["fabric"]["migration"]["minAgeSeconds"] = json!(0);
         },
         manual(),
     )
     .await;
     let (r, g) = rig.replica("hermit-a").await;
-    pass(&g, &r).await;
 
-    // 1. Spot succeeds
-    demand(&rig, "spot1@example.org").await;
-    pass(&g, &r).await;
+    // 1. Demand launch always picks On-Demand for fast cold start
+    let host_a = one_host(&rig, &g, &r).await;
     {
         let launched = rig.ec2.launched.lock().unwrap();
         assert_eq!(launched.len(), 1);
-        assert!(launched[0].3, "first launch should request Spot");
+        assert!(!launched[0].3, "demand cold-start launch should pick On-Demand");
     }
 
-    // 2. Spot returns InsufficientInstanceCapacity -> immediate fallback to On-Demand
+    // 2. Place a Ready sandbox on the On-Demand host; dry Spot probe fails quietly with no On-Demand fallback
+    let _ = rig.ready_on(&host_a, "198.18.0.29").await;
     *rig.ec2.fail_spot.lock().unwrap() = Some("InsufficientInstanceCapacity".into());
-    for i in 2..=10 {
-        demand(&rig, &format!("spot{i}@example.org")).await;
-    }
     pass(&g, &r).await;
     {
         let launched = rig.ec2.launched.lock().unwrap();
-        assert!(launched.len() >= 2, "fallback launch should succeed");
-        assert!(!launched[1].3, "second launch should have fallen back to On-Demand");
+        assert_eq!(
+            launched.len(),
+            1,
+            "dry Spot probe should not launch an extra On-Demand host"
+        );
+    }
+
+    // 3. Once Spot capacity returns (after spotProbeSeconds), background consolidation launches a Spot host
+    *rig.ec2.fail_spot.lock().unwrap() = None;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    pass(&g, &r).await;
+    {
+        let launched = rig.ec2.launched.lock().unwrap();
+        assert_eq!(launched.len(), 2, "background consolidation should launch a Spot host");
+        assert!(launched[1].3, "consolidation launch should request Spot");
     }
 }
 
