@@ -1352,10 +1352,18 @@ async fn account_oauth_exchange(app: &App, provider: &str, body: Body, id: &Iden
         );
     };
     let Some(bytes) = small_body(body, 16 * 1024).await else {
-        return api_error(StatusCode::PAYLOAD_TOO_LARGE, "BODY_TOO_LARGE", "OAuth payload is too large.");
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "BODY_TOO_LARGE",
+            "OAuth payload is too large.",
+        );
     };
     let Ok(req) = serde_json::from_slice::<crate::oauth::OAuthExchangeRequest>(&bytes) else {
-        return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid OAuth exchange payload.");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "Invalid OAuth exchange payload.",
+        );
     };
     let (code, url_state) = match crate::oauth::extract_code_and_state(&req.callback_url) {
         Ok(pair) => pair,

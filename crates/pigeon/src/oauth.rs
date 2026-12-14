@@ -302,16 +302,19 @@ pub async fn exchange_google_code(
     verifier: &str,
     redirect_uri: &str,
 ) -> Result<GoogleTokenBundle, String> {
+    let mut form = reqwest::Url::parse("https://form.invalid").map_err(|e| format!("form url: {e}"))?;
+    form.query_pairs_mut()
+        .append_pair("client_id", cfg.client_id.as_str())
+        .append_pair("client_secret", cfg.client_secret.as_str())
+        .append_pair("code", code)
+        .append_pair("code_verifier", verifier)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("grant_type", "authorization_code");
+    let form_body = form.query().unwrap_or_default().to_owned();
     let resp = http
         .post(&cfg.token_url)
-        .form(&[
-            ("client_id", cfg.client_id.as_str()),
-            ("client_secret", cfg.client_secret.as_str()),
-            ("code", code),
-            ("code_verifier", verifier),
-            ("redirect_uri", redirect_uri),
-            ("grant_type", "authorization_code"),
-        ])
+        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(form_body)
         .send()
         .await
         .map_err(|e| format!("Google token request failed: {e}"))?;
