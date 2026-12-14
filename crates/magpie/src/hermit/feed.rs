@@ -340,6 +340,7 @@ async fn gone(
 /// # Errors
 /// When hermit's head cannot be read, a re-read was not answered (the cursor stays, the next step recovers again),
 /// or a statement fails.
+#[allow(clippy::too_many_lines)]
 pub async fn recover(d: &Driver) -> Result<()> {
     let h = head(d).await?;
     let rows = d
