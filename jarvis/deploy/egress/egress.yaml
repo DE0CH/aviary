@@ -41,6 +41,7 @@ spec:
             - {name: api, containerPort: 8082}
             - {name: ops, containerPort: 9090}
           env:
+            - {name: NODE_EXTRA_CA_CERTS, value: /etc/ssl/chat-db/ca.crt}
             - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
             - {name: EGRESS_DATABASE_URL, valueFrom: {secretKeyRef: {name: egress, key: EGRESS_DATABASE_URL}}}
@@ -72,11 +73,14 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: config, mountPath: /etc/egress, readOnly: true}
+            - {name: db-ca, mountPath: /etc/ssl/chat-db, readOnly: true}
             - {name: cache, mountPath: /cache}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: config
           configMap: {name: egress-config}
+        - name: db-ca
+          secret: {secretName: chat-db-ca}
         - name: cache
           emptyDir: {sizeLimit: 6Gi}
         - name: tmp
