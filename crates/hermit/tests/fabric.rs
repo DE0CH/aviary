@@ -2859,27 +2859,26 @@ async fn spot_launches_and_falls_back_to_on_demand() {
     )
     .await;
     let (r, g) = rig.replica("hermit-a").await;
-    pass(&g, &r).await;
 
     // 1. Demand launch always picks On-Demand for fast cold start
-    demand(&rig, "spot1@example.org").await;
-    pass(&g, &r).await;
+    let host_a = one_host(&rig, &g, &r).await;
     {
         let launched = rig.ec2.launched.lock().unwrap();
         assert_eq!(launched.len(), 1);
         assert!(!launched[0].3, "demand cold-start launch should pick On-Demand");
     }
 
-    // 2. Activate the On-Demand host with a Ready sandbox; Spot dry -> probe fails quietly, no On-Demand fallback
-    let host_a = rig.ec2.launched.lock().unwrap()[0].0.clone();
-    let _ = rig.fleet.add(&host_a).await;
-    pass(&g, &r).await;
+    // 2. Place a Ready sandbox on the On-Demand host; dry Spot probe fails quietly with no On-Demand fallback
     let _ = rig.ready_on(&host_a, "198.18.0.29").await;
     *rig.ec2.fail_spot.lock().unwrap() = Some("InsufficientInstanceCapacity".into());
     pass(&g, &r).await;
     {
         let launched = rig.ec2.launched.lock().unwrap();
-        assert_eq!(launched.len(), 1, "dry Spot probe should not launch an extra On-Demand host");
+        assert_eq!(
+            launched.len(),
+            1,
+            "dry Spot probe should not launch an extra On-Demand host"
+        );
     }
 
     // 3. Once Spot capacity returns (after spotProbeSeconds), background consolidation launches a Spot host
