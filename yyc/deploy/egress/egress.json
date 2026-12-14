@@ -285,7 +285,7 @@
   "maxUploadBytes": 8388608,
   "cacheGiB": 5,
   "budget": {
-    "limitUsd": 300,
+    "limitUsd": 400,
     "since": "2026-10-21T02:05:52Z",
     "ownerName": "Deyao"
   },
