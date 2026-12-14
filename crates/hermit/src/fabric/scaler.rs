@@ -862,7 +862,7 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
         let h = HostRow::from_row(&r)?;
         if h.status == HostStatus::Active {
             let rules = placement::rules_in(t, sizing, dead).await?;
-            let plan = infra_pool::plan_in(t, cfg, &rules, false).await?;
+            let plan = infra_pool::plan_in(t, cfg, &rules, true).await?;
             if plan.need > 0 {
                 let host_slots = match (h.mem_total, h.mem_reserve, h.cpus) {
                     (Some(mt), Some(mr), Some(c)) => sizing.slots(mt, mr, c, h.max_sandboxes),
