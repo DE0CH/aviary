@@ -61,12 +61,13 @@ spec:
         - { name: config, configMap: { name: hermit-config } }
         - name: catalogue
           configMap: { name: hermit-config, items: [{ key: catalogue.json, path: catalogue.json }] }
-        - name: tmp, emptyDir: { sizeLimit: 256Mi }
+        - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
 ---
 apiVersion: v1
 kind: Service
 metadata: { name: hermit, namespace: services }
 spec:
+  type: ClusterIP
   selector: { app: hermit }
   ports: [{ name: http, port: 80, targetPort: http }]
 ---
