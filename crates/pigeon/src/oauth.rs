@@ -92,7 +92,7 @@ pub struct PendingState {
     pub exp: u64,
 }
 
-/// Answer to `GET /api/jarvis/accounts/{provider}/oauth/start`.
+/// Answer to `GET <accounts>/{provider}/oauth/start`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthStartResponse {
@@ -104,7 +104,7 @@ pub struct OAuthStartResponse {
     pub mode: String,
 }
 
-/// Body of `POST /api/jarvis/accounts/{provider}/oauth/exchange`.
+/// Body of `POST <accounts>/{provider}/oauth/exchange`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthExchangeRequest {
