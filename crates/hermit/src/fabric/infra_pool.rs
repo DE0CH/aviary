@@ -434,7 +434,10 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
             if aws_count >= max_hosts {
                 return Ok(None);
             }
-            if live.iter().any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting) {
+            if live
+                .iter()
+                .any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting)
+            {
                 return Ok(None);
             }
             let used: BTreeSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
