@@ -417,40 +417,40 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
     let gateway = &f.gateway.name;
     let planned: Option<(Planned, String)> =
         aviary_pg::tx!(&core.pool, |t| -> Result<Option<(Planned, String)>, FabricError> {
-        t.execute(
-            "select pg_advisory_xact_lock($1::int4, $2::int4)",
-            &[&LOCK_CLASS, &LOCK_LAUNCH],
-        )
-        .await?;
-        let live = hosts::live_in(t).await?;
-        let Some(gw_key) = live
-            .iter()
-            .find(|h| h.name == *gateway)
-            .and_then(|h| h.wg_public_key.clone())
-        else {
-            return Ok(None);
-        };
-        let aws_count = live.iter().filter(|h| h.kind == HostKind::Aws).count();
-        if aws_count >= max_hosts {
-            return Ok(None);
-        }
-        if live.iter().any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting) {
-            return Ok(None);
-        }
-        let used: BTreeSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
-        let Some(ip) = placement::free_address(host_cidr, &used, 10, Some(251)) else {
-            return Ok(None);
-        };
-        let ip = IpAddr::V4(ip);
-        let keys = ec2::wg_keys().map_err(|_| FabricError("no random source".into()))?;
-        let url = format!("https://{ip}:{}", sandboxd_api::PORT);
-        let name = insert_host(t, &url, ip, &keys.public_key, &|| {
-            ec2::host_name().map_err(|_| FabricError("no random source".into()))
+            t.execute(
+                "select pg_advisory_xact_lock($1::int4, $2::int4)",
+                &[&LOCK_CLASS, &LOCK_LAUNCH],
+            )
+            .await?;
+            let live = hosts::live_in(t).await?;
+            let Some(gw_key) = live
+                .iter()
+                .find(|h| h.name == *gateway)
+                .and_then(|h| h.wg_public_key.clone())
+            else {
+                return Ok(None);
+            };
+            let aws_count = live.iter().filter(|h| h.kind == HostKind::Aws).count();
+            if aws_count >= max_hosts {
+                return Ok(None);
+            }
+            if live.iter().any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting) {
+                return Ok(None);
+            }
+            let used: BTreeSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
+            let Some(ip) = placement::free_address(host_cidr, &used, 10, Some(251)) else {
+                return Ok(None);
+            };
+            let ip = IpAddr::V4(ip);
+            let keys = ec2::wg_keys().map_err(|_| FabricError("no random source".into()))?;
+            let url = format!("https://{ip}:{}", sandboxd_api::PORT);
+            let name = insert_host(t, &url, ip, &keys.public_key, &|| {
+                ec2::host_name().map_err(|_| FabricError("no random source".into()))
+            })
+            .await?;
+            Ok(Some((Planned { name, keys, wg_ip: ip }, gw_key)))
         })
         .await?;
-        Ok(Some((Planned { name, keys, wg_ip: ip }, gw_key)))
-    })
-    .await?;
     let Some((p, gw_key)) = planned else {
         return Ok(Launch::Planned);
     };
