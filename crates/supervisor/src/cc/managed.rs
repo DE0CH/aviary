@@ -356,6 +356,36 @@ pub fn write_antigravity_with_provider(
     })
 }
 
+/// Materialises (mode `0600`) or removes `~/.gemini/antigravity-cli/antigravity-oauth-token` as the agent user so
+/// Antigravity CLI (`agy`) authenticates with the owning user's connected personal Google OAuth (BYOA) token.
+///
+/// # Errors
+/// The first filesystem error.
+pub fn write_antigravity_oauth_token(
+    home: &Path,
+    uid: u32,
+    gid: u32,
+    token: Option<&str>,
+) -> std::io::Result<()> {
+    crate::uploads::run_as_agent(uid, gid, || {
+        let cli = home.join(".gemini/antigravity-cli");
+        let path = cli.join("antigravity-oauth-token");
+        match token {
+            Some(raw) => {
+                std::fs::create_dir_all(&cli)?;
+                std::fs::write(&path, raw.as_bytes())?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            },
+        }
+        Ok(())
+    })
+}
+
 fn write_antigravity_inner(
     home: &Path,
     workspace: &Path,
@@ -878,6 +908,27 @@ mod tests {
         assert_eq!(read_provider().as_deref(), Some("gemini"));
         write_antigravity_with_provider(&home, &ws, uid, gid, &c, "", false).unwrap();
         assert_eq!(read_provider(), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_antigravity_oauth_token_materialises_and_clears() {
+        // SAFETY: geteuid/getegid have no memory effects.
+        #[allow(unsafe_code)]
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let root = std::env::temp_dir().join(format!("agy-oauth-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        let path = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+
+        write_antigravity_oauth_token(&home, uid, gid, None).unwrap();
+        assert!(!path.exists());
+
+        write_antigravity_oauth_token(&home, uid, gid, Some("tok-123")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "tok-123");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        write_antigravity_oauth_token(&home, uid, gid, None).unwrap();
+        assert!(!path.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
