@@ -454,21 +454,8 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
     let Some((p, gw_key)) = planned else {
         return Ok(Launch::Planned);
     };
-    let launched = run_instance(
-        g,
-        core,
-        &p,
-        &gw_key,
-        "spot consolidation",
-        true,
-        LaunchMarket::SpotOnly,
-    )
-    .await?;
-    Ok(if launched {
-        Launch::Launched
-    } else {
-        Launch::Planned
-    })
+    let launched = run_instance(g, core, &p, &gw_key, "spot consolidation", true, LaunchMarket::SpotOnly).await?;
+    Ok(if launched { Launch::Launched } else { Launch::Planned })
 }
 
 /// Inserts a new host's `booting` row under a name from `names` (the launch pass: [`ec2::host_name`], random), drawn
