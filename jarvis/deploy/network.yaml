@@ -18,6 +18,10 @@ spec:
       ports: [{ port: 8080 }]
     - to: [{ podSelector: { matchLabels: { app: hermit } } }]
       ports: [{ port: 8080 }, { port: 8082 }]
+    - to: [{ podSelector: { matchLabels: { app: egress } } }]
+      ports: [{ port: 8082 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-fabric } }, podSelector: { matchLabels: { app: hermit } } }]
+      ports: [{ port: 8080 }]
     # Cloudflare Access's signing keys (pigeon verifies the Access token itself)
     - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
       ports: [{ port: 443, protocol: TCP }]
@@ -29,12 +33,20 @@ spec:
   podSelector: { matchLabels: { app: magpie } }
   policyTypes: [Ingress, Egress]
   ingress:
-    - from: [{ podSelector: { matchLabels: { app: pigeon } } }, { podSelector: { matchLabels: { app: hermit } } }]
+    - from:
+        - podSelector: { matchLabels: { app: pigeon } }
+        - podSelector: { matchLabels: { app: hermit } }
+        - podSelector: { matchLabels: { app: egress } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-fabric } }
       ports: [{ port: 8080 }]
   egress:
     - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
       ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
     - to: [{ podSelector: { matchLabels: { app: hermit } } }]
+      ports: [{ port: 8080 }]
+    - to: [{ podSelector: { matchLabels: { app: egress } } }]
+      ports: [{ port: 8082 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-fabric } }, podSelector: { matchLabels: { app: hermit } } }]
       ports: [{ port: 8080 }]
     - to: [{ podSelector: { matchLabels: { cnpg.io/cluster: chat-db } } }]
       ports: [{ port: 5432 }]
@@ -84,7 +96,35 @@ spec:
     - from:
         - podSelector: { matchLabels: { app: magpie } }
         - podSelector: { matchLabels: { app: hermit } }
+        - podSelector: { matchLabels: { app: egress } }
         - podSelector: { matchLabels: { cnpg.io/cluster: chat-db } }
       ports: [{ port: 5432 }]
     - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cnpg-system } } }]
       ports: [{ port: 8000 }, { port: 5432 }]
+---
+# egress (YYC AI parity + role-gated kernel Vault route): serves proxy (:3128) for sandboxes and model API (:8082)
+# for pigeon/magpie; forwards /kernel/aviary/* directly to jarvis4-kernel/secrets:8080.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: egress, namespace: services }
+spec:
+  podSelector: { matchLabels: { app: egress } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: pigeon } } }, { podSelector: { matchLabels: { app: magpie } } }]
+      ports: [{ port: 8082 }]
+    - from: [{ ipBlock: { cidr: 10.77.0.0/16 } }, { ipBlock: { cidr: 10.42.0.0/16 } }]
+      ports: [{ port: 3128 }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ podSelector: { matchLabels: { app: magpie } } }]
+      ports: [{ port: 8080 }]
+    - to: [{ podSelector: { matchLabels: { cnpg.io/cluster: chat-db } } }]
+      ports: [{ port: 5432 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-fabric } }, podSelector: { matchLabels: { app: hermit } } }]
+      ports: [{ port: 8080 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-kernel } }, podSelector: { matchLabels: { app: secrets } } }]
+      ports: [{ port: 8080 }]
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] } }]
+      ports: [{ port: 22 }, { port: 80 }, { port: 443 }, { port: 6443 }, { port: 50000 }]
