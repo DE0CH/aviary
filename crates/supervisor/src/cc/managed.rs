@@ -361,12 +361,7 @@ pub fn write_antigravity_with_provider(
 ///
 /// # Errors
 /// The first filesystem error.
-pub fn write_antigravity_oauth_token(
-    home: &Path,
-    uid: u32,
-    gid: u32,
-    token: Option<&str>,
-) -> std::io::Result<()> {
+pub fn write_antigravity_oauth_token(home: &Path, uid: u32, gid: u32, token: Option<&str>) -> std::io::Result<()> {
     crate::uploads::run_as_agent(uid, gid, || {
         let cli = home.join(".gemini/antigravity-cli");
         let path = cli.join("antigravity-oauth-token");
