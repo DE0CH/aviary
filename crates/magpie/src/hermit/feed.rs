@@ -99,8 +99,9 @@ pub async fn step(d: &Driver) -> Result<()> {
         tracing::info!(head = h, "hermit feed: following from latest");
         return Ok(());
     };
+    let after_u64 = u64::try_from(after).unwrap_or(0);
     let q = SandboxEventsQuery {
-        after: Cursor::Seq(u64::try_from(after).unwrap_or(0)),
+        after: Cursor::Seq(after_u64),
         limit: Some(limits::FEED_LIMIT),
         wait_ms: Some(limits::FEED_WAIT_MS),
     };
@@ -110,6 +111,16 @@ pub async fn step(d: &Driver) -> Result<()> {
         Ok(Err(e)) => return Err(Error::Internal(format!("hermit feed: {e}"))),
         Err(_) => return Ok(()),
     };
+    // If hermit's event log was reset or cut over to a fresh database, our stored cursor is ahead of hermit's
+    // head_seq: hermit returns 200 with empty events forever unless we recover and re-sync every stale conversation.
+    if after_u64 > page.head_seq {
+        tracing::warn!(
+            after = after_u64,
+            head = page.head_seq,
+            "hermit feed: cursor ahead of hermit head (database reset or cutover), recovering"
+        );
+        return recover(d).await;
+    }
     let Some(last) = page.events.iter().map(|e| e.seq).max() else {
         return Ok(());
     };
@@ -338,7 +349,11 @@ pub async fn recover(d: &Driver) -> Result<()> {
         .query(
             "select c.id, c.person, array_remove(array[t.sandbox_id, c.lease_sandbox, c.hermit_sandbox], null)
              from conversations c left join turns t on t.id = c.active_turn
-             where c.active_turn is not null or c.lease_id is not null or c.hermit_state = 'frozen'",
+             where c.active_turn is not null
+                or c.lease_id is not null
+                or c.hermit_state in ('starting', 'ready', 'paused', 'releasing', 'frozen')
+                or c.frozen_info is not null
+                or c.sandbox_phase is not null",
             &[],
         )
         .await?;
@@ -354,7 +369,7 @@ pub async fn recover(d: &Driver) -> Result<()> {
             d.hermit.get_sandbox(conversation, SandboxQuery::default()),
         )
         .await;
-        let events: Vec<SandboxEvent> = match read {
+        let (not_found, events): (bool, Vec<SandboxEvent>) = match read {
             Ok(Ok(s)) => {
                 let mut evs: Vec<SandboxEvent> = known
                     .iter()
@@ -378,12 +393,15 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     frozen_phase: s.frozen_phase.clone(),
                     frozen_waking_since: s.frozen_waking_since,
                 });
-                evs
+                (false, evs)
             }
-            Ok(Err(e)) if e.status() == Some(404) => known
-                .iter()
-                .map(|id| synthetic_gone(conversation, &person, *id))
-                .collect(),
+            Ok(Err(e)) if e.status() == Some(404) => (
+                true,
+                known
+                    .iter()
+                    .map(|id| synthetic_gone(conversation, &person, *id))
+                    .collect(),
+            ),
             Ok(Err(e)) => {
                 tracing::warn!(conversation = %conversation, error = %e, "hermit feed recovery: no answer");
                 unread += 1;
@@ -405,6 +423,20 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     }
                 } else {
                     apply(t, ev).await?;
+                }
+            }
+            if not_found {
+                let updated = t
+                    .execute(
+                        "update conversations
+                         set hermit_state = 'gone', hermit_phase = null, frozen_info = null, sandbox_phase = null
+                         where id = $1
+                           and (hermit_state is distinct from 'gone' or hermit_phase is not null or frozen_info is not null or sandbox_phase is not null)",
+                        &[&conversation],
+                    )
+                    .await?;
+                if updated > 0 {
+                    changes::upserted(t, &person, conversation).await?;
                 }
             }
             Ok(())
