@@ -414,6 +414,7 @@ pub async fn recover(d: &Driver) -> Result<()> {
             }
         };
         let events = &events; // borrowed: the transaction may run more than once (aviary_pg::tx!)
+        let person = person.as_str();
         aviary_pg::tx!(&d.pool, |t| -> Result<()> {
             for ev in events {
                 // a sandbox hermit no longer names is gone, whatever the record says
@@ -436,7 +437,7 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     )
                     .await?;
                 if updated > 0 {
-                    changes::upserted(t, &person, conversation).await?;
+                    changes::upserted(t, person, conversation).await?;
                 }
             }
             Ok(())
