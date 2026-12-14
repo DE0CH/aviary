@@ -392,11 +392,15 @@ fn main() -> Result<()> {
             let Some(aviary) = tag_of.get("sandboxd") else {
                 bail!("no tag for sandboxd")
             };
+            let Some(sandbox_digest) = digest_of.get("hermit-sandbox") else {
+                bail!("no digest for hermit-sandbox")
+            };
             let h = dir.join("hermit.json");
             std::fs::write(
                 &h,
-                yyc::set_string(&std::fs::read_to_string(&h)?, "sandboxd", &format!("aviary-{aviary}"))?,
+                yyc::hermit_json(&std::fs::read_to_string(&h)?, aviary, sandbox_digest)?,
             )?;
+            std::fs::write(dir.join("gateway.release"), format!("aviary-{aviary}\n"))?;
         }
         ["yyc", dir, tags] => {
             let t = read_tags(tags)?;

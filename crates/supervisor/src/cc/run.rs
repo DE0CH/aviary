@@ -2579,6 +2579,7 @@ impl Driver {
         let requested_auth = lock(&self.st).auth_source;
         let mut env = launch::env_with_effort(session.harness, &ctx.boot, &descriptor.env, &models, effort.as_deref());
         let mut active_auth = magpie_api::AuthSource::Org;
+        let mut personal_google_token: Option<String> = None;
         if requested_auth == magpie_api::AuthSource::Personal
             && let Some(provider) = magpie_api::accounts::OAuthProvider::for_harness(session.harness)
         {
@@ -2587,6 +2588,9 @@ impl Driver {
                     env.push("AVIARY_AUTH_SOURCE=personal".to_owned());
                     env.push(format!("AVIARY_PERSONAL_OAUTH_TOKEN={}", tok.token));
                     env.push(format!("AVIARY_PERSONAL_OAUTH_EMAIL={}", tok.email));
+                    if provider == magpie_api::accounts::OAuthProvider::Google {
+                        personal_google_token = Some(tok.token);
+                    }
                     active_auth = magpie_api::AuthSource::Personal;
                 }
                 Err(e) => {
@@ -2668,7 +2672,8 @@ impl Driver {
             let use_gemini_api =
                 active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
-                managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)
+                managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)?;
+                managed::write_antigravity_oauth_token(&home, uid, gid, personal_google_token.as_deref())
             })
             .await
             .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
