@@ -128,6 +128,8 @@ pub struct Gvisor {
     pub(crate) published: Mutex<Option<String>>,
     /// Per-(`subnet`, `instance_type`) Spot rebalance cooldowns (Priority 1E Phase 2).
     pub(crate) spot_cooldowns: Mutex<crate::fabric::infra_pool::SpotCooldowns>,
+    /// Last time the scaler probed AWS for Spot capacity to consolidate On-Demand hosts.
+    pub(crate) last_spot_probe: Mutex<Option<tokio::time::Instant>>,
     /// Prometheus error counter for active-sandbox pauses > 1 s (live migration / Spot evacuation).
     pub(crate) long_pauses: prometheus_client::metrics::counter::Counter,
     /// Prometheus error counter for Tier-4 generational rollbacks after sudden host loss.
@@ -175,6 +177,7 @@ impl Gvisor {
             gateway_image: Arc::default(),
             published: Mutex::default(),
             spot_cooldowns: Mutex::default(),
+            last_spot_probe: Mutex::new(None),
             long_pauses: long_pauses_counter(),
             rollbacks: rollbacks_counter(),
             in_flight_checkpoints: Arc::default(),
