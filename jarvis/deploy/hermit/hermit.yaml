@@ -40,6 +40,9 @@ spec:
             - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
             - { name: HERMIT_POD, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
             - { name: HERMIT_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            # Jarvis 4 uses nvmeS3 (JuiceFS retired with jarvis4-fabric); clear legacy JFS env from Secret
+            - { name: HERMIT_JUICEFS_META_URL, value: "" }
+            - { name: HERMIT_JUICEFS_META_PASSWORD, value: "" }
           envFrom:
             - { secretRef: { name: hermit } }
             - { secretRef: { name: hermit-spawn-key, optional: true } }
