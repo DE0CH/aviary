@@ -44,14 +44,14 @@ impl GoogleOAuthConfig {
     /// Loads Google OAuth config from environment variables, returning `None` when not configured.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let client_id = std::env::var("PIGEON_GOOGLE_OAUTH_CLIENT_ID").ok()?;
-        let client_secret = std::env::var("PIGEON_GOOGLE_OAUTH_CLIENT_SECRET").ok()?;
+        let client_id = aviary_core::env::try_required("PIGEON_GOOGLE_OAUTH_CLIENT_ID").ok()?;
+        let client_secret = aviary_core::env::try_required("PIGEON_GOOGLE_OAUTH_CLIENT_SECRET").ok()?;
         let client_id = client_id.trim().to_owned();
         let client_secret = client_secret.trim().to_owned();
         if client_id.is_empty() || client_secret.is_empty() {
             return None;
         }
-        let redirect_uri = std::env::var("PIGEON_GOOGLE_OAUTH_REDIRECT_URI")
+        let redirect_uri = aviary_core::env::try_required("PIGEON_GOOGLE_OAUTH_REDIRECT_URI")
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
@@ -123,13 +123,13 @@ pub struct GoogleTokenBundle {
     pub token_json: String,
 }
 
-fn state_key(secret: &str) -> LessSafeKey {
+fn state_key(secret: &str) -> Result<LessSafeKey, String> {
     let mut input = Vec::with_capacity(secret.len() + 32);
     input.extend_from_slice(b"pigeon/byoa-oauth-key/v1\0");
     input.extend_from_slice(secret.as_bytes());
     let d = digest(&SHA256, &input);
-    let unbound = UnboundKey::new(&AES_256_GCM, d.as_ref()).expect("SHA-256 is 32 bytes");
-    LessSafeKey::new(unbound)
+    let unbound = UnboundKey::new(&AES_256_GCM, d.as_ref()).map_err(|_| "invalid oauth key".to_owned())?;
+    Ok(LessSafeKey::new(unbound))
 }
 
 fn random_b64(bytes: usize) -> Result<String, String> {
@@ -155,7 +155,7 @@ pub fn seal_state(secret: &str, pending: &PendingState) -> Result<String, String
     rng.fill(&mut nonce_bytes)
         .map_err(|_| "random nonce failed".to_owned())?;
     let mut buf = serde_json::to_vec(pending).map_err(|e| format!("encode state: {e}"))?;
-    let key = state_key(secret);
+    let key = state_key(secret)?;
     key.seal_in_place_append_tag(
         Nonce::assume_unique_for_key(nonce_bytes),
         Aad::from(STATE_AAD),
@@ -188,7 +188,7 @@ pub fn open_state(
     let mut nonce_bytes = [0u8; NONCE_LEN];
     nonce_bytes.copy_from_slice(&raw[..NONCE_LEN]);
     let mut ciphertext = raw[NONCE_LEN..].to_vec();
-    let key = state_key(secret);
+    let key = state_key(secret)?;
     let plain = key
         .open_in_place(
             Nonce::assume_unique_for_key(nonce_bytes),
