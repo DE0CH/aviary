@@ -74,7 +74,7 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/egress, readOnly: true}
             - {name: db-ca, mountPath: /etc/ssl/chat-db, readOnly: true}
-            - {name: cache, mountPath: /cache}
+            - {name: cache, mountPath: /var/cache/jarvis-egress}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: config
