@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import { Linking, Platform, Pressable, Switch, Text, TextInput, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import {
@@ -43,10 +43,19 @@ export function AccountsSection() {
   const error = useAccountsStore((s) => s.error);
   const refresh = useAccountsStore((s) => s.refresh);
   const connect = useAccountsStore((s) => s.connect);
+  const startOAuth = useAccountsStore((s) => s.startOAuth);
+  const exchangeOAuth = useAccountsStore((s) => s.exchangeOAuth);
   const setShowInModelSelector = useAccountsStore((s) => s.setShowInModelSelector);
   const disconnect = useAccountsStore((s) => s.disconnect);
 
   const [connectingProvider, setConnectingProvider] = useState<OAuthProviderId | null>(null);
+  const [oauthPending, setOauthPending] = useState<{
+    provider: OAuthProviderId;
+    state: string;
+    mode: "redirect" | "callback_paste";
+    authorizeUrl: string;
+  } | null>(null);
+  const [callbackDraft, setCallbackDraft] = useState("");
   const [emailDraft, setEmailDraft] = useState("");
   const [planDraft, setPlanDraft] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
@@ -57,18 +66,93 @@ export function AccountsSection() {
     void refresh();
   }, [refresh]);
 
-  const handleOpenConnect = useCallback((provider: OAuthProviderId) => {
-    setConnectingProvider(provider);
-    setEmailDraft("");
-    setPlanDraft("");
-    setTokenDraft("");
-    setFormError(null);
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const data = ev.data as { type?: string; provider?: string; ok?: boolean; message?: string } | null;
+      if (data?.type !== "aviary-oauth-complete") return;
+      if (data.ok) {
+        setOauthPending(null);
+        setFormError(null);
+        void refresh();
+      } else if (data.message) {
+        setFormError(data.message);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [refresh]);
+
+  const openBrowser = useCallback((url: string) => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      const popup = window.open(url, "aviary-oauth", "popup=yes,width=520,height=680");
+      if (!popup) {
+        window.location.assign(url);
+      }
+      return;
+    }
+    void Linking.openURL(url);
   }, []);
+
+  const handleOpenConnect = useCallback(
+    async (provider: OAuthProviderId) => {
+      setFormError(null);
+      setConnectingProvider(null);
+      setOauthPending(null);
+      setCallbackDraft("");
+      if (provider === "google") {
+        setBusyProvider(provider);
+        try {
+          const started = await startOAuth(provider);
+          setOauthPending({
+            provider,
+            state: started.state,
+            mode: started.mode,
+            authorizeUrl: started.authorizeUrl,
+          });
+          openBrowser(started.authorizeUrl);
+          return;
+        } catch (err) {
+          setFormError(err instanceof Error ? err.message : "Could not start Google OAuth.");
+          return;
+        } finally {
+          setBusyProvider(null);
+        }
+      }
+      setConnectingProvider(provider);
+      setEmailDraft("");
+      setPlanDraft("");
+      setTokenDraft("");
+    },
+    [openBrowser, startOAuth],
+  );
 
   const handleCancelConnect = useCallback(() => {
     setConnectingProvider(null);
+    setOauthPending(null);
+    setCallbackDraft("");
     setFormError(null);
   }, []);
+
+  const handleSubmitOAuthCallback = useCallback(async () => {
+    if (!oauthPending) return;
+    if (!callbackDraft.trim()) {
+      setFormError("Paste the redirect URL from Google to finish connecting.");
+      return;
+    }
+    setBusyProvider(oauthPending.provider);
+    setFormError(null);
+    try {
+      await exchangeOAuth(oauthPending.provider, oauthPending.state, callbackDraft.trim());
+      setOauthPending(null);
+      setCallbackDraft("");
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Could not finish Google sign-in.");
+    } finally {
+      setBusyProvider(null);
+    }
+  }, [callbackDraft, exchangeOAuth, oauthPending]);
 
   const handleSubmitConnect = useCallback(async () => {
     if (!connectingProvider) return;
@@ -160,11 +244,11 @@ export function AccountsSection() {
             <Pressable
               accessibilityRole="button"
               disabled={isBusy}
-              onPress={() => handleOpenConnect(account.provider)}
+              onPress={() => void handleOpenConnect(account.provider)}
               style={({ pressed }) => [styles.actionBtn, styles.connectBtn, pressed && styles.pressed]}
               testID={`accounts-connect-${account.provider}`}
             >
-              <Text style={styles.connectText}>Connect</Text>
+              <Text style={styles.connectText}>{isBusy ? "…" : "Connect"}</Text>
             </Pressable>
           )}
         </View>
@@ -178,6 +262,79 @@ export function AccountsSection() {
               accessibilityLabel={`Show ${meta.name} in model selector`}
             />
           </View>
+        ) : null}
+
+        {oauthPending?.provider === account.provider ? (
+          <View style={styles.connectForm} testID={`accounts-oauth-flow-${account.provider}`}>
+            {oauthPending.mode === "callback_paste" ? (
+              <>
+                <Text style={styles.subtitle}>
+                  Finish signing in with Google in the new tab, then paste the redirected URL here.
+                </Text>
+                <TextInput
+                  value={callbackDraft}
+                  onChangeText={setCallbackDraft}
+                  placeholder="http://localhost:51121/oauth-callback?code=..."
+                  placeholderTextColor="#a1a1aa"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.input}
+                />
+                {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
+                <View style={styles.formActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openBrowser(oauthPending.authorizeUrl)}
+                    style={({ pressed }) => [styles.actionBtn, styles.cancelBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.cancelText}>Reopen Google</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleCancelConnect}
+                    style={({ pressed }) => [styles.actionBtn, styles.cancelBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.cancelText}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isBusy}
+                    onPress={() => void handleSubmitOAuthCallback()}
+                    style={({ pressed }) => [styles.actionBtn, styles.connectBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.connectText}>{isBusy ? "Connecting…" : "Finish"}</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.subtitle}>
+                  Complete Google sign-in in the popup window. This page will update automatically.
+                </Text>
+                {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
+                <View style={styles.formActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openBrowser(oauthPending.authorizeUrl)}
+                    style={({ pressed }) => [styles.actionBtn, styles.cancelBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.cancelText}>Reopen Google</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleCancelConnect}
+                    style={({ pressed }) => [styles.actionBtn, styles.cancelBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.cancelText}>Cancel</Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
+          </View>
+        ) : null}
+
+        {!oauthPending && !isEditing && formError && account.provider === "google" ? (
+          <Text style={styles.errorText}>{formError}</Text>
         ) : null}
 
         {isEditing ? (

@@ -427,6 +427,12 @@ enum ApiRoute {
     Accounts,
     /// `PUT`, `PATCH`, `DELETE` `<accounts>/{provider}`.
     Account(String),
+    /// `GET` `<accounts>/{provider}/oauth/start`.
+    AccountOAuthStart(String),
+    /// `GET` `<accounts>/{provider}/oauth/callback`.
+    AccountOAuthCallback(String),
+    /// `POST` `<accounts>/{provider}/oauth/exchange`.
+    AccountOAuthExchange(String),
     Unknown,
 }
 
@@ -625,12 +631,34 @@ impl ApiRoute {
                 return Self::ProjectShare(rest.to_owned());
             }
         }
-        if let Some(provider) = path.strip_prefix(compat::ACCOUNTS_PREFIX)
-            && !provider.is_empty()
-            && !provider.contains('/')
-            && (*method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE)
-        {
-            return Self::Account(provider.to_owned());
+        if let Some(rest) = path.strip_prefix(compat::ACCOUNTS_PREFIX) {
+            if let Some(provider) = rest.strip_suffix("/oauth/start")
+                && !provider.is_empty()
+                && !provider.contains('/')
+                && get
+            {
+                return Self::AccountOAuthStart(provider.to_owned());
+            }
+            if let Some(provider) = rest.strip_suffix("/oauth/callback")
+                && !provider.is_empty()
+                && !provider.contains('/')
+                && get
+            {
+                return Self::AccountOAuthCallback(provider.to_owned());
+            }
+            if let Some(provider) = rest.strip_suffix("/oauth/exchange")
+                && !provider.is_empty()
+                && !provider.contains('/')
+                && post
+            {
+                return Self::AccountOAuthExchange(provider.to_owned());
+            }
+            if !rest.is_empty()
+                && !rest.contains('/')
+                && (*method == Method::PUT || *method == Method::PATCH || *method == Method::DELETE)
+            {
+                return Self::Account(rest.to_owned());
+            }
         }
         Self::Unknown
     }
@@ -648,6 +676,9 @@ impl ApiRoute {
             Self::UserEnvRevert => "user_env_revert",
             Self::Accounts => "accounts",
             Self::Account(_) => "account",
+            Self::AccountOAuthStart(_) => "account_oauth_start",
+            Self::AccountOAuthCallback(_) => "account_oauth_callback",
+            Self::AccountOAuthExchange(_) => "account_oauth_exchange",
             Self::Models => "models",
             Self::Upload => "upload",
             Self::FilesRaw(_) => "files_raw",
@@ -874,6 +905,9 @@ async fn api(app: &App, req: Request, path: &str, upgrade: bool) -> (&'static st
         ApiRoute::UserEnvRevert => user_env_revert(app, body, &id).await,
         ApiRoute::Accounts => accounts_list(app, &id).await,
         ApiRoute::Account(provider) => account_mutate(app, &parts.method, &provider, body, &id).await,
+        ApiRoute::AccountOAuthStart(provider) => account_oauth_start(app, &provider, &id),
+        ApiRoute::AccountOAuthCallback(provider) => account_oauth_callback(app, &provider, query.as_deref(), &id).await,
+        ApiRoute::AccountOAuthExchange(provider) => account_oauth_exchange(app, &provider, body, &id).await,
         ApiRoute::Models => models(app, id.subject()).await,
         ApiRoute::Upload => uploads::upload(app, Request::from_parts(parts, body), &id).await,
         ApiRoute::UploadSessions => uploads::tus_create(app, &parts, &id).await,
@@ -1270,6 +1304,185 @@ async fn account_mutate(app: &App, method: &Method, provider: &str, body: Body, 
         Ok(summary) => json(StatusCode::OK, &json!(summary)),
         Err(e) => accounts_err(e),
     }
+}
+
+fn account_oauth_start(app: &App, provider: &str, id: &Identity) -> Response {
+    let Some(person) = id.subject() else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to connect an account.");
+    };
+    if provider != "google" {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "OAUTH_UNSUPPORTED",
+            "Browser OAuth is not available for this provider yet.",
+        );
+    }
+    let Some(cfg) = app.0.google_oauth.as_ref() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OAUTH_NOT_CONFIGURED",
+            "Google OAuth is not configured on this server.",
+        );
+    };
+    match crate::oauth::start_google(cfg, &app.0.secrets.token_magpie, person) {
+        Ok(res) => json(StatusCode::OK, &json!(res)),
+        Err(msg) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "OAUTH_ERROR", &msg),
+    }
+}
+
+async fn account_oauth_exchange(app: &App, provider: &str, body: Body, id: &Identity) -> Response {
+    let Some(person) = id.subject() else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to connect an account.");
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return api_error(StatusCode::UNAUTHORIZED, "SIGNED_OUT", "Sign in to connect an account.");
+    };
+    if provider != "google" {
+        return api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "OAUTH_UNSUPPORTED",
+            "Browser OAuth is not available for this provider yet.",
+        );
+    }
+    let Some(cfg) = app.0.google_oauth.as_ref() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OAUTH_NOT_CONFIGURED",
+            "Google OAuth is not configured on this server.",
+        );
+    };
+    let Some(bytes) = small_body(body, 16 * 1024).await else {
+        return api_error(StatusCode::PAYLOAD_TOO_LARGE, "BODY_TOO_LARGE", "OAuth payload is too large.");
+    };
+    let Ok(req) = serde_json::from_slice::<crate::oauth::OAuthExchangeRequest>(&bytes) else {
+        return api_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "Invalid OAuth exchange payload.");
+    };
+    let (code, url_state) = match crate::oauth::extract_code_and_state(&req.callback_url) {
+        Ok(pair) => pair,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, "OAUTH_INVALID_CALLBACK", &msg),
+    };
+    let state_token = url_state.as_deref().unwrap_or(&req.state);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let pending = match crate::oauth::open_state(&app.0.secrets.token_magpie, state_token, person, provider, now) {
+        Ok(p) => p,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, "OAUTH_INVALID_STATE", &msg),
+    };
+    let bundle = match crate::oauth::exchange_google_code(
+        &app.0.oauth_http,
+        cfg,
+        &code,
+        &pending.verifier,
+        &pending.redirect_uri,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(msg) => return api_error(StatusCode::BAD_GATEWAY, "OAUTH_EXCHANGE_FAILED", &msg),
+    };
+    let upsert = magpie_api::accounts::UpsertAccountRequest {
+        email: bundle.email,
+        plan: String::new(),
+        refresh_token: bundle.token_json,
+        show_in_model_selector: Some(true),
+    };
+    match calls.upsert_account(provider, &upsert).await {
+        Ok(summary) => json(StatusCode::OK, &json!(summary)),
+        Err(e) => accounts_err(e),
+    }
+}
+
+async fn account_oauth_callback(app: &App, provider: &str, query: Option<&str>, id: &Identity) -> Response {
+    let Some(person) = id.subject() else {
+        return oauth_callback_html(provider, false, "Sign in to connect an account.");
+    };
+    let Some(calls) = person_calls(&app.0.magpie, id) else {
+        return oauth_callback_html(provider, false, "Sign in to connect an account.");
+    };
+    if provider != "google" {
+        return oauth_callback_html(provider, false, "Unsupported OAuth provider.");
+    }
+    let Some(cfg) = app.0.google_oauth.as_ref() else {
+        return oauth_callback_html(provider, false, "Google OAuth is not configured on this server.");
+    };
+    let mut code = None;
+    let mut state = None;
+    let mut err = None;
+    if let Some(q) = query {
+        for (k, v) in reqwest::Url::parse(&format!("https://cb.invalid/?{q}"))
+            .map(|u| u.query_pairs().into_owned().collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            match k.as_str() {
+                "code" if !v.is_empty() => code = Some(v),
+                "state" if !v.is_empty() => state = Some(v),
+                "error" if !v.is_empty() => err = Some(v),
+                _ => {}
+            }
+        }
+    }
+    if let Some(e) = err {
+        return oauth_callback_html(provider, false, &format!("Google OAuth cancelled: {e}"));
+    }
+    let (Some(code), Some(state)) = (code, state) else {
+        return oauth_callback_html(provider, false, "Missing OAuth code or state.");
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let pending = match crate::oauth::open_state(&app.0.secrets.token_magpie, &state, person, provider, now) {
+        Ok(p) => p,
+        Err(msg) => return oauth_callback_html(provider, false, &msg),
+    };
+    let bundle = match crate::oauth::exchange_google_code(
+        &app.0.oauth_http,
+        cfg,
+        &code,
+        &pending.verifier,
+        &pending.redirect_uri,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(msg) => return oauth_callback_html(provider, false, &msg),
+    };
+    let upsert = magpie_api::accounts::UpsertAccountRequest {
+        email: bundle.email,
+        plan: String::new(),
+        refresh_token: bundle.token_json,
+        show_in_model_selector: Some(true),
+    };
+    match calls.upsert_account(provider, &upsert).await {
+        Ok(_) => oauth_callback_html(provider, true, "Connected."),
+        Err(_) => oauth_callback_html(provider, false, "Could not save connected account."),
+    }
+}
+
+fn oauth_callback_html(provider: &str, ok: bool, message: &str) -> Response {
+    let payload = serde_json::json!({
+        "type": "aviary-oauth-complete",
+        "provider": provider,
+        "ok": ok,
+        "message": message,
+    });
+    let body = format!(
+        "<!doctype html><html><body><p>{}</p><script>\
+         try{{if(window.opener){{window.opener.postMessage({},window.location.origin);window.close();}}}}\
+         catch(e){{}}\
+         setTimeout(function(){{window.location.replace('/settings/accounts');}},600);\
+         </script></body></html>",
+        message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
+        payload
+    );
+    Response::builder()
+        .status(if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST })
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 /// `DELETE <sessions>/{id}/pending/{messageId}`: the person takes back a message that waits for the running reply to

@@ -18,6 +18,7 @@ pub mod feeds;
 pub mod http;
 pub mod identity;
 pub mod metrics;
+pub mod oauth;
 pub mod ops;
 pub mod paseo;
 pub mod projects;
@@ -313,6 +314,8 @@ pub(crate) struct Inner {
     /// Plain client for hermit's `/ops/*` pages.
     pub(crate) hermit_http: reqwest::Client,
     pub(crate) model_http: reqwest::Client,
+    pub(crate) oauth_http: reqwest::Client,
+    pub(crate) google_oauth: Option<oauth::GoogleOAuthConfig>,
     pub(crate) identity: identity::Identities,
     pub(crate) bundle: static_files::Bundle,
     pub(crate) shell: shell::Shell,
@@ -384,6 +387,7 @@ impl App {
         let external = rpc(None, Duration::from_secs(5));
         let bundle = static_files::Bundle::load(&app_dir)?;
         let metrics = metrics::Metrics::register(registry);
+        let oauth_http = external.clone();
         let identity = identity::Identities::new(
             hermit.clone(),
             external,
@@ -406,6 +410,8 @@ impl App {
             hermit,
             hermit_http,
             model_http,
+            oauth_http,
+            google_oauth: oauth::GoogleOAuthConfig::from_env(),
             identity,
             shell: shell::Shell::new(bundle.index().to_vec()),
             bundle,

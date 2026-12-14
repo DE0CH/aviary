@@ -25,6 +25,12 @@ interface AccountsApiResponse {
   orgModels?: OrgModelSummary[];
 }
 
+export interface OAuthStartResult {
+  authorizeUrl: string;
+  state: string;
+  mode: "redirect" | "callback_paste";
+}
+
 export interface ConnectAccountInput {
   email: string;
   plan?: string;
@@ -42,6 +48,8 @@ interface AccountsStoreState {
   refresh: () => Promise<void>;
   ensureLoaded: () => void;
   connect: (provider: OAuthProviderId, input: ConnectAccountInput) => Promise<void>;
+  startOAuth: (provider: OAuthProviderId) => Promise<OAuthStartResult>;
+  exchangeOAuth: (provider: OAuthProviderId, state: string, callbackUrl: string) => Promise<void>;
   setShowInModelSelector: (provider: OAuthProviderId, show: boolean) => Promise<void>;
   disconnect: (provider: OAuthProviderId) => Promise<void>;
 }
@@ -113,6 +121,26 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
         plan: input.plan?.trim() ?? "",
         refreshToken: input.refreshToken.trim(),
         showInModelSelector: input.showInModelSelector ?? true,
+      }),
+    });
+    set((state) => ({
+      accounts: state.accounts.map((entry) => (entry.provider === provider ? updated : entry)),
+      error: null,
+    }));
+  },
+
+  async startOAuth(provider) {
+    return api<OAuthStartResult>(`/api/jarvis/accounts/${provider}/oauth/start`, {
+      method: "GET",
+    });
+  },
+
+  async exchangeOAuth(provider, oauthState, callbackUrl) {
+    const updated = await api<OAuthAccountSummary>(`/api/jarvis/accounts/${provider}/oauth/exchange`, {
+      method: "POST",
+      body: JSON.stringify({
+        state: oauthState,
+        callbackUrl: callbackUrl.trim(),
       }),
     });
     set((state) => ({
