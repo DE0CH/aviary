@@ -392,14 +392,14 @@ pub async fn launch(g: &Gvisor, core: &Core, reason: &str, transient: bool) -> R
 }
 
 /// Probes AWS for Spot capacity and launches a single transient Spot consolidation host (never falling back to
-/// On-Demand). Returns `Launch::NotNeeded` silently when Spot capacity is unavailable or all candidates are cooled down.
+/// On-Demand). Returns `Launch::Planned` silently when Spot capacity is unavailable or all candidates are cooled down.
 ///
 /// # Errors
 /// Database errors or non-capacity EC2 errors.
 pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch, FabricError> {
     let f = &core.cfg.file.fabric;
     if g.ec2.is_none() || !f.aws.spot || f.aws.spot_probe_seconds == 0 {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     let subnets = f.aws.effective_subnets();
     let instance_types = f.aws.effective_instance_types();
@@ -410,30 +410,24 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .spot_candidates(&subnets, &instance_types, now_ms);
     if candidates.is_empty() {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     let max_hosts = usize::try_from(f.aws.max_hosts).unwrap_or(usize::MAX).saturating_add(1);
-    let net: ipnet::Ipv4Net = f
-        .host_cidr
-        .parse()
-        .map_err(|_| FabricError("invalid host_cidr".into()))?;
-    let planned: Option<(Planned, String)> = aviary_pg::tx!(&core.pool, |t| -> Result<Option<(Planned, String)>, FabricError> {
+    let host_cidr = &f.host_cidr;
+    let gateway = &f.gateway.name;
+    let planned: Option<(Planned, String)> =
+        aviary_pg::tx!(&core.pool, |t| -> Result<Option<(Planned, String)>, FabricError> {
         t.execute(
             "select pg_advisory_xact_lock($1::int4, $2::int4)",
-            &[&LOCK_CLASS, &LOCK_PLACE],
+            &[&LOCK_CLASS, &LOCK_LAUNCH],
         )
         .await?;
-        let rows = t
-            .query(
-                "select * from hosts where status in ('booting', 'active', 'retiring')",
-                &[],
-            )
-            .await?;
-        let mut live = Vec::with_capacity(rows.len());
-        for r in &rows {
-            live.push(HostRow::from_row(r)?);
-        }
-        let Some(gw) = live.iter().find(|h| h.is_gateway()) else {
+        let live = hosts::live_in(t).await?;
+        let Some(gw_key) = live
+            .iter()
+            .find(|h| h.name == *gateway)
+            .and_then(|h| h.wg_public_key.clone())
+        else {
             return Ok(None);
         };
         let aws_count = live.iter().filter(|h| h.kind == HostKind::Aws).count();
@@ -443,8 +437,8 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
         if live.iter().any(|h| h.kind == HostKind::Aws && h.status == HostStatus::Booting) {
             return Ok(None);
         }
-        let used: HashSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
-        let Some(ip) = free_ip(net, &used) else {
+        let used: BTreeSet<IpAddr> = live.iter().map(|h| h.wg_ip).collect();
+        let Some(ip) = placement::free_address(host_cidr, &used, 10, Some(251)) else {
             return Ok(None);
         };
         let ip = IpAddr::V4(ip);
@@ -454,11 +448,11 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
             ec2::host_name().map_err(|_| FabricError("no random source".into()))
         })
         .await?;
-        Ok(Some((Planned { name, keys, wg_ip: ip }, gw.wg_public_key.clone())))
+        Ok(Some((Planned { name, keys, wg_ip: ip }, gw_key)))
     })
     .await?;
     let Some((p, gw_key)) = planned else {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     };
     let launched = run_instance(
         g,
@@ -470,7 +464,11 @@ pub async fn launch_spot_consolidation(g: &Gvisor, core: &Core) -> Result<Launch
         LaunchMarket::SpotOnly,
     )
     .await?;
-    Ok(if launched { Launch::Launched } else { Launch::NotNeeded })
+    Ok(if launched {
+        Launch::Launched
+    } else {
+        Launch::Planned
+    })
 }
 
 /// Inserts a new host's `booting` row under a name from `names` (the launch pass: [`ec2::host_name`], random), drawn

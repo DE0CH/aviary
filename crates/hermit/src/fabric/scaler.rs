@@ -857,12 +857,12 @@ async fn consolidate_to_spot(
 ) -> Result<Launch, FabricError> {
     let f = &core.cfg.file.fabric;
     if !f.aws.spot || f.aws.spot_probe_seconds == 0 {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     let live = hosts::live(&core.pool).await?;
     let aws_hosts: Vec<&HostRow> = live.iter().filter(|h| h.kind == HostKind::Aws).collect();
     if aws_hosts.is_empty() {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     let min_age_ms = ms(secs(f.migration.min_age_seconds));
     let conn = core.pool.get().await?;
@@ -894,16 +894,19 @@ async fn consolidate_to_spot(
         }
     }
     if eligible_od.is_empty() {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
 
     // Phase B: if an Active, non-draining Spot host can absorb an eligible On-Demand host, retire On-Demand now.
-    let default_slots = sizing.slots(
-        f.aws.fallback_host.memory.bytes_i64(),
-        f.aws.fallback_host.reserve.bytes_i64(),
-        i32::try_from(f.aws.fallback_host.cpus).unwrap_or(1),
-        None,
-    );
+    let fb = &f.aws.fallback_host;
+    let default_slots = sizing
+        .slots(
+            i64::try_from(crate::config::parse_quantity(&fb.memory).unwrap_or(0)).unwrap_or(0),
+            i64::try_from(crate::config::parse_quantity(&fb.reserve).unwrap_or(0)).unwrap_or(0),
+            i32::try_from(fb.cpus).unwrap_or(1),
+            None,
+        )
+        .max(1);
     let active_spot: Vec<(&HostRow, u32)> = aws_hosts
         .iter()
         .copied()
@@ -943,7 +946,7 @@ async fn consolidate_to_spot(
                 )
                 .await;
             }
-            return Ok(Launch::NotNeeded);
+            return Ok(Launch::Planned);
         }
     }
 
@@ -952,7 +955,7 @@ async fn consolidate_to_spot(
         .iter()
         .any(|h| h.status == HostStatus::Booting || h.drain_mode() != HostDrain::None);
     if any_booting_or_retiring {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     let probe_every = std::time::Duration::from_secs(f.aws.spot_probe_seconds);
     let due = {
@@ -967,7 +970,7 @@ async fn consolidate_to_spot(
         due
     };
     if !due {
-        return Ok(Launch::NotNeeded);
+        return Ok(Launch::Planned);
     }
     infra.launch_spot_consolidation().await
 }
