@@ -89,8 +89,20 @@ metadata:
   namespace: services
   labels: {app: egress}
 spec:
+  type: NodePort
   selector: {app: egress}
   ports:
-    - {name: proxy, port: 3128, targetPort: proxy}
+    - {name: proxy, port: 3128, targetPort: proxy, nodePort: 30129}
     - {name: api, port: 8082, targetPort: api}
     - {name: ops, port: 9090, targetPort: ops}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model
+  namespace: services
+  labels: {app: egress}
+spec:
+  selector: {app: egress}
+  ports:
+    - {name: http, port: 80, targetPort: api}
