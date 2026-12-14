@@ -93,6 +93,7 @@ spec:
   selector: {app: egress}
   ports:
     - {name: proxy, port: 3128, targetPort: proxy, nodePort: 30129}
+    - {name: http, port: 80, targetPort: api}
     - {name: api, port: 8082, targetPort: api}
     - {name: ops, port: 9090, targetPort: ops}
 ---

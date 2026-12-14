@@ -111,7 +111,10 @@ spec:
   podSelector: { matchLabels: { app: egress } }
   policyTypes: [Ingress, Egress]
   ingress:
-    - from: [{ podSelector: { matchLabels: { app: pigeon } } }, { podSelector: { matchLabels: { app: magpie } } }]
+    - from:
+        - podSelector: { matchLabels: { app: pigeon } }
+        - podSelector: { matchLabels: { app: magpie } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: jarvis4-fabric } }
       ports: [{ port: 8082 }]
     - from: [{ ipBlock: { cidr: 10.77.0.0/16 } }, { ipBlock: { cidr: 10.42.0.0/16 } }]
       ports: [{ port: 3128 }]
