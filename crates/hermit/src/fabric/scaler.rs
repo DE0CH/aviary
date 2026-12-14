@@ -848,6 +848,7 @@ async fn units(core: &Core, sizing: &Sizing) -> Result<HashMap<String, u32>, Fab
 ///   `moves()` live-migrates them onto Spot with zero disruption.
 /// - Phase A: otherwise, when no host is booting or retiring and `spot_probe_seconds` has elapsed since the last
 ///   probe, try launching 1 transient Spot host (`LaunchMarket::SpotOnly`); if Spot is dry, keep On-Demand untouched.
+#[allow(clippy::too_many_lines)]
 async fn consolidate_to_spot(
     g: &Gvisor,
     core: &Core,

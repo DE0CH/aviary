@@ -1433,6 +1433,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn launch_across_candidates_uses_create_fleet_instant_with_fallback() {
         let aws = crate::config::AwsJson {
             region: "eu-central-1".into(),
