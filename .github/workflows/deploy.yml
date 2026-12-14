@@ -223,7 +223,10 @@ jobs:
           tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
           mkdir -p "$RUNNER_TEMP/hermit"
           "$RUNNER_TEMP/crane" export --platform linux/amd64 "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
-          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws jarvis4/k8s/cluster/fabric/hermit.json
+          curl -sSfL -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/jarvis/deploy/hermit/hermit.json?ref=$SHA" \
+            > "$RUNNER_TEMP/jarvis-hermit.json"
+          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "$RUNNER_TEMP/jarvis-hermit.json"
       - name: the sessions' release and the chat's commit and tags, in jarvis4
         id: push_jarvis
         working-directory: jarvis4
@@ -239,8 +242,10 @@ jobs:
           [[ "$gsum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no aviary-gateway checksum in release $gateway"; exit 1; }
           jq -n --arg r "aviary-$aviary" --arg s "ghcr.io/de0ch/hermit-sandbox@$sandbox" --arg g "$gateway" --arg gs "$gsum" \
             '{release: $r, sandbox: $s, gateway: $g, gateway_sha256: $gs}' > session-image/aviary.json
-          # Jarvis 4's own fabric (k8s/cluster/fabric): hermit's tag and digest, hermit.json's sandboxd release
-          "$d/aviary-deploy" fabric k8s/cluster/fabric "$d/tags.json" "$d/digests.json"
+          # Legacy jarvis4/k8s/cluster/fabric (only while present; hermit now lives in jarvis/deploy/hermit/)
+          if [ -d k8s/cluster/fabric ]; then
+            "$d/aviary-deploy" fabric k8s/cluster/fabric "$d/tags.json" "$d/digests.json"
+          fi
           f=k8s/cluster/tenants/chat.yaml
           sed -i -E "s/^(    tag: \"deploy-)[0-9a-f]{12}(\".*)$/\1${SHA::12}\2/" "$f"
           grep -q "tag: \"deploy-${SHA::12}\"" "$f" || { echo "::error::$f names no source tag to write"; exit 1; }

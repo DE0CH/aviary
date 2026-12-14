@@ -15,5 +15,10 @@ test("jarvis staged egress.json parses with dev blocklist and role-gated kernel 
   const kernel = cfg.routes.find((r) => r.name === "kernel");
   assert.ok(kernel, "kernel route present");
   assert.deepEqual(kernel.allowedRoles, ["dev"]);
-  assert.deepEqual(kernel.allowPaths, ["/v1/"]);
+  assert.deepEqual(kernel.allowPaths, ["/aviary/", "/v1/"]);
+  const neon = cfg.models.find((m) => m.id === "gemini-4-neon");
+  assert.ok(neon, "gemini-4-neon BYOA model present");
+  assert.equal(neon.harness, "antigravity");
+  assert.deepEqual(neon.thinking, ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(neon.visibleTo, ["chendeyao000@gmail.com"]);
 });

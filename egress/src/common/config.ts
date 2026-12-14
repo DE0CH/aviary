@@ -2,8 +2,8 @@
 // tools /etc/tools/tools.json; docs/CHAT.md). Secrets come from environment variables, and a string in a config may
 // name one as ${VAR} (expanded where it is used, never at load: expandEnv()).
 
-/** OpenRouter's reasoning levels; "none" turns thinking off. */
-export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
+/** OpenRouter / harness reasoning levels; "none" turns thinking off. */
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Input modalities a model may accept. */
 export type Modality = "text" | "image" | "video" | "audio" | "file";
