@@ -124,7 +124,7 @@ impl Default for Timings {
             catalogue_reload: s(30),
             recheck: s(1),
             capacity_retry: s(2),
-            host_poll: s(3),
+            host_poll: s(1),
             busy_retry: s(3),
             workspace_retry: s(2),
             release_retry: s(5),

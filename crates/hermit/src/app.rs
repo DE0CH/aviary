@@ -379,7 +379,22 @@ async fn catalogue_loop(core: Arc<Core>) {
 /// pass, 10.3); every other replica only follows the gateway's state.
 async fn scaler_loop(core: Arc<Core>, leader: Arc<Leader>) {
     loop {
-        tokio::time::sleep(core.timings.scaler).await;
+        let fast = match core.pool.get().await {
+            Ok(c) => c
+                .query_one(
+                    "select exists(select 1 from hosts where kind = 'aws' and status = 'booting')",
+                    &[],
+                )
+                .await
+                .is_ok_and(|r| r.get::<_, bool>(0)),
+            Err(_) => false,
+        };
+        let wait = if fast {
+            core.timings.scaler.min(Duration::from_secs(1))
+        } else {
+            core.timings.scaler
+        };
+        tokio::time::sleep(wait).await;
         if core.is_draining() {
             continue;
         }

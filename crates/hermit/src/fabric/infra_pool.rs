@@ -896,6 +896,11 @@ async fn run_instance(
                 ev["spotFallback"] = serde_json::json!(code);
             }
             hosts::event(&core.pool, "launch", Some(&p.name), None, ev).await;
+            // Push the new host's WireGuard public key to hermit-gw immediately (tens of ms) while EC2 is still
+            // provisioning, instead of waiting for the next scaler tick.
+            if let Err(e) = g.push_gateway_peers(core).await {
+                tracing::warn!(host = %p.name, error = %e, "immediate gateway peer push after launch failed");
+            }
             Ok(true)
         }
         Err(e) if launch_market == LaunchMarket::SpotOnly && ec2::is_spot_fallback_error(&e.code) => {
