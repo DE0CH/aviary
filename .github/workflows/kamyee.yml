@@ -3,7 +3,7 @@ name: kamyee
 on:
   push:
     branches: ['**']
-    paths: [kamyee/deploy/**, kamyee/cluster/**, kamyee/infra/**, kamyee/tests/**, kamyee/secrets.txt, deploy/images.json, deploy/org/**, tools/aviary-deploy/**, .github/workflows/kamyee.yml, .github/actions/org-check/**]
+    paths: [kamyee/deploy/**, kamyee/cluster/**, kamyee/infra/**, kamyee/tests/**, kamyee/secrets.txt, deploy/images.json, deploy/org/**, deploy/base/**, tools/aviary-deploy/**, .github/workflows/kamyee.yml, .github/actions/org-check/**]
   schedule:
     - cron: "47 3 * * *"
   workflow_dispatch:

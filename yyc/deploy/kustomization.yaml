@@ -7,15 +7,13 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - limits.yaml
+  - shared
   - network.yaml
-  - cloudflared.yaml
   - pigeon.yaml
   - magpie.yaml
   - hermit/hermit.yaml
   - hermit/fabric.yaml
   - hermit/juicefs.yaml
-  - hermit/pg-forward.yaml
   - egress/egress.yaml
   - tools/tools.yaml
   - herald/herald.yaml
