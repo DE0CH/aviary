@@ -16,7 +16,7 @@ for _k, _v in vars(_mod).items():
 YYC_AI = ORG_DIR
 
 
-def run(root=ORG_DIR, get=_mod.http_get, egress=None):
+def run(root=ORG_DIR, get=_mod.http_get, egress=os.path.join(REPO_ROOT, "egress")):
     return _mod.run(root=root, get=get, egress=egress)
 
 
