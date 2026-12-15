@@ -58,6 +58,10 @@
     "tmpGiB": 50,
     "proxy": "http://sbx:{token}@{vip}:3128",
     "env": {
+      "HTTP_PROXY": "http://sbx:{token}@{vip}:3128",
+      "HTTPS_PROXY": "http://sbx:{token}@{vip}:3128",
+      "http_proxy": "http://sbx:{token}@{vip}:3128",
+      "https_proxy": "http://sbx:{token}@{vip}:3128",
       "AVIARY_SECRETS_URL": "http://sbx:{token}@{vip}:3128/kernel"
     }
   },
@@ -75,7 +79,6 @@
     ],
     "egressService": "egress",
     "egressTarget": "10.77.0.4",
-    "directEgress": true,
     "freeze": {
       "bucket": "jarvis4-fabric-images-795109470764"
     },

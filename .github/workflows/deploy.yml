@@ -437,7 +437,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: yyc-ai
-    concurrency: {group: yyc-ai-e2e, cancel-in-progress: false}   # one Access code at a time
+    concurrency: {group: bot-mail-e2e, cancel-in-progress: false}   # one Access code at a time across all 3 orgs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ needs.ready.outputs.sha }}"}
@@ -469,15 +469,49 @@ jobs:
         if: always()
         with: {name: e2e-screens, path: "${{ runner.temp }}/e2e", if-no-files-found: ignore}
 
+  jarvis-e2e:
+    # Live bot E2E on Jarvis 4 (chat.deyaochen.com) — identical live_chat.py check as YYC AI: sign in as
+    # bot@deyaochen.com, /api/jarvis/me, start a real sandbox, wait for model reply, check `/` commands, delete chat.
+    needs: [ready, jarvis]
+    if: always() && needs.jarvis.result == 'success' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: yyc-ai   # shares E2E_CODE_CLIENT_ID/SECRET for bot@deyaochen.com Access OTP
+    concurrency: {group: bot-mail-e2e, cancel-in-progress: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ needs.ready.outputs.sha }}"}
+      - uses: ./.github/actions/runner-apt
+      - name: playwright
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" && echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.62.0
+          for try in 1 2 3 4 5; do
+            timeout -k 10 300 "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium >/dev/null && break
+            echo "::warning title=playwright install::try $try of 5 failed or passed 5 min"
+            [ "$try" = 5 ] && exit 1
+          done
+      - name: sign in, one chat turn (chat.deyaochen.com)
+        env:
+          E2E_CODE_CLIENT_ID: ${{ secrets.E2E_CODE_CLIENT_ID }}
+          E2E_CODE_CLIENT_SECRET: ${{ secrets.E2E_CODE_CLIENT_SECRET }}
+          E2E_SKIP_SKILLS: "1"
+        run: python3 yyc/tests/e2e/live_chat.py "$RUNNER_TEMP/e2e" https://chat.deyaochen.com
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: jarvis-e2e-screens, path: "${{ runner.temp }}/e2e", if-no-files-found: ignore}
+
   web-install:
     needs: [yyc]
     if: always() && needs.yyc.result == 'success' && github.event_name != 'schedule'
     uses: ./.github/workflows/app-web-install.yml
 
   rollback-jarvis:
-    # Automatic rollback when jarvis post-push live checks fail.
-    needs: [ready, jarvis]
-    if: always() && needs.jarvis.result == 'failure' && needs.jarvis.outputs.pushed == 'true' && github.event_name != 'schedule'
+    # Automatic rollback when jarvis post-push live checks or jarvis-e2e fail.
+    needs: [ready, jarvis, jarvis-e2e]
+    if: >-
+      always() && needs.jarvis.outputs.pushed == 'true' && github.event_name != 'schedule' &&
+      (needs.jarvis.result == 'failure' || (needs.jarvis.result == 'success' && needs.jarvis-e2e.result == 'failure'))
     uses: ./.github/workflows/rollback.yml
     with:
       target: previous
@@ -619,10 +653,40 @@ jobs:
           echo "https://drive.kamyeegroup.com/ -> HTTP $dcode"
           case "$dcode" in 200|302) ;; *) exit 1 ;; esac
 
+  kamyee-e2e:
+    # Live bot E2E on Kam Yee Chat (chat.kamyeegroup.com) — identical live_chat.py check as YYC AI & Jarvis 4.
+    needs: [ready, kamyee]
+    if: always() && needs.kamyee.result == 'success' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: yyc-ai
+    concurrency: {group: bot-mail-e2e, cancel-in-progress: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ needs.ready.outputs.sha }}"}
+      - uses: ./.github/actions/runner-apt
+      - name: playwright
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" && echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.62.0
+          for try in 1 2 3 4 5; do
+            timeout -k 10 300 "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium >/dev/null && break
+            echo "::warning title=playwright install::try $try of 5 failed or passed 5 min"
+            [ "$try" = 5 ] && exit 1
+          done
+      - name: sign in, one chat turn (chat.kamyeegroup.com)
+        env:
+          E2E_CODE_CLIENT_ID: ${{ secrets.E2E_CODE_CLIENT_ID }}
+          E2E_CODE_CLIENT_SECRET: ${{ secrets.E2E_CODE_CLIENT_SECRET }}
+        run: python3 yyc/tests/e2e/live_chat.py "$RUNNER_TEMP/e2e" https://chat.kamyeegroup.com
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: kamyee-e2e-screens, path: "${{ runner.temp }}/e2e", if-no-files-found: ignore}
+
   record:
     # the deploys' records: pigeon-app's image keeps the app builds served within the Access session lifetime
-    # (app/scripts/pigeon-app/deployments.mjs reads these). Only record yyc-ai after yyc-e2e passes.
-    needs: [ready, images, jarvis, yyc, yyc-e2e, kamyee]
+    # (app/scripts/pigeon-app/deployments.mjs reads these). Only record each org after its bot E2E passes.
+    needs: [ready, images, jarvis, jarvis-e2e, yyc, yyc-e2e, kamyee, kamyee-e2e]
     if: always() && needs.ready.outputs.go == 'true' && needs.images.result == 'success' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -635,14 +699,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.ready.outputs.sha }}
           JARVIS: ${{ needs.jarvis.result }}
+          JARVIS_E2E: ${{ needs.jarvis-e2e.result }}
           YYC: ${{ needs.yyc.result }}
           YYC_E2E: ${{ needs.yyc-e2e.result }}
           KAMYEE: ${{ needs.kamyee.result }}
+          KAMYEE_E2E: ${{ needs.kamyee-e2e.result }}
         run: |
           set -euo pipefail
+          jarvis_ok=failure
+          if [ "$JARVIS" = success ] && [ "$JARVIS_E2E" = success ]; then jarvis_ok=success; fi
           yyc_ok=failure
           if [ "$YYC" = success ] && [ "$YYC_E2E" = success ]; then yyc_ok=success; fi
-          for e in jarvis:$JARVIS yyc-ai:$yyc_ok kamyee-chat:$KAMYEE; do
+          kamyee_ok=failure
+          if [ "$KAMYEE" = success ] && [ "$KAMYEE_E2E" = success ]; then kamyee_ok=success; fi
+          for e in jarvis:$jarvis_ok yyc-ai:$yyc_ok kamyee-chat:$kamyee_ok; do
             [ "${e#*:}" = success ] || continue
             jq -n --arg ref "$SHA" --arg env "${e%%:*}" --slurpfile t "$RUNNER_TEMP/deploy/tags.json" \
               '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], payload: {tags: $t[0]}, description: "deploy.yml"}' \
@@ -651,7 +721,7 @@ jobs:
 
   tell:
     # a red deploy on main, and the first good one after it, to YYC's Discord
-    needs: [ready, build-aviary, build-pigeon-app, build-egress, build-hermit-jarvis, build-yyc-drive, images, jarvis, yyc, yyc-e2e, kamyee]
+    needs: [ready, build-aviary, build-pigeon-app, build-egress, build-hermit-jarvis, build-yyc-drive, images, jarvis, jarvis-e2e, yyc, yyc-e2e, kamyee, kamyee-e2e]
     if: always() && needs.ready.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

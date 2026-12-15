@@ -1,0 +1,120 @@
+# Namespaces and per-repo GitHub OIDC RBAC for Jarvis 4's Talos cluster (parity with yyc/cluster & kamyee/cluster).
+# Each repo's OIDC identity has admin ONLY inside its own namespace:
+#   - DE0CH/aviary   (gha:aviary-jarvis)  -> jarvis-chat
+#   - DE0CH/jarvis4  (gha:jarvis4-kernel) -> jarvis4-kernel
+#   - DE0CH/deyao-ai (gha:deyao-services) -> deyao-services
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: db
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jarvis-deploy
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jarvis-chat
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jarvis4-kernel
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: deyao-services
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Namespace-scoped deployer role shared across all 3 app/kernel namespaces (bound per-namespace below).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: jarvis-ns-deployer
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, services, serviceaccounts, persistentvolumeclaims, limitranges, resourcequotas]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets, statefulsets]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [create, get, list, watch, patch, update, delete, bind]
+  - apiGroups: [bitnami.com]
+    resources: [sealedsecrets]
+    verbs: [create, get, list, watch, patch, update, delete]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [create, get, list, watch, patch, update, delete]
+---
+# DE0CH/aviary -> jarvis-chat ONLY
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aviary-jarvis-deployer
+  namespace: jarvis-chat
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: jarvis-ns-deployer
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: gha:aviary-jarvis
+---
+# DE0CH/jarvis4 -> jarvis4-kernel ONLY
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jarvis4-kernel-deployer
+  namespace: jarvis4-kernel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: jarvis-ns-deployer
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: gha:jarvis4-kernel
+---
+# DE0CH/deyao-ai -> deyao-services ONLY
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deyao-services-deployer
+  namespace: deyao-services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: jarvis-ns-deployer
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: gha:deyao-services

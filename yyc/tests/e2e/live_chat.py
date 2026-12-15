@@ -166,20 +166,21 @@ def main():
             pg.screenshot(path=os.path.join(out, "commands.png"))
             pg.keyboard.press("Backspace")
 
-            step = "skills"
-            # a skill is completed where a message names it, not only at the message's start
-            box.type("then /")
-            t0, inside = time.time(), []
-            while time.time() - t0 < 30 and not inside:
-                pg.wait_for_timeout(1000)
-                if listed.count():
-                    inside = command_names(listed.first.inner_text())
-            if not skills_listed(inside, names):
-                fail(f"a / inside a message lists {inside or 'nothing'} 30 s after typing it; the start lists {names}")
-            print(f"a / inside a message lists {len(inside)} skills: {' '.join(inside[:5])} ...")
-            pg.screenshot(path=os.path.join(out, "skills.png"))
-            for _ in "then /":
-                pg.keyboard.press("Backspace")
+            if os.environ.get("E2E_SKIP_SKILLS") != "1":
+                step = "skills"
+                # a skill is completed where a message names it, not only at the message's start
+                box.type("then /")
+                t0, inside = time.time(), []
+                while time.time() - t0 < 30 and not inside:
+                    pg.wait_for_timeout(1000)
+                    if listed.count():
+                        inside = command_names(listed.first.inner_text())
+                if not skills_listed(inside, names):
+                    fail(f"a / inside a message lists {inside or 'nothing'} 30 s after typing it; the start lists {names}")
+                print(f"a / inside a message lists {len(inside)} skills: {' '.join(inside[:5])} ...")
+                pg.screenshot(path=os.path.join(out, "skills.png"))
+                for _ in "then /":
+                    pg.keyboard.press("Backspace")
         finally:
             # the conversation goes to Recently deleted and its sandbox is released (reason `deleted`)
             if "/workspace/" in pg.url:

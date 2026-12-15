@@ -233,7 +233,7 @@ impl Aws {
             // a stalled reply (a slow NAT path, 2026-11-07) must fail like any error, never hold the scaler's pass
             .timeout_config(
                 TimeoutConfig::builder()
-                    .connect_timeout(Duration::from_millis(3100))
+                    .connect_timeout(Duration::from_secs(10))
                     .operation_attempt_timeout(Duration::from_secs(20))
                     .operation_timeout(Duration::from_secs(60))
                     .build(),
@@ -257,7 +257,7 @@ impl Aws {
             )
             .timeout_config(
                 TimeoutConfig::builder()
-                    .connect_timeout(Duration::from_millis(3100))
+                    .connect_timeout(Duration::from_secs(10))
                     .operation_attempt_timeout(Duration::from_secs(20))
                     .operation_timeout(Duration::from_secs(60))
                     .build(),
@@ -281,7 +281,7 @@ impl Aws {
             )
             .timeout_config(
                 TimeoutConfig::builder()
-                    .connect_timeout(Duration::from_millis(3100))
+                    .connect_timeout(Duration::from_secs(10))
                     .operation_attempt_timeout(Duration::from_secs(20))
                     .operation_timeout(Duration::from_secs(60))
                     .build(),
