@@ -490,9 +490,11 @@ pub fn iam(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()> {
 pub fn ci_iam(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()> {
     let acct = account(aws)?;
     let (lt, _) = template_id(aws, cfg)?.context("no launch template: run `template` first")?;
-    let pol = j(&plan::fill_policy(
+    let pol = j(&plan::fill_ci_policy(
         crate::AMI_CI_POLICY,
-        &plan::policy_values(cfg, &acct, &lt),
+        cfg,
+        &acct,
+        &lt,
     )?);
     let arn = format!("arn:aws:iam::{acct}:policy/{}", plan::CI_USER);
     let tag = format!("Key=app,Value={}", cfg.app);
