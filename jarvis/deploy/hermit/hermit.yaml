@@ -44,6 +44,7 @@ spec:
             - { name: HERMIT_JUICEFS_META_URL, value: "" }
             - { name: HERMIT_JUICEFS_META_PASSWORD, value: "" }
             - { name: HERMIT_OPENROUTER_KEY, valueFrom: { secretKeyRef: { name: egress, key: OPENROUTER_API_KEY, optional: true } } }
+            - { name: HERMIT_ANTIGRAVITY_OAUTH_TOKEN, valueFrom: { secretKeyRef: { name: antigravity-oauth, key: ANTIGRAVITY_OAUTH_TOKEN, optional: true } } }
           envFrom:
             - { secretRef: { name: hermit } }
             - { secretRef: { name: hermit-spawn-key, optional: true } }
