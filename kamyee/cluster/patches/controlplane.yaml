@@ -13,7 +13,8 @@ configuration:
         - {expression: "claims.ref == 'refs/heads/main'", message: "main only"}
         - expression: >-
             (claims.environment == 'kamyee-chat' &&
-             claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/deploy.yml@refs/heads/main')) ||
+             (claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/deploy.yml@refs/heads/main') ||
+              claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/rollback.yml@refs/heads/main'))) ||
             (claims.environment == 'kamyee-talos-nodes' &&
              claims.job_workflow_ref.startsWith('DE0CH/aviary/.github/workflows/kamyee-talos-nodes.yml@refs/heads/main')) ||
             (claims.environment == 'kamyee-talos-cluster' &&

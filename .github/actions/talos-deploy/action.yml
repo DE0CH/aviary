@@ -90,6 +90,33 @@ runs:
           exit 0
         fi
         "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "${{ inputs.folder }}/hermit/hermit.json"
+    - name: the host AMI (baked BEFORE k8s apply so hermit never rolls out config ahead of its AMI)
+      shell: bash
+      run: |
+        set -euo pipefail
+        export AWS_ACCESS_KEY_ID="${AMI_AWS_ACCESS_KEY_ID:-}"
+        export AWS_SECRET_ACCESS_KEY="${AMI_AWS_SECRET_ACCESS_KEY:-}"
+        if [ -n "${GHCR_DOCKERCONFIGJSON:-}" ]; then
+          auth=$(jq -r '.auths["ghcr.io"].auth' <<<"$GHCR_DOCKERCONFIGJSON" | base64 -d)
+          export GHCR_USER=${auth%%:*} GHCR_TOKEN=${auth#*:}
+          echo "::add-mask::$GHCR_TOKEN"
+        fi
+        cfg="${{ inputs.folder }}/hermit/hermit.json"
+        rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
+        fa=target/release/fabric-aws
+        if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then
+          "$fa" --config "$cfg" publish-image
+          bucket=$(jq -r '.fabric.aws.imageBucket' "$cfg")
+          region=$(jq -r '.fabric.aws.region' "$cfg")
+          cur=$(jq -r '.sandbox.image' "$cfg" | sed -n 's/.*@sha256://p')
+          EXTRA_IMAGE_DIGESTS=$(aws s3api list-objects-v2 --region "$region" --bucket "$bucket" --prefix "images/" \
+            --query "reverse(sort_by(Contents[?ends_with(Key, '.tar.zst')], &LastModified))[].Key" --output text 2>/dev/null \
+            | tr '\t' '\n' | sed -E 's|^images/([0-9a-f]{64})\.tar\.zst$|\1|; t; d' | grep -vxF "$cur" | head -n 2 | paste -sd, - || true)
+          export EXTRA_IMAGE_DIGESTS
+        fi
+        "$fa" --config "$cfg" sync --host-dir fabric/host
+        "$fa" --config "$cfg" check
+        "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
     - name: connect
       shell: bash
       run: bash "${{ inputs.connect-script }}"
@@ -129,33 +156,6 @@ runs:
           read -r -a extra <<< "${{ inputs.wrangler-args }}"
         fi
         (cd "$RUNNER_TEMP/edge" && npx --yes wrangler@4.151.0 deploy "${extra[@]}" "${vars[@]}")
-    - name: the host AMI (bakes only when sandbox image, sandboxd, runsc or disk differ from its tags)
-      shell: bash
-      run: |
-        set -euo pipefail
-        export AWS_ACCESS_KEY_ID="${AMI_AWS_ACCESS_KEY_ID:-}"
-        export AWS_SECRET_ACCESS_KEY="${AMI_AWS_SECRET_ACCESS_KEY:-}"
-        if [ -n "${GHCR_DOCKERCONFIGJSON:-}" ]; then
-          auth=$(jq -r '.auths["ghcr.io"].auth' <<<"$GHCR_DOCKERCONFIGJSON" | base64 -d)
-          export GHCR_USER=${auth%%:*} GHCR_TOKEN=${auth#*:}
-          echo "::add-mask::$GHCR_TOKEN"
-        fi
-        cfg="${{ inputs.folder }}/hermit/hermit.json"
-        rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
-        fa=target/release/fabric-aws
-        if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then
-          "$fa" --config "$cfg" publish-image
-          bucket=$(jq -r '.fabric.aws.imageBucket' "$cfg")
-          region=$(jq -r '.fabric.aws.region' "$cfg")
-          cur=$(jq -r '.sandbox.image' "$cfg" | sed -n 's/.*@sha256://p')
-          EXTRA_IMAGE_DIGESTS=$(aws s3api list-objects-v2 --region "$region" --bucket "$bucket" --prefix "images/" \
-            --query "reverse(sort_by(Contents[?ends_with(Key, '.tar.zst')], &LastModified))[].Key" --output text 2>/dev/null \
-            | tr '\t' '\n' | sed -E 's|^images/([0-9a-f]{64})\.tar\.zst$|\1|; t; d' | grep -vxF "$cur" | head -n 2 | paste -sd, - || true)
-          export EXTRA_IMAGE_DIGESTS
-        fi
-        "$fa" --config "$cfg" sync --host-dir fabric/host
-        "$fa" --config "$cfg" check
-        "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
     - name: the sandbox gateway (gateway.sh setup over jump host; no-op when release unchanged)
       shell: bash
       run: |
