@@ -46,6 +46,11 @@
       "quotaGiB": 10240,
       "quotaInodes": 1000000
     },
+    "storage": {
+      "backend": "nvmeS3",
+      "bucket": "yyc-ai-workspaces-551897326524",
+      "region": "eu-central-1"
+    },
     "tmpGiB": 100,
     "drive": "drive",
     "compactAtImages": 30,
