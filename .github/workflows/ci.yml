@@ -933,8 +933,10 @@ jobs:
             "https://ghcr.io/v2/de0ch/jarvis4-session-fabric/manifests/latest" | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2}')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no public jarvis4-session-fabric:latest digest"; exit 1; }
           img="ghcr.io/de0ch/jarvis4-session-fabric@$digest"
-          jq --arg t "$TAG" --arg img "$img" '.fabric.sandboxd = $t | .sandbox.image = $img' jarvis4/k8s/cluster/fabric/hermit.json > "$RUNNER_TEMP/hermit.json"
-          jq -c '{image: .sandbox.image, sandboxd: .fabric.sandboxd, runsc: .fabric.runsc, memory: .sandbox.memory}' "$RUNNER_TEMP/hermit.json"
+          jq --arg t "$TAG" --arg img "$img" \
+            '.fabric.sandboxd = $t | .sandbox.image = $img | .fabric.freeze = (.fabric.freeze // {"bucket": "replica-freeze-bucket"})' \
+            yyc/deploy/hermit/hermit.json > "$RUNNER_TEMP/hermit.json"
+          jq -c '{image: .sandbox.image, sandboxd: .fabric.sandboxd, runsc: .fabric.runsc, memory: .sandbox.memory, storage: .sandbox.storage}' "$RUNNER_TEMP/hermit.json"
       # the runner's Docker sets iptables' FORWARD policy to DROP, which drops every packet a sandbox sends out (its
       # first DNS query: "Could not resolve host"); a fabric host runs no Docker, so the runner is put back to accept
       - name: forwarding as on a fabric host (no Docker's FORWARD DROP)

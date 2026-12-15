@@ -118,6 +118,15 @@ def main():
         if missing:
             errors.append(f"{org}/deploy/hermit/hermit.json: ops.deployments missing core roles {missing}")
 
+    # 2b. fabric.runsc must match across all 3 orgs so no org silently drifts onto an old gVisor fork
+    runsc_versions = {}
+    for org in ORGS:
+        p = os.path.join(ROOT, org, "deploy/hermit/hermit.json")
+        with open(p) as f:
+            runsc_versions[org] = (json.load(f).get("fabric") or {}).get("runsc")
+    if len(set(runsc_versions.values())) > 1:
+        errors.append(f"deploy/hermit/hermit.json: fabric.runsc differs across orgs: {runsc_versions}")
+
     # 3. egress.json top-level key parity across all 3 orgs
     per_org_egress = {}
     for org in ORGS:
@@ -157,6 +166,26 @@ def main():
             errors.append(f"{wrapper} has {len(lines)} lines (> {max_lines}): keep shared logic in {target}")
         if "deploy/org" not in "".join(lines) and '"deploy", "org"' not in "".join(lines):
             errors.append(f"{wrapper} does not delegate to {target}")
+
+    # 6. Workflow & replica anti-drift invariants (prevents re-forking deploy/check or drifting replica off prod)
+    ci_yml = open(os.path.join(ROOT, ".github/workflows/ci.yml")).read()
+    if "yyc/deploy/hermit/hermit.json" not in ci_yml:
+        errors.append(".github/workflows/ci.yml: fabric-host must test against production yyc/deploy/hermit/hermit.json")
+
+    deploy_yml = open(os.path.join(ROOT, ".github/workflows/deploy.yml")).read()
+    if deploy_yml.count("uses: ./.github/actions/talos-deploy") < 2:
+        errors.append(".github/workflows/deploy.yml: yyc and kamyee must both delegate to ./.github/actions/talos-deploy")
+
+    for org_wf in (".github/workflows/yyc.yml", ".github/workflows/kamyee.yml"):
+        txt = open(os.path.join(ROOT, org_wf)).read()
+        if "uses: ./.github/actions/org-check" not in txt:
+            errors.append(f"{org_wf}: must delegate to ./.github/actions/org-check")
+
+    talos_act = open(os.path.join(ROOT, ".github/actions/talos-deploy/action.yml")).read()
+    ami_idx = talos_act.find("the host AMI")
+    apply_idx = talos_act.find("yyc-apply apply")
+    if ami_idx == -1 or apply_idx == -1 or ami_idx > apply_idx:
+        errors.append(".github/actions/talos-deploy/action.yml: host AMI bake must run BEFORE yyc-apply apply")
 
     if errors:
         print("3-org parity check FAILED:", file=sys.stderr)
