@@ -11,7 +11,7 @@ The code comes from the bot-mail Worker's /access-code route (claude-env email-b
 YYC AI code mail to the bot, behind Access with the service token yyc-ai-e2e (E2E_CODE_CLIENT_ID/SECRET).
 
   live_chat.py OUT [SITE]      (default https://ai.yyc-internal.com; needs playwright with chromium)"""
-import json, os, sys, time, urllib.error, urllib.request
+import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 CODE_URL = "https://bot-mail.deyaochen.com/access-code"
@@ -20,8 +20,9 @@ PROMPT = "這是自動測試。請只回覆 4891 加 1 的結果（只寫數字�
 EXPECT = "4892"
 
 
-def fetch_code(after):
-    req = urllib.request.Request(f"{CODE_URL}?after={after}", headers={
+def fetch_code(after, host=None):
+    qs = f"after={after}" + (f"&host={urllib.parse.quote(host)}" if host else "")
+    req = urllib.request.Request(f"{CODE_URL}?{qs}", headers={
         "CF-Access-Client-Id": os.environ["E2E_CODE_CLIENT_ID"],
         "CF-Access-Client-Secret": os.environ["E2E_CODE_CLIENT_SECRET"], "User-Agent": "yyc-ai-e2e"})
     try:
@@ -34,9 +35,9 @@ def fetch_code(after):
             return err.code, {"error": f"HTTP {err.code}, not JSON (Access refused the service token?)"}
 
 
-def wait_code(after, fetch=fetch_code, sleep=time.sleep, tries=45):
+def wait_code(after, fetch=fetch_code, sleep=time.sleep, tries=45, host=None):
     for _ in range(tries):
-        status, body = fetch(after)
+        status, body = fetch(after, host) if host else fetch(after)
         if status == 200 and body.get("code"):
             return body["code"]
         if status != 404:
@@ -115,7 +116,7 @@ def main():
         pg.fill("input[type=email], input[name=email]", BOT)
         pg.keyboard.press("Enter")
         step = "code"
-        code = wait_code(after)
+        code = wait_code(after, host=urllib.parse.urlparse(site).hostname)
         pg.fill("input[name=code], input[type=text], input[inputmode=numeric]", code)
         pg.keyboard.press("Enter")
         pg.wait_for_url(lambda u: u.startswith(site), timeout=60000)

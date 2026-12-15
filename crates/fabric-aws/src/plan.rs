@@ -332,6 +332,36 @@ pub fn fill_scaler_policy(template: &str, cfg: &Config, account: &str, lt_id: &s
     Ok(v)
 }
 
+/// Fills `ami-ci-policy.json` for `cfg`, appending S3 permissions for `fabric.aws.imageBucket` (`images/*` and
+/// `kernels/*`) when configured so minimal-AMI kernel caching works out of the box on new orgs.
+///
+/// # Errors
+/// The template is invalid JSON or a config value is not a plain name.
+pub fn fill_ci_policy(template: &str, cfg: &Config, account: &str, lt_id: &str) -> Result<Value> {
+    let mut v = fill_policy(template, &policy_values(cfg, account, lt_id))?;
+    if let Some(bucket) = cfg.image_bucket.as_deref() {
+        if !plain_name(bucket) {
+            bail!("not a plain name in the config: IMAGE_BUCKET ({bucket})");
+        }
+        if let Some(stmts) = v.get_mut("Statement").and_then(Value::as_array_mut) {
+            stmts.push(json!({
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject"],
+                "Resource": [
+                    format!("arn:aws:s3:::{bucket}/images/*"),
+                    format!("arn:aws:s3:::{bucket}/kernels/*")
+                ]
+            }));
+            stmts.push(json!({
+                "Effect": "Allow",
+                "Action": "s3:ListBucket",
+                "Resource": format!("arn:aws:s3:::{bucket}")
+            }));
+        }
+    }
+    Ok(v)
+}
+
 /// The image bucket's policy: anyone may read `images/*` through the hosts' S3 endpoint only (the hosts have no
 /// instance profile; sandboxd fetches with plain curl), the scaler user may read (hermit asks whether an image is
 /// there), the AMI workflow's user may write.
