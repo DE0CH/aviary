@@ -151,7 +151,10 @@
     "timeZone": "Asia/Hong_Kong",
     "chat": true,
     "deployments": [
-      "hermit"
+      "pigeon",
+      "magpie",
+      "hermit",
+      "egress"
     ],
     "podNodePrefix": "jarvis2-cluster-",
     "budgetWatch": 0.8
