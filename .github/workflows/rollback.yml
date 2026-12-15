@@ -19,8 +19,10 @@ on:
         type: choice
         options:
           - yyc
+          - kamyee
           - jarvis
           - both
+          - all
       blocked_sha:
         description: "Optional known-bad commit SHA to block from automatic re-deploy (defaults to latest deployment)"
         required: false
@@ -63,6 +65,7 @@ jobs:
       blocked_sha: ${{ steps.pick.outputs.blocked_sha }}
       do_jarvis: ${{ steps.pick.outputs.do_jarvis }}
       do_yyc: ${{ steps.pick.outputs.do_yyc }}
+      do_kamyee: ${{ steps.pick.outputs.do_kamyee }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: main, fetch-depth: 0, filter: "blob:none"}
@@ -81,9 +84,11 @@ jobs:
           set -euo pipefail
           bin=tools/aviary-deploy/target/release/aviary-deploy
           case "$ENV_CHOICE" in
-            jarvis) do_jarvis=true; do_yyc=false; lookup_env=jarvis ;;
-            yyc)    do_jarvis=false; do_yyc=true; lookup_env=yyc-ai ;;
-            both)   do_jarvis=true; do_yyc=true; lookup_env=yyc-ai ;;
+            jarvis) do_jarvis=true;  do_yyc=false; do_kamyee=false; lookup_env=jarvis ;;
+            yyc)    do_jarvis=false; do_yyc=true;  do_kamyee=false; lookup_env=yyc-ai ;;
+            kamyee) do_jarvis=false; do_yyc=false; do_kamyee=true;  lookup_env=kamyee-chat ;;
+            both)   do_jarvis=true;  do_yyc=true;  do_kamyee=false; lookup_env=yyc-ai ;;
+            all)    do_jarvis=true;  do_yyc=true;  do_kamyee=true;  lookup_env=yyc-ai ;;
             *)      echo "::error::invalid environment: $ENV_CHOICE"; exit 1 ;;
           esac
 
@@ -117,6 +122,7 @@ jobs:
           echo "blocked_sha=$blocked" >> "$GITHUB_OUTPUT"
           echo "do_jarvis=$do_jarvis" >> "$GITHUB_OUTPUT"
           echo "do_yyc=$do_yyc" >> "$GITHUB_OUTPUT"
+          echo "do_kamyee=$do_kamyee" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: rollback-deploy, path: "${{ runner.temp }}/rollback", retention-days: 7}
 
@@ -178,31 +184,52 @@ jobs:
           done
           exit 1
 
-  yyc:
+  talos-org:
+    # Single DRY Talos + yyc-apply rollback job shared by YYC AI and Kam Yee Chat (and Jarvis 4 once on Talos).
     needs: resolve
-    if: needs.resolve.outputs.do_yyc == 'true'
+    if: needs.resolve.outputs.do_yyc == 'true' || needs.resolve.outputs.do_kamyee == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    environment: yyc-ai
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {org: yyc,    env_name: yyc-ai,      prefix: YYC,    folder: yyc/deploy,    sealed: yyc/deploy/sealed,    inventory: yyc-deploy/inventory-yyc-ai,       namespaces: "yyc-ai,yyc-ai-fabric",         sealed_as: "system:serviceaccount:yyc-deploy:sealed-secrets-applier"}
+          - {org: kamyee, env_name: kamyee-chat, prefix: KAMYEE, folder: kamyee/deploy, sealed: kamyee/deploy/sealed, inventory: kamyee-deploy/inventory-kamyee-chat, namespaces: "kamyee-chat,kamyee-chat-fabric", sealed_as: "system:serviceaccount:kamyee-deploy:sealed-secrets-applier"}
+    environment: ${{ matrix.env_name }}
     permissions: {contents: read, id-token: write}
     env:
       SHA: ${{ needs.resolve.outputs.sha }}
-      FOLDER: yyc/deploy
-      SEALED: yyc/deploy/sealed
-      INVENTORY: yyc-deploy/inventory-yyc-ai
-      NAMESPACES: yyc-ai,yyc-ai-fabric
-      SEALED_AS: system:serviceaccount:yyc-deploy:sealed-secrets-applier
+      FOLDER: ${{ matrix.folder }}
+      SEALED: ${{ matrix.sealed }}
+      INVENTORY: ${{ matrix.inventory }}
+      NAMESPACES: ${{ matrix.namespaces }}
+      SEALED_AS: ${{ matrix.sealed_as }}
     steps:
+      - name: check if this org was requested
+        id: gate
+        run: |
+          if [ "${{ matrix.org }}" = "yyc" ]; then
+            echo "run=${{ needs.resolve.outputs.do_yyc }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=${{ needs.resolve.outputs.do_kamyee }}" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.run == 'true'
         with: {ref: "${{ needs.resolve.outputs.sha }}", fetch-depth: 0}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.run == 'true'
         with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.gate.outputs.run == 'true'
         with: {name: rollback-deploy, path: "${{ runner.temp }}/deploy"}
       - uses: ./yyc-code/.github/actions/k8s-tools
+        if: steps.gate.outputs.run == 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.gate.outputs.run == 'true'
         with: {workspaces: yyc-code/tools/yyc-apply}
       - name: yyc-apply (DE0CH/yyc-code main)
+        if: steps.gate.outputs.run == 'true'
         run: |
           (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
           cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
@@ -210,13 +237,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: write target deploy tags into folder
+        if: steps.gate.outputs.run == 'true'
         run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
       - name: connect
+        if: steps.gate.outputs.run == 'true'
         env:
-          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
-          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_SECRET }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets[format('{0}_DEPLOY_ACCESS_CLIENT_ID', matrix.prefix)] }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets[format('{0}_DEPLOY_ACCESS_CLIENT_SECRET', matrix.prefix)] }}
         run: yyc-code/tools/yyc-apply/connect.sh
       - name: plan
+        if: steps.gate.outputs.run == 'true'
         run: |
           set +e
           yyc-apply plan --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --inventory "$INVENTORY" \
@@ -224,11 +254,12 @@ jobs:
           cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
           exit $code
       - name: apply
+        if: steps.gate.outputs.run == 'true'
         run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
 
   record:
-    needs: [resolve, jarvis, yyc]
-    if: always() && (needs.jarvis.result == 'success' || needs.yyc.result == 'success')
+    needs: [resolve, jarvis, talos-org]
+    if: always() && (needs.jarvis.result == 'success' || needs.talos-org.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {contents: read, deployments: write}
@@ -241,10 +272,14 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           BLOCKED: ${{ needs.resolve.outputs.blocked_sha }}
           JARVIS: ${{ needs.jarvis.result }}
-          YYC: ${{ needs.yyc.result }}
+          TALOS: ${{ needs.talos-org.result }}
+          DO_YYC: ${{ needs.resolve.outputs.do_yyc }}
+          DO_KAMYEE: ${{ needs.resolve.outputs.do_kamyee }}
         run: |
           set -euo pipefail
-          for e in jarvis:$JARVIS yyc-ai:$YYC; do
+          yyc_res=$([ "$DO_YYC" = true ] && echo "$TALOS" || echo skipped)
+          kamyee_res=$([ "$DO_KAMYEE" = true ] && echo "$TALOS" || echo skipped)
+          for e in jarvis:$JARVIS yyc-ai:$yyc_res kamyee-chat:$kamyee_res; do
             [ "${e#*:}" = success ] || continue
             jq -n --arg ref "$SHA" --arg env "${e%%:*}" --arg blocked "$BLOCKED" \
               --slurpfile t "$RUNNER_TEMP/deploy/tags.json" \

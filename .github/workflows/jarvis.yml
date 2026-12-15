@@ -193,3 +193,23 @@ jobs:
             gh release create "$tag" "$RUNNER_TEMP/aviary-gateway" "$RUNNER_TEMP/aviary-gateway.sha256" --verify-tag \
               --title "$tag" --notes "aviary-gateway of jarvis/hermit at ${PART_SHA::12} (docs/DEPLOY.md)."
           fi
+
+  manifests:
+    # Parity with yyc.yml & kamyee.yml: render jarvis/deploy and validate Kubernetes schemas + JSON configs on every PR.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+      - uses: ./yyc-code/.github/actions/k8s-tools
+      - name: render jarvis/deploy and schema check (kubeconform)
+        run: |
+          set -euo pipefail
+          for f in jarvis/deploy/hermit/hermit.json jarvis/deploy/hermit/catalogue.json jarvis/deploy/egress/egress.json jarvis/deploy/settings.json; do
+            jq empty "$f"
+          done
+          kubectl kustomize jarvis/deploy > "$RUNNER_TEMP/render.yaml"
+          kubeconform -strict -summary -schema-location default \
+            -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+            "$RUNNER_TEMP/render.yaml"

@@ -445,7 +445,7 @@ jobs:
         include:
           - {org: jarvis, env_name: jarvis,      site: "https://chat.deyaochen.com",   skip_skills: "1", drive: "0", rollback: "1"}
           - {org: yyc,    env_name: yyc-ai,      site: "https://ai.yyc-internal.com",  skip_skills: "0", drive: "1", rollback: "1"}
-          - {org: kamyee, env_name: kamyee-chat, site: "https://chat.kamyeegroup.com", skip_skills: "0", drive: "0", rollback: "0"}
+          - {org: kamyee, env_name: kamyee-chat, site: "https://chat.kamyeegroup.com", skip_skills: "0", drive: "0", rollback: "1"}
     steps:
       - name: check org deploy succeeded
         id: gate
