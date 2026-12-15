@@ -553,7 +553,10 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
                 Duration::from_secs(120),
                 Some(Stdio::from(f)),
             )?;
-            writeln!(log, "uploaded cached minimal kernel s3://{bucket}/{kernel_key} to builder")?;
+            writeln!(
+                log,
+                "uploaded cached minimal kernel s3://{bucket}/{kernel_key} to builder"
+            )?;
             kernel_uploaded = true;
         }
     }
