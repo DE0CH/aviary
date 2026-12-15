@@ -709,13 +709,14 @@ fn root_fs_total_bytes() -> Option<u64> {
     }
 }
 
-/// Online-grow GPT root partition 2 and its ext4 filesystem when the EBS volume attached at boot (e.g. 220 GiB)
-/// is larger than the baked minimal AMI snapshot (32 GiB). Idempotent (~0 ms no-op when already grown).
-fn grow_root_filesystem() {
+/// Online-grow GPT root partition 2 when the EBS volume attached at boot (e.g. 220 GiB) is larger than the baked
+/// minimal AMI snapshot (32 GiB). Returns `Some(part_dev)` when ext4 still needs `resize2fs` so PID 1 can run
+/// `resize2fs` asynchronously after `sandboxd` is already listening (0 ms cold-boot penalty).
+fn grow_root_filesystem() -> Option<String> {
     let t0 = Instant::now();
     let Some(root) = find_root_partition() else {
         log("grow_root_filesystem: could not determine root partition");
-        return;
+        return None;
     };
     let disk_dev = format!("/dev/{}", root.disk);
     let part_dev = format!("/dev/{}", root.part);
@@ -727,7 +728,7 @@ fn grow_root_filesystem() {
         (read_sysfs_u64(&disk_sectors_path), read_sysfs_u64(&part_start_path), read_sysfs_u64(&part_size_path))
     else {
         log(&format!("grow_root_filesystem: missing sysfs geometry for {part_dev}"));
-        return;
+        return None;
     };
 
     let mut grew_partition = false;
@@ -740,16 +741,16 @@ fn grow_root_filesystem() {
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
-                return;
+                return None;
             }
             Err(e) => {
                 log(&format!("grow_root_filesystem: sfdisk -d {disk_dev}: {e}"));
-                return;
+                return None;
             }
         };
         let Some(rewritten) = rewrite_sfdisk_dump_for_grow(&dump, &part_dev) else {
             log(&format!("grow_root_filesystem: {part_dev} not found in sfdisk dump of {disk_dev}"));
-            return;
+            return None;
         };
         let mut child = match Command::new("sfdisk")
             .args(["--no-reread", "--force", &disk_dev])
@@ -761,7 +762,7 @@ fn grow_root_filesystem() {
             Ok(c) => c,
             Err(e) => {
                 log(&format!("grow_root_filesystem: spawn sfdisk {disk_dev}: {e}"));
-                return;
+                return None;
             }
         };
         if let Some(mut stdin) = child.stdin.take() {
@@ -775,35 +776,42 @@ fn grow_root_filesystem() {
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
-                return;
+                return None;
             }
             Err(e) => {
                 log(&format!("grow_root_filesystem: wait sfdisk {disk_dev}: {e}"));
-                return;
+                return None;
             }
         }
         let range = format!("{}:{}", root.part_num, root.part_num);
         if !run_cmd("partx", &["-u", "-n", &range, &disk_dev]) {
             log(&format!("grow_root_filesystem: partx -u -n {range} {disk_dev} failed"));
-            return;
+            return None;
         }
         if let Some(updated) = read_sysfs_u64(&part_size_path) {
             part_sectors = updated;
         }
         grew_partition = true;
+        log(&format!("grew root partition {part_dev} in {} ms (deferring resize2fs)", t0.elapsed().as_millis()));
     }
 
     let part_bytes = part_sectors.saturating_mul(512);
     let fs_needs_grow = grew_partition
         || root_fs_total_bytes().is_some_and(|fs_bytes| part_bytes.saturating_sub(fs_bytes) > (64 << 20));
-    if fs_needs_grow {
-        if run_cmd("resize2fs", &[&part_dev]) {
-            let new_gib = root_fs_total_bytes().unwrap_or(part_bytes) >> 30;
-            log(&format!("grew root {part_dev} to ~{new_gib} GiB in {} ms", t0.elapsed().as_millis()));
-        } else {
-            log(&format!("grow_root_filesystem: resize2fs {part_dev} failed"));
-        }
-    }
+    fs_needs_grow.then_some(part_dev)
+}
+
+/// Async post-boot task: run online `resize2fs` on the grown root partition after `sandboxd` is already listening.
+/// Detached single child so PID 1's zombie reaper handles its exit cleanly without racing `waitpid`.
+fn spawn_resize2fs_async(part_dev: &str) {
+    let _ = Command::new("resize2fs")
+        .arg(part_dev)
+        .env("PATH", PATH_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn();
+    log(&format!("started async resize2fs on {part_dev}"));
 }
 
 fn find_root_disk_name() -> Option<String> {
@@ -1040,7 +1048,7 @@ pub fn main() -> ! {
     let grow_thread = std::thread::spawn(grow_root_filesystem);
     let nvme_thread = std::thread::spawn(mount_local_nvme_scratch);
     let parsed = setup_network_and_userdata();
-    let _ = grow_thread.join();
+    let resize_root_part = grow_thread.join().ok().flatten();
     let nvme_mounted = nvme_thread.join().unwrap_or(false);
 
     let reserve_memory = parsed.as_ref().map_or(DEFAULT_RESERVE_BYTES, |p| p.reserve_memory);
@@ -1049,6 +1057,11 @@ pub fn main() -> ! {
     let mut sandboxd = spawn_sandboxd();
     let mut sandboxd_retry_at: Option<Instant> = None;
     log(&format!("sandboxd spawned in {} ms", t0.elapsed().as_millis()));
+
+    // Async post-boot tasks AFTER sandboxd is already listening (0 ms impact on cold boot).
+    if let Some(part_dev) = resize_root_part {
+        spawn_resize2fs_async(&part_dev);
+    }
 
     let jfs_cfg = fs::read_to_string("/etc/sbx/juicefs.env").ok().and_then(|raw| parse_juicefs_env(&raw));
     let mut jfs_child: Option<Child> = None;

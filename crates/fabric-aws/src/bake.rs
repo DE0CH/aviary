@@ -531,7 +531,36 @@ pub fn ami(aws: &dyn Aws, cfg: &Config, bake: &Bake<'_>, out: &mut dyn Write, lo
     let image_url_env = plan::image_bucket_url(cfg, &digest)
         .map(|u| format!("IMAGE_URL={u}"))
         .unwrap_or_default();
-    let kernel_url_env = if kernel_cached {
+    let mut kernel_uploaded = false;
+    if kernel_cached && let Some(bucket) = cfg.image_bucket.as_deref() {
+        let local_kernel = t.0.join("vmlinuz-sbx");
+        let mut cp = Command::new("aws");
+        cp.args([
+            "--region",
+            &cfg.region,
+            "s3",
+            "cp",
+            &format!("s3://{bucket}/{kernel_key}"),
+            &local_kernel.to_string_lossy(),
+            "--no-progress",
+        ]);
+        if cp.status().is_ok_and(|s| s.success()) && local_kernel.metadata().is_ok_and(|m| m.len() > 0) {
+            let f = std::fs::File::open(&local_kernel).context("opening downloaded cached kernel")?;
+            ssh(
+                &key,
+                &ip,
+                "cat > /tmp/vmlinuz-sbx",
+                Duration::from_secs(120),
+                Some(Stdio::from(f)),
+            )?;
+            writeln!(
+                log,
+                "uploaded cached minimal kernel s3://{bucket}/{kernel_key} to builder"
+            )?;
+            kernel_uploaded = true;
+        }
+    }
+    let kernel_url_env = if kernel_cached && !kernel_uploaded {
         plan::kernel_bucket_url(cfg, &kernel_hash)
             .map(|u| format!("KERNEL_CACHE_URL={u}"))
             .unwrap_or_default()

@@ -2669,11 +2669,17 @@ impl Driver {
                     launch::TURN_RELEASE_NOTE
                 )
             };
+            let antigravity_token = personal_google_token.or_else(|| {
+                aviary_core::env::try_required("ANTIGRAVITY_OAUTH_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
             let use_gemini_api =
                 active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
             tokio::task::spawn_blocking(move || {
                 managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)?;
-                managed::write_antigravity_oauth_token(&home, uid, gid, personal_google_token.as_deref())
+                managed::write_antigravity_oauth_token(&home, uid, gid, antigravity_token.as_deref())
             })
             .await
             .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
