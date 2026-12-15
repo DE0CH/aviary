@@ -28,13 +28,17 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update || apt-get -qq update
 apt-get -qq install -y gdisk dosfstools e2fsprogs curl zstd tar jq ca-certificates >/dev/null
 
-# 1. Obtain stripped Linux 6.12 LTS UEFI-stub kernel (from S3 cache if available, else compile once).
+# 1. Obtain stripped Linux 6.12 LTS UEFI-stub kernel (pre-uploaded by bake.rs or S3 cache if available, else compile once).
 KERNEL_OUT="/tmp/vmlinuz-sbx"
-if [ -n "${KERNEL_CACHE_URL:-}" ] && curl -fsSL --max-time 60 -o "$KERNEL_OUT" "$KERNEL_CACHE_URL"; then
+if [ -s "$KERNEL_OUT" ]; then
+  echo "build-minimal-root: using pre-uploaded cached kernel $KERNEL_OUT ($(stat -c%s "$KERNEL_OUT") bytes)"
+elif [ -n "${KERNEL_CACHE_URL:-}" ] && curl -fsSL --max-time 60 -o "$KERNEL_OUT" "$KERNEL_CACHE_URL"; then
   echo "build-minimal-root: downloaded cached kernel from $KERNEL_CACHE_URL ($(stat -c%s "$KERNEL_OUT") bytes)"
 else
   echo "build-minimal-root: building stripped Linux ${KERNEL_VERSION} kernel (no modules, no initramfs, UEFI stub)"
-  apt-get -qq install -y build-essential bc bison flex libssl-dev libelf-dev lz4 python3 xz-utils >/dev/null
+  apt-get -qq update || apt-get -qq update
+  apt-get -qq install -y build-essential bc bison flex libssl-dev libelf-dev lz4 python3 xz-utils >/dev/null \
+    || { apt-get -qq update && apt-get -qq install -y --fix-missing build-essential bc bison flex libssl-dev libelf-dev lz4 python3 xz-utils >/dev/null; }
   KBUILD=$(mktemp -d /tmp/kbuild.XXXXXX)
   major="${KERNEL_VERSION%%.*}"
   curl -fsSL "https://cdn.kernel.org/pub/linux/kernel/v${major}.x/linux-${KERNEL_VERSION}.tar.xz" | tar -xJ -C "$KBUILD"
