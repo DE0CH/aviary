@@ -1,0 +1,182 @@
+name: Talos org deploy
+description: Shared deploy pipeline for any Talos-hosted Aviary org (yyc, kamyee, future jarvis). Runs inside deploy.yml so OIDC job_workflow_ref stays deploy.yml@refs/heads/main.
+inputs:
+  org:
+    description: Org short name (yyc, kamyee, jarvis)
+    required: true
+  folder:
+    description: Kustomize deploy folder (e.g. yyc/deploy)
+    required: true
+  sealed:
+    description: SealedSecrets folder (e.g. yyc/deploy/sealed)
+    required: true
+  inventory:
+    description: yyc-apply inventory ConfigMap (namespace/name)
+    required: true
+  namespaces:
+    description: Comma-separated target namespaces
+    required: true
+  sealed-as:
+    description: ServiceAccount impersonated to apply SealedSecrets
+    required: true
+  connect-script:
+    description: Cluster tunnel connect script
+    required: true
+  openrouter-script:
+    description: Org openrouter.py wrapper path
+    required: true
+  wrangler-args:
+    description: Extra args for wrangler deploy (e.g. --name kamyee-drive)
+    required: false
+    default: ""
+  ssh-dir:
+    description: SSH directory name under $HOME (e.g. .yyc-cluster)
+    required: true
+  known-hosts:
+    description: Pinned known_hosts file path
+    required: true
+  gateway-script:
+    description: Org gateway.sh wrapper path
+    required: true
+  smoke-chat-url:
+    description: Optional chat URL for post-deploy HTTP 200 smoke check
+    required: false
+    default: ""
+  smoke-drive-url:
+    description: Optional Drive URL for post-deploy HTTP 200/302 smoke check
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with: {name: deploy, path: "${{ runner.temp }}/deploy"}
+    - uses: ./yyc-code/.github/actions/k8s-tools
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with: {workspaces: yyc-code/tools/yyc-apply}
+    - name: yyc-apply (DE0CH/yyc-code main)
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
+        cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
+        mkdir -p "$RUNNER_TEMP/bin" && cp yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
+        chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    - name: this deploy's tags in the folder
+      shell: bash
+      run: aviary-deploy yyc "${{ inputs.folder }}" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "${{ inputs.folder }}"
+    - name: catalogue check (hermit)
+      shell: bash
+      run: |
+        set -euo pipefail
+        tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
+        mkdir -p "$RUNNER_TEMP/hermit"
+        crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
+        (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
+        code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/cc.txt" 2>&1 || code=$?
+        sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/cc.txt"
+        rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/cc.txt"
+        exit "$code"
+    - name: pre-deploy AWS RunInstances DryRun
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "${HERMIT_AWS_ACCESS_KEY_ID:-}" ] || [ -z "${HERMIT_AWS_SECRET_ACCESS_KEY:-}" ]; then
+          echo "::warning title=AWS dry-run skipped (${{ inputs.org }})::HERMIT_AWS_ACCESS_KEY_ID/_SECRET not set"
+          exit 0
+        fi
+        "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "${{ inputs.folder }}/hermit/hermit.json"
+    - name: connect
+      shell: bash
+      run: bash "${{ inputs.connect-script }}"
+    - name: OpenRouter key cap & guardrail (reconciled before pods roll)
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "${OPENROUTER_MANAGEMENT_KEY:-}" ]; then
+          echo "::warning title=OpenRouter reconciliation skipped (${{ inputs.org }})::OPENROUTER_MANAGEMENT_KEY not set"
+          exit 0
+        fi
+        python3 "${{ inputs.openrouter-script }}" "$RUNNER_TEMP/openrouter" --reconcile
+    - name: plan
+      shell: bash
+      run: |
+        set +e
+        yyc-apply plan --folder "${{ inputs.folder }}" --sealed "${{ inputs.sealed }}" \
+          --namespaces "${{ inputs.namespaces }}" --inventory "${{ inputs.inventory }}" \
+          --sealed-as "${{ inputs.sealed-as }}" --run "${{ github.run_id }}" --out plan.md > /dev/null; code=$?
+        cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
+        exit $code
+    - name: apply
+      shell: bash
+      run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
+    - name: Drive edge Worker
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -f "${{ inputs.folder }}/drive/edge.json" ]; then exit 0; fi
+        tag=$(jq -r '."yyc-drive"' "$RUNNER_TEMP/deploy/tags.json")
+        id=$(docker create "ghcr.io/de0ch/yyc-drive:$tag")
+        docker cp "$id:/srv/edge" "$RUNNER_TEMP/edge" && docker rm "$id" > /dev/null
+        vars=()
+        while IFS= read -r kv; do vars+=(--var "$kv"); done < <(jq -r 'to_entries[] | "\(.key):\(.value)"' "${{ inputs.folder }}/drive/edge.json")
+        extra=()
+        if [ -n "${{ inputs.wrangler-args }}" ]; then
+          read -r -a extra <<< "${{ inputs.wrangler-args }}"
+        fi
+        (cd "$RUNNER_TEMP/edge" && npx --yes wrangler@4.151.0 deploy "${extra[@]}" "${vars[@]}")
+    - name: the host AMI (bakes only when sandbox image, sandboxd, runsc or disk differ from its tags)
+      shell: bash
+      run: |
+        set -euo pipefail
+        export AWS_ACCESS_KEY_ID="${AMI_AWS_ACCESS_KEY_ID:-}"
+        export AWS_SECRET_ACCESS_KEY="${AMI_AWS_SECRET_ACCESS_KEY:-}"
+        if [ -n "${GHCR_DOCKERCONFIGJSON:-}" ]; then
+          auth=$(jq -r '.auths["ghcr.io"].auth' <<<"$GHCR_DOCKERCONFIGJSON" | base64 -d)
+          export GHCR_USER=${auth%%:*} GHCR_TOKEN=${auth#*:}
+          echo "::add-mask::$GHCR_TOKEN"
+        fi
+        cfg="${{ inputs.folder }}/hermit/hermit.json"
+        rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
+        fa=target/release/fabric-aws
+        if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then
+          "$fa" --config "$cfg" publish-image
+          bucket=$(jq -r '.fabric.aws.imageBucket' "$cfg")
+          region=$(jq -r '.fabric.aws.region' "$cfg")
+          cur=$(jq -r '.sandbox.image' "$cfg" | sed -n 's/.*@sha256://p')
+          EXTRA_IMAGE_DIGESTS=$(aws s3api list-objects-v2 --region "$region" --bucket "$bucket" --prefix "images/" \
+            --query "reverse(sort_by(Contents[?ends_with(Key, '.tar.zst')], &LastModified))[].Key" --output text 2>/dev/null \
+            | tr '\t' '\n' | sed -E 's|^images/([0-9a-f]{64})\.tar\.zst$|\1|; t; d' | grep -vxF "$cur" | head -n 2 | paste -sd, - || true)
+          export EXTRA_IMAGE_DIGESTS
+        fi
+        "$fa" --config "$cfg" sync --host-dir fabric/host
+        "$fa" --config "$cfg" check
+        "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: the sandbox gateway (gateway.sh setup over jump host; no-op when release unchanged)
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/${{ inputs.ssh-dir }}"
+        (umask 077; printf '%s\n' "$CLUSTER_SSH_KEY" > "$HOME/${{ inputs.ssh-dir }}/admin")
+        grep -v '^#' "${{ inputs.known-hosts }}" > "$HOME/${{ inputs.ssh-dir }}/known_hosts"
+        bash "${{ inputs.gateway-script }}" setup
+        bash "${{ inputs.gateway-script }}" status
+    - name: live site smoke check
+      if: inputs.smoke-chat-url != '' || inputs.smoke-drive-url != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${{ inputs.smoke-chat-url }}" ]; then
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "${{ inputs.smoke-chat-url }}")
+          echo "${{ inputs.smoke-chat-url }} -> HTTP $code"
+          [ "$code" = "200" ]
+        fi
+        if [ -n "${{ inputs.smoke-drive-url }}" ]; then
+          dcode=$(curl -sS -o /dev/null -w '%{http_code}' "${{ inputs.smoke-drive-url }}")
+          echo "${{ inputs.smoke-drive-url }} -> HTTP $dcode"
+          case "$dcode" in 200|302) ;; *) exit 1 ;; esac
+        fi

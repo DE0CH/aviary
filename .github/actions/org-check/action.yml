@@ -1,0 +1,151 @@
+name: Talos org PR check
+description: Shared manifest, image-tag, kubeconform, catalogue, yyc-apply, and ZDR check for Talos-hosted Aviary orgs (yyc, kamyee).
+inputs:
+  org:
+    description: Org short name (yyc, kamyee)
+    required: true
+  folder:
+    description: Kustomize deploy folder (e.g. yyc/deploy)
+    required: true
+  sealed:
+    description: SealedSecrets folder (e.g. yyc/deploy/sealed)
+    required: true
+  namespaces:
+    description: Comma-separated target namespaces
+    required: true
+  sealed-as:
+    description: ServiceAccount impersonated to apply SealedSecrets
+    required: true
+  secrets-map:
+    description: Path to org secrets.txt
+    required: true
+  zdr-script:
+    description: Path to org test_zdr.py
+    required: true
+  yyc-apply-extra-args:
+    description: Extra flags for yyc-apply check (--access ..., --deployer ...)
+    required: true
+  run-aviary-deploy-tests:
+    description: Run cargo test on tools/aviary-deploy before building
+    required: false
+    default: "false"
+  check-gateway-release:
+    description: Verify gateway.release sandboxd binary exists on GitHub Releases
+    required: false
+    default: "false"
+  check-sealed-sealed-yaml:
+    description: Also run kubeconform on the sealed folder render
+    required: false
+    default: "false"
+  run-yyc-extra-checks:
+    description: Run YYC AI extra check_deploy.py, planted-violation tests, and seal.py check
+    required: false
+    default: "false"
+  sealed-check-script:
+    description: Optional extra sealed check script (e.g. kamyee/tests/check_sealed.py)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
+    - uses: ./yyc-code/.github/actions/k8s-tools
+    - name: toolchain (rust-toolchain.toml, exactly)
+      shell: bash
+      run: rustup toolchain install && rustup show active-toolchain
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with: {workspaces: "tools/aviary-deploy\nyyc-code/tools/yyc-apply"}
+    - name: aviary-deploy and yyc-apply
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${{ inputs.run-aviary-deploy-tests }}" = "true" ]; then
+          cargo test --locked --manifest-path tools/aviary-deploy/Cargo.toml
+        fi
+        cargo build --locked --release --manifest-path tools/aviary-deploy/Cargo.toml
+        cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
+        mkdir -p "$RUNNER_TEMP/bin"
+        cp tools/aviary-deploy/target/release/aviary-deploy yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    - name: this commit's tags in the folder
+      shell: bash
+      run: |
+        set -euo pipefail
+        aviary-deploy tags deploy/images.json "$GITHUB_SHA" > "$RUNNER_TEMP/tags.json"
+        cat "$RUNNER_TEMP/tags.json"
+        jq 'del(."pigeon-app")' "$RUNNER_TEMP/tags.json" > "$RUNNER_TEMP/branch-tags.json"
+        aviary-deploy wait-built deploy/images.json "$GITHUB_SHA" --except pigeon-app
+        aviary-deploy digests "$RUNNER_TEMP/branch-tags.json" > "$RUNNER_TEMP/digests.json"
+        aviary-deploy yyc "${{ inputs.folder }}" "$RUNNER_TEMP/tags.json"
+        if [ "${{ inputs.check-gateway-release }}" = "true" ]; then
+          rel=$(cat "${{ inputs.folder }}/hermit/gateway.release")
+          curl -fsS -o /dev/null -I "https://github.com/DE0CH/aviary/releases/download/$rel/sandboxd" \
+            || { echo "::error::release $rel has no sandboxd binary"; exit 1; }
+        fi
+        git diff --stat -- "${{ inputs.folder }}"
+    - name: render and schema check (kubeconform)
+      shell: bash
+      run: |
+        set -euo pipefail
+        kustomize build "${{ inputs.folder }}" > render.yaml
+        yq ea -o=json -I=0 '[.]' render.yaml > render.json
+        files=(render.yaml)
+        if [ "${{ inputs.check-sealed-sealed-yaml }}" = "true" ]; then
+          kubectl kustomize "${{ inputs.sealed }}" > "$RUNNER_TEMP/sealed.yaml"
+          files+=("$RUNNER_TEMP/sealed.yaml")
+        fi
+        kubeconform -strict -summary -kubernetes-version 1.36.5 \
+          -schema-location default -schema-location "$CRDS" "${files[@]}"
+    - name: YYC extra deploy checks
+      if: inputs.run-yyc-extra-checks == 'true'
+      shell: bash
+      run: python3 yyc/tests/check_deploy.py --folder "${{ inputs.folder }}" --render render.json --online --main-only pigeon-app
+    - uses: ./.github/actions/runner-apt
+      if: inputs.run-yyc-extra-checks == 'true'
+    - name: YYC planted-violation tests
+      if: inputs.run-yyc-extra-checks == 'true'
+      shell: bash
+      env: {RENDER: render.json}
+      run: |
+        set -euo pipefail
+        python3 yyc/tests/test_check_deploy.py
+        python3 yyc/tests/test_zdr_violations.py
+        python3 yyc/tests/test_openrouter_guardrail.py
+        python3 yyc/tests/test_system_prompt.py
+        sudo apt-get -o Acquire::Retries=5 update -qq && sudo apt-get -o Acquire::Retries=5 install -y -qq haproxy >/dev/null
+        python3 yyc/tests/test_bridges.py
+    - name: sealed folder check (seal.py)
+      if: inputs.run-yyc-extra-checks == 'true'
+      shell: bash
+      run: python3 yyc-code/infra/seal.py --check --names-only --allow-unsealed --root . --map "${{ inputs.secrets-map }}"
+    - name: sealed folder check (custom script)
+      if: inputs.sealed-check-script != ''
+      shell: bash
+      run: python3 "${{ inputs.sealed-check-script }}"
+    - name: catalogue check (hermit)
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -n "${CATALOGUE:-}" ] || { echo "::error::CATALOGUE secret not set (environment checks)"; exit 1; }
+        tag=$(jq -r .hermit "$RUNNER_TEMP/tags.json")
+        mkdir -p "$RUNNER_TEMP/hermit"
+        crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
+        (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
+        code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/catalogue-check.txt" 2>&1 || code=$?
+        sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/catalogue-check.txt"
+        rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/catalogue-check.txt"
+        exit "$code"
+    - name: deployer rights, sealed folder, no cluster-level objects
+      shell: bash
+      run: |
+        set -euo pipefail
+        base=$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1)
+        read -r -a extra <<< "${{ inputs.yyc-apply-extra-args }}"
+        yyc-apply check --folder "${{ inputs.folder }}" --sealed "${{ inputs.sealed }}" \
+          --namespaces "${{ inputs.namespaces }}" --sealed-as "${{ inputs.sealed-as }}" \
+          "${extra[@]}" --secrets "${{ inputs.secrets-map }}" --commits "$base..HEAD"
+    - name: zero data retention guard
+      shell: bash
+      run: python3 "${{ inputs.zdr-script }}"

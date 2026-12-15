@@ -301,132 +301,35 @@ jobs:
     timeout-minutes: 75
     environment: yyc-ai   # main only; the control nodes trust this workflow's OIDC token in this environment
     permissions: {contents: read, id-token: write}
-    env:
-      SHA: ${{ needs.ready.outputs.sha }}
-      FOLDER: yyc/deploy
-      SEALED: yyc/deploy/sealed
-      INVENTORY: yyc-deploy/inventory-yyc-ai
-      NAMESPACES: yyc-ai,yyc-ai-fabric
-      SEALED_AS: system:serviceaccount:yyc-deploy:sealed-secrets-applier
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: "${{ needs.ready.outputs.sha }}", fetch-depth: 0}   # trailers since the last applied commit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: deploy, path: "${{ runner.temp }}/deploy"}
-      - uses: ./yyc-code/.github/actions/k8s-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: {workspaces: yyc-code/tools/yyc-apply}
-      - name: yyc-apply (DE0CH/yyc-code main)
-        run: |
-          (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
-          cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
-          mkdir -p "$RUNNER_TEMP/bin" && cp yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
-          chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: this deploy's tags in the folder
-        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
-      - name: the catalogue against this hermit (item 7)
+        with: {ref: "${{ needs.ready.outputs.sha }}", fetch-depth: 0}
+      - uses: ./.github/actions/talos-deploy
         env:
           CATALOGUE: ${{ secrets.YYC_CATALOGUE_JSON }}
-        run: |
-          set -euo pipefail
-          tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
-          mkdir -p "$RUNNER_TEMP/hermit"
-          crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
-          (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
-          code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/cc.txt" 2>&1 || code=$?
-          sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/cc.txt"
-          rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/cc.txt"
-          exit "$code"
-      - name: pre-deploy AWS RunInstances DryRun ($0 validation against real YYC AI launch template)
-        env:
           HERMIT_AWS_ACCESS_KEY_ID: ${{ secrets.YYC_HERMIT_AWS_ACCESS_KEY_ID }}
           HERMIT_AWS_SECRET_ACCESS_KEY: ${{ secrets.YYC_HERMIT_AWS_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$HERMIT_AWS_ACCESS_KEY_ID" ] || [ -z "$HERMIT_AWS_SECRET_ACCESS_KEY" ]; then
-            echo "::warning title=AWS dry-run skipped (yyc)::YYC_HERMIT_AWS_ACCESS_KEY_ID/_SECRET not set in environment yyc-ai"
-            exit 0
-          fi
-          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "$FOLDER/hermit/hermit.json"
-      - name: connect
-        env:
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_SECRET }}
-        run: yyc-code/tools/yyc-apply/connect.sh
-      - name: OpenRouter key cap & guardrail (yyc-chat; reconciled before pods roll)
-        env:
-          YYC_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.YYC_OPENROUTER_MANAGEMENT_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$YYC_OPENROUTER_MANAGEMENT_KEY" ]; then
-            echo "::warning title=OpenRouter reconciliation skipped::YYC_OPENROUTER_MANAGEMENT_KEY is not set in environment yyc-ai"
-            exit 0
-          fi
-          python3 yyc/infra/openrouter.py "$RUNNER_TEMP/openrouter" --reconcile
-      - name: plan
-        run: |
-          set +e
-          yyc-apply plan --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --inventory "$INVENTORY" \
-            --sealed-as "$SEALED_AS" --run "${{ github.run_id }}" --out plan.md > /dev/null; code=$?
-          cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
-          exit $code
-      - name: apply
-        run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
-      - name: YYC Drive's edge (the Worker on drive.yyc-internal.com, from the deployed image's /srv/edge)
-        env:
+          OPENROUTER_MANAGEMENT_KEY: ${{ secrets.YYC_OPENROUTER_MANAGEMENT_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.YYC_CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.YYC_CF_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          tag=$(jq -r '."yyc-drive"' "$RUNNER_TEMP/deploy/tags.json")
-          id=$(docker create "ghcr.io/de0ch/yyc-drive:$tag")
-          docker cp "$id:/srv/edge" "$RUNNER_TEMP/edge" && docker rm "$id" > /dev/null
-          vars=()
-          while IFS= read -r kv; do vars+=(--var "$kv"); done < <(jq -r 'to_entries[] | "\(.key):\(.value)"' "$FOLDER/drive/edge.json")
-          (cd "$RUNNER_TEMP/edge" && npx --yes wrangler@4.151.0 deploy "${vars[@]}")
-      - name: the host AMI (bakes only when the sandbox image, sandboxd, runsc or the disk differ from its tags)
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.YYC_HERMIT_AMI_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.YYC_HERMIT_AMI_AWS_SECRET_ACCESS_KEY }}
+          AMI_AWS_ACCESS_KEY_ID: ${{ secrets.YYC_HERMIT_AMI_AWS_ACCESS_KEY_ID }}
+          AMI_AWS_SECRET_ACCESS_KEY: ${{ secrets.YYC_HERMIT_AMI_AWS_SECRET_ACCESS_KEY }}
           GHCR_DOCKERCONFIGJSON: ${{ secrets.YYC_SANDBOX_GHCR_DOCKERCONFIGJSON }}
-        run: |
-          set -euo pipefail
-          auth=$(jq -r '.auths["ghcr.io"].auth' <<<"$GHCR_DOCKERCONFIGJSON" | base64 -d)
-          export GHCR_USER=${auth%%:*} GHCR_TOKEN=${auth#*:}
-          echo "::add-mask::$GHCR_TOKEN"
-          cfg=$FOLDER/hermit/hermit.json
-          # fabric-aws (crates/fabric-aws, which replaced fabric/aws/infra.sh), built from this commit
-          rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
-          fa=target/release/fabric-aws
-          if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then
-            "$fa" --config "$cfg" publish-image
-            bucket=$(jq -r '.fabric.aws.imageBucket' "$cfg")
-            region=$(jq -r '.fabric.aws.region' "$cfg")
-            cur=$(jq -r '.sandbox.image' "$cfg" | sed -n 's/.*@sha256://p')
-            EXTRA_IMAGE_DIGESTS=$(aws s3api list-objects-v2 --region "$region" --bucket "$bucket" --prefix "images/" \
-              --query "reverse(sort_by(Contents[?ends_with(Key, '.tar.zst')], &LastModified))[].Key" --output text 2>/dev/null \
-              | tr '\t' '\n' | sed -E 's|^images/([0-9a-f]{64})\.tar\.zst$|\1|; t; d' | grep -vxF "$cur" | head -n 2 | paste -sd, - || true)
-            export EXTRA_IMAGE_DIGESTS
-          fi
-          "$fa" --config "$cfg" sync --host-dir fabric/host
-          "$fa" --config "$cfg" check
-          "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: the sandbox gateway (gateway.sh setup over the jump host; nothing changes when its release is the same)
-        env:
-          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_ID }}
-          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.YYC_DEPLOY_ACCESS_CLIENT_SECRET }}
           CLUSTER_SSH_KEY: ${{ secrets.YYC_CLUSTER_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.yyc-cluster && (umask 077; printf '%s\n' "$CLUSTER_SSH_KEY" > ~/.yyc-cluster/admin)
-          # the jump host's and the gateway's host keys, pinned (the inner hop has no accept-new: "Host key verification
-          # failed" on the first deploy, 2026-11-20)
-          grep -v '^#' yyc/infra/known_hosts > ~/.yyc-cluster/known_hosts
-          bash yyc/infra/gateway.sh setup
-          bash yyc/infra/gateway.sh status
+        with:
+          org: yyc
+          folder: yyc/deploy
+          sealed: yyc/deploy/sealed
+          inventory: yyc-deploy/inventory-yyc-ai
+          namespaces: yyc-ai,yyc-ai-fabric
+          sealed-as: system:serviceaccount:yyc-deploy:sealed-secrets-applier
+          connect-script: yyc-code/tools/yyc-apply/connect.sh
+          openrouter-script: yyc/infra/openrouter.py
+          ssh-dir: .yyc-cluster
+          known-hosts: yyc/infra/known_hosts
+          gateway-script: yyc/infra/gateway.sh
 
   org-e2e:
     # Single DRY live bot E2E across all 3 orgs (jarvis, yyc, kamyee): sign in as bot@deyaochen.com by e-mailed
@@ -529,117 +432,37 @@ jobs:
     timeout-minutes: 75
     environment: kamyee-chat
     permissions: {contents: read, id-token: write}
-    env:
-      SHA: ${{ needs.ready.outputs.sha }}
-      FOLDER: kamyee/deploy
-      SEALED: kamyee/deploy/sealed
-      INVENTORY: kamyee-deploy/inventory-kamyee-chat
-      NAMESPACES: kamyee-chat,kamyee-chat-fabric
-      SEALED_AS: system:serviceaccount:kamyee-deploy:sealed-secrets-applier
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ needs.ready.outputs.sha }}", fetch-depth: 0}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: DE0CH/yyc-code, path: yyc-code, persist-credentials: false}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: deploy, path: "${{ runner.temp }}/deploy"}
-      - uses: ./yyc-code/.github/actions/k8s-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: {workspaces: yyc-code/tools/yyc-apply}
-      - name: yyc-apply (DE0CH/yyc-code main)
-        run: |
-          (cd yyc-code/tools/yyc-apply && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install)
-          cargo build --locked --release --manifest-path yyc-code/tools/yyc-apply/Cargo.toml
-          mkdir -p "$RUNNER_TEMP/bin" && cp yyc-code/tools/yyc-apply/target/release/yyc-apply "$RUNNER_TEMP/bin/"
-          chmod +x "$RUNNER_TEMP/deploy/aviary-deploy" && cp "$RUNNER_TEMP/deploy/aviary-deploy" "$RUNNER_TEMP/bin/"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: this deploy's tags in the folder
-        run: aviary-deploy yyc "$FOLDER" "$RUNNER_TEMP/deploy/tags.json" && git diff --stat -- "$FOLDER"
-      - name: catalogue check
+      - uses: ./.github/actions/talos-deploy
         env:
           CATALOGUE: ${{ secrets.KAMYEE_CATALOGUE_JSON }}
-        run: |
-          set -euo pipefail
-          tag=$(jq -r .hermit "$RUNNER_TEMP/deploy/tags.json")
-          mkdir -p "$RUNNER_TEMP/hermit"
-          crane export "ghcr.io/de0ch/hermit:$tag" - | tar -x -C "$RUNNER_TEMP/hermit" usr/local/bin/hermit
-          (umask 077; printf '%s' "$CATALOGUE" > "$RUNNER_TEMP/catalogue.json")
-          code=0; "$RUNNER_TEMP/hermit/usr/local/bin/hermit" catalogue-check "$RUNNER_TEMP/catalogue.json" > "$RUNNER_TEMP/cc.txt" 2>&1 || code=$?
-          sed -E 's/[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+/<address>/g' "$RUNNER_TEMP/cc.txt"
-          rm -f "$RUNNER_TEMP/catalogue.json" "$RUNNER_TEMP/cc.txt"
-          exit "$code"
-      - name: pre-deploy AWS RunInstances DryRun
-        env:
           HERMIT_AWS_ACCESS_KEY_ID: ${{ secrets.KAMYEE_HERMIT_AWS_ACCESS_KEY_ID }}
           HERMIT_AWS_SECRET_ACCESS_KEY: ${{ secrets.KAMYEE_HERMIT_AWS_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/hermit/usr/local/bin/hermit" check-aws "$FOLDER/hermit/hermit.json"
-      - name: connect
-        env:
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_SECRET }}
-        run: kamyee/infra/connect.sh
-      - name: OpenRouter key cap & guardrail (kamyee-chat)
-        env:
-          KAMYEE_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.KAMYEE_OPENROUTER_MANAGEMENT_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$KAMYEE_OPENROUTER_MANAGEMENT_KEY" ]; then exit 0; fi
-          python3 kamyee/infra/openrouter.py "$RUNNER_TEMP/openrouter" --reconcile
-      - name: plan
-        run: |
-          set +e
-          yyc-apply plan --folder "$FOLDER" --sealed "$SEALED" --namespaces "$NAMESPACES" --inventory "$INVENTORY"             --sealed-as "$SEALED_AS" --run "${{ github.run_id }}" --out plan.md > /dev/null; code=$?
-          cat plan.md >> "$GITHUB_STEP_SUMMARY"; cat plan.md
-          exit $code
-      - name: apply
-        run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
-      - name: Kam Yee Drive's edge (Worker kamyee-drive on drive.kamyeegroup.com)
-        env:
+          OPENROUTER_MANAGEMENT_KEY: ${{ secrets.KAMYEE_OPENROUTER_MANAGEMENT_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.KAMYEE_CF_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ee3b4deef856baf11e1a67b242438325
-        run: |
-          set -euo pipefail
-          tag=$(jq -r '."yyc-drive"' "$RUNNER_TEMP/deploy/tags.json")
-          id=$(docker create "ghcr.io/de0ch/yyc-drive:$tag")
-          docker cp "$id:/srv/edge" "$RUNNER_TEMP/edge" && docker rm "$id" > /dev/null
-          vars=()
-          while IFS= read -r kv; do vars+=(--var "$kv"); done < <(jq -r 'to_entries[] | "\(.key):\(.value)"' "$FOLDER/drive/edge.json")
-          (cd "$RUNNER_TEMP/edge" && npx --yes wrangler@4.151.0 deploy --name kamyee-drive "${vars[@]}")
-      - name: the host AMI (bakes only when sandbox image, sandboxd, runsc or disk changed)
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          cfg=$FOLDER/hermit/hermit.json
-          rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
-          fa=target/release/fabric-aws
-          if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then "$fa" --config "$cfg" publish-image; fi
-          "$fa" --config "$cfg" sync --host-dir fabric/host
-          "$fa" --config "$cfg" check
-          "$fa" --config "$cfg" current | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: the sandbox gateway (kamyee-sbx-gw1 over jump.kamyeegroup.com)
-        env:
-          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_ID }}
-          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.KAMYEE_DEPLOY_ACCESS_CLIENT_SECRET }}
+          AMI_AWS_ACCESS_KEY_ID: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_ACCESS_KEY_ID }}
+          AMI_AWS_SECRET_ACCESS_KEY: ${{ secrets.KAMYEE_HERMIT_AMI_AWS_SECRET_ACCESS_KEY }}
           CLUSTER_SSH_KEY: ${{ secrets.KAMYEE_CLUSTER_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.kamyee-cluster && (umask 077; printf '%s\n' "$CLUSTER_SSH_KEY" > ~/.kamyee-cluster/admin)
-          grep -v '^#' kamyee/infra/known_hosts > ~/.kamyee-cluster/known_hosts
-          bash kamyee/infra/gateway.sh setup
-          bash kamyee/infra/gateway.sh status
-      - name: live site smoke check
-        run: |
-          set -euo pipefail
-          code=$(curl -sS -o /dev/null -w '%{http_code}' https://chat.kamyeegroup.com/)
-          echo "https://chat.kamyeegroup.com/ -> HTTP $code"
-          [ "$code" = "200" ]
-          dcode=$(curl -sS -o /dev/null -w '%{http_code}' https://drive.kamyeegroup.com/)
-          echo "https://drive.kamyeegroup.com/ -> HTTP $dcode"
-          case "$dcode" in 200|302) ;; *) exit 1 ;; esac
+        with:
+          org: kamyee
+          folder: kamyee/deploy
+          sealed: kamyee/deploy/sealed
+          inventory: kamyee-deploy/inventory-kamyee-chat
+          namespaces: kamyee-chat,kamyee-chat-fabric
+          sealed-as: system:serviceaccount:kamyee-deploy:sealed-secrets-applier
+          connect-script: kamyee/infra/connect.sh
+          openrouter-script: kamyee/infra/openrouter.py
+          wrangler-args: "--name kamyee-drive"
+          ssh-dir: .kamyee-cluster
+          known-hosts: kamyee/infra/known_hosts
+          gateway-script: kamyee/infra/gateway.sh
+          smoke-chat-url: "https://chat.kamyeegroup.com/"
+          smoke-drive-url: "https://drive.kamyeegroup.com/"
 
   record:
     # the deploys' records: pigeon-app's image keeps the app builds served within the Access session lifetime
