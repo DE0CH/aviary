@@ -53,3 +53,4 @@ jobs:
           tar -xzf actionlint.tar.gz actionlint
           ./actionlint -color -shellcheck="" -pyflakes="" .github/workflows/*.yml
           python3 .github/ci/check-workflows.py .github/workflows
+          python3 deploy/org/check_parity.py

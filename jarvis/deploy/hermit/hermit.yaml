@@ -43,6 +43,7 @@ spec:
             # Jarvis 4 uses nvmeS3 (JuiceFS retired with jarvis4-fabric); clear legacy JFS env from Secret
             - { name: HERMIT_JUICEFS_META_URL, value: "" }
             - { name: HERMIT_JUICEFS_META_PASSWORD, value: "" }
+            - { name: HERMIT_OPENROUTER_KEY, valueFrom: { secretKeyRef: { name: egress, key: OPENROUTER_API_KEY, optional: true } } }
           envFrom:
             - { secretRef: { name: hermit } }
             - { secretRef: { name: hermit-spawn-key, optional: true } }
