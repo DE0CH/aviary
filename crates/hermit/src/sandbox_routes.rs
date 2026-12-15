@@ -74,7 +74,7 @@ pub fn descriptor_with_user_env(
         },
     )?;
     let mut env: BTreeMap<String, String> = s.env.iter().map(|(k, v)| (k.clone(), cfg.fill(v, &token))).collect();
-    if let Ok(tok) = std::env::var("HERMIT_ANTIGRAVITY_OAUTH_TOKEN")
+    if let Ok(tok) = aviary_core::env::try_required("HERMIT_ANTIGRAVITY_OAUTH_TOKEN")
         && !tok.trim().is_empty()
     {
         env.insert("ANTIGRAVITY_OAUTH_TOKEN".to_owned(), tok.trim().to_owned());

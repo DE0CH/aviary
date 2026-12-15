@@ -2670,7 +2670,7 @@ impl Driver {
                 )
             };
             let antigravity_token = personal_google_token.or_else(|| {
-                std::env::var("ANTIGRAVITY_OAUTH_TOKEN")
+                aviary_core::env::try_required("ANTIGRAVITY_OAUTH_TOKEN")
                     .ok()
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
