@@ -62,6 +62,11 @@
       "PIP_INDEX_URL": "http://sbx:{token}@{vip}:3128/mirror/pypi/simple",
       "PIP_TRUSTED_HOST": "{vip}",
       "npm_config_registry": "http://sbx:{token}@{vip}:3128/mirror/npm/"
+    },
+    "storage": {
+      "backend": "nvmeS3",
+      "bucket": "yyc-ai-workspaces-551897326524",
+      "region": "eu-central-1"
     }
   },
   "fabric": {
