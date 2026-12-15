@@ -558,9 +558,19 @@ async fn check_egress(c: &Client, cfg: &hermit::config::Config) -> Result<String
     create(c, cfg, "sbx-e9e55", 10).await?;
     let r = exec(
         "sbx-e9e55",
-        "curl -sS -m 20 -o /dev/null -w '%{http_code} %{remote_ip}' https://fsn1.your-objectstorage.com/ 2>&1",
+        "curl -sS -m 10 -o /dev/null -w '%{http_code} %{remote_ip}' https://fsn1.your-objectstorage.com/ 2>&1",
     );
     let _ = c.delete("sbx-e9e55").await;
+    if !cfg.file.fabric.egress_ports.is_empty() {
+        // Production orgs configure egressPorts so nftables drops direct DNS/internet from sandboxes;
+        // verify direct egress is actually blocked rather than silently bypassing the proxy.
+        return match r {
+            Ok(out) if !out.trim().starts_with('0') && !out.contains("curl:") => {
+                bail!("direct internet bypassed egressPorts isolation: {}", out.trim())
+            }
+            _ => Ok("direct internet blocked by egressPorts nftables".into()),
+        };
+    }
     let out = r?;
     if out.trim().starts_with('0') || out.contains("curl:") {
         bail!("the sandbox does not reach the internet: {}", out.trim());
