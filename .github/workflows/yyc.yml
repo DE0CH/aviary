@@ -3,7 +3,7 @@ name: yyc
 on:
   push:
     branches: ['**']  # every branch: the gate waits for it
-    paths: [yyc/**, deploy/images.json, deploy/org/**, tools/aviary-deploy/**, .github/workflows/yyc.yml, .github/actions/org-check/**]
+    paths: [yyc/**, deploy/images.json, deploy/org/**, deploy/base/**, tools/aviary-deploy/**, .github/workflows/yyc.yml, .github/actions/org-check/**]
   schedule:
     - cron: "41 3 * * *"  # the ZDR guard daily: OpenRouter's endpoint lists change without a commit
   workflow_dispatch:

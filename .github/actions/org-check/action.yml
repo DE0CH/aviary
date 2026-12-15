@@ -89,7 +89,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        kustomize build "${{ inputs.folder }}" > render.yaml
+        kustomize build --load-restrictor=LoadRestrictionsNone "${{ inputs.folder }}" > render.yaml
         yq ea -o=json -I=0 '[.]' render.yaml > render.json
         files=(render.yaml)
         if [ "${{ inputs.check-sealed-sealed-yaml }}" = "true" ]; then

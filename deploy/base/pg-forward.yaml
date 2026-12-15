@@ -12,7 +12,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: pg-forward
-  namespace: kamyee-chat
   labels: {app: pg-forward}
 spec:
   replicas: 2
@@ -35,7 +34,7 @@ spec:
         nodeAffinity:
           # pool apps: the balancer's targets (egress-lb's node-selector)
           requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms: [{matchExpressions: [{key: kamyee.hetzner/network, operator: In, values: ["kamyee"]}, {key: pool, operator: In, values: ["apps"]}]}]
+            nodeSelectorTerms: [{matchExpressions: [{key: yyc.hetzner/network, operator: In, values: ["yyc"]}, {key: pool, operator: In, values: ["apps"]}]}]
           preferredDuringSchedulingIgnoredDuringExecution:
             - {weight: 50, preference: {matchExpressions: [{key: topology.kubernetes.io/region, operator: In, values: [fsn1]}]}}
       topologySpreadConstraints:
@@ -78,7 +77,7 @@ spec:
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
-metadata: {name: pg-forward, namespace: kamyee-chat}
+metadata: {name: pg-forward}
 spec:
   minAvailable: 1
   selector:
@@ -88,7 +87,7 @@ spec:
 # (network.yaml postgres-shared) and DNS (network.yaml dns).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: pg-forward-in, namespace: kamyee-chat}
+metadata: {name: pg-forward-in}
 spec:
   podSelector: {matchLabels: {app: pg-forward}}
   policyTypes: [Ingress]
