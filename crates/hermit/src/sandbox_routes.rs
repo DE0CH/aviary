@@ -73,7 +73,12 @@ pub fn descriptor_with_user_env(
             person: &e.person,
         },
     )?;
-    let env: BTreeMap<String, String> = s.env.iter().map(|(k, v)| (k.clone(), cfg.fill(v, &token))).collect();
+    let mut env: BTreeMap<String, String> = s.env.iter().map(|(k, v)| (k.clone(), cfg.fill(v, &token))).collect();
+    if let Ok(tok) = std::env::var("HERMIT_ANTIGRAVITY_OAUTH_TOKEN")
+        && !tok.trim().is_empty()
+    {
+        env.insert("ANTIGRAVITY_OAUTH_TOKEN".to_owned(), tok.trim().to_owned());
+    }
     let personal_claude_md = user_env
         .map(|u| u.claude_md.as_str())
         .filter(|md| !md.trim().is_empty())
