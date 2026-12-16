@@ -74,7 +74,7 @@
     "egressPorts": [
       {
         "vip": 3128,
-        "target": 30129
+        "target": 3128
       }
     ],
     "egressService": "egress",
