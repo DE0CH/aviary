@@ -879,7 +879,26 @@ pub async fn heartbeat(pool: &Pool, caller: &Sandbox, hb: Heartbeat) -> Result<(
                 &[&c.id, &to],
             )
             .await?;
+            if to == "idle" {
+                end::enqueue_idle_release(t, c.id).await?;
+            }
             changes::upserted(t, &c.person, c.id).await?;
+        } else if hb.state == HeartbeatState::Idle && c.run_state == "idle" {
+            // Self-heal any sandbox that stayed alive past turn end (e.g. a soft release refused during
+            // post-turn flush): once idle for > 30 s after a finished turn with no active/pending turn,
+            // re-enqueue a soft `requested` release instead of leaking 30 min until janitor `why: idle`.
+            let stale_idle: bool = t
+                .query_one(
+                    "select deleted_at is null and last_turn is not null
+                        and activity_at < now() - interval '30 seconds'
+                     from conversations where id = $1",
+                    &[&c.id],
+                )
+                .await?
+                .get(0);
+            if stale_idle {
+                end::enqueue_idle_release(t, c.id).await?;
+            }
         }
         Ok(())
     })
