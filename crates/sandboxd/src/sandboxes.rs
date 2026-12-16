@@ -832,12 +832,9 @@ impl Sandboxes {
             crate::util::remove_file(bind_path.as_str());
             return false;
         };
-        let c = match spawn(argv, &[], Io::Null, Io::Fd(log.as_raw_fd()), Io::Fd(log.as_raw_fd())) {
-            Ok(c) => c,
-            Err(_) => {
-                crate::util::remove_file(bind_path.as_str());
-                return false;
-            }
+        let Ok(c) = spawn(argv, &[], Io::Null, Io::Fd(log.as_raw_fd()), Io::Fd(log.as_raw_fd())) else {
+            crate::util::remove_file(bind_path.as_str());
+            return false;
         };
         drop(log);
         let mut none = [0u8; 0];
