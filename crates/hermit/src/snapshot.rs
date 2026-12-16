@@ -220,33 +220,33 @@ pub async fn build(core: &Arc<Core>, tz: &str) -> Value {
     // recent: hermit's own counts and rows (agent-invisible infra/crash errors), with egress's model gateway errors
     // (agent-visible tool/route errors are separated into toolErrors/toolList so they never trigger top-level alerts)
     let recent = local_recent.map(|mut r| {
-        let (model_errors, tool_errors, blocked, list, tool_list) = summary.as_ref().map_or(
-            (Value::Null, Value::Null, Value::Null, vec![], vec![]),
-            |sm| {
-                let mut model_rows = Vec::new();
-                let mut tool_rows: Vec<Value> = sm
-                    .recent
-                    .tool_list
-                    .iter()
-                    .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                    .collect();
-                for e in &sm.recent.list {
-                    let v = serde_json::to_value(e).unwrap_or(Value::Null);
-                    if matches!(e.kind.as_deref(), Some("tools" | "route")) {
-                        tool_rows.push(v);
-                    } else {
-                        model_rows.push(v);
+        let (model_errors, tool_errors, blocked, list, tool_list) =
+            summary
+                .as_ref()
+                .map_or((Value::Null, Value::Null, Value::Null, vec![], vec![]), |sm| {
+                    let mut model_rows = Vec::new();
+                    let mut tool_rows: Vec<Value> = sm
+                        .recent
+                        .tool_list
+                        .iter()
+                        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                        .collect();
+                    for e in &sm.recent.list {
+                        let v = serde_json::to_value(e).unwrap_or(Value::Null);
+                        if matches!(e.kind.as_deref(), Some("tools" | "route")) {
+                            tool_rows.push(v);
+                        } else {
+                            model_rows.push(v);
+                        }
                     }
-                }
-                (
-                    json!(sm.recent.model_errors),
-                    json!(sm.recent.tool_errors),
-                    json!(sm.recent.blocked),
-                    model_rows,
-                    tool_rows,
-                )
-            },
-        );
+                    (
+                        json!(sm.recent.model_errors),
+                        json!(sm.recent.tool_errors),
+                        json!(sm.recent.blocked),
+                        model_rows,
+                        tool_rows,
+                    )
+                });
         r["modelErrors"] = model_errors;
         r["toolErrors"] = tool_errors;
         r["blocked"] = blocked;

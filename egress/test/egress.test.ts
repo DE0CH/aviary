@@ -2304,7 +2304,8 @@ test("in-cluster API: models for pigeon, the ops summary for hermit, the egress 
     assert.ok(sum2.recent.list.every((r: { what: string }) => r.what !== "route 405" && r.what !== "route 400"), "no route caller mistake in the recent list");
     assert.ok(sum2.egress.recent.filter((r: { kind: string; host: string }) => r.kind === "route" && r.host === "herald").every((r: { quiet: boolean }) => r.quiet));
     assert.ok(sum2.recent.list.every((r: { what: string }) => !callers.some((st) => r.what === `tools ${st}`)), "no caller mistake in the recent list");
-    for (const what of ["tools 401", "tools 403", "model 400"]) assert.ok(sum2.recent.list.some((r: { what: string }) => r.what === what), what);
+    assert.ok(sum2.recent.list.some((r: { what: string }) => r.what === "model 400"), "model 400");
+    for (const what of ["tools 401", "tools 403"]) assert.ok(sum2.recent.toolList.some((r: { what: string }) => r.what === what), what);
     const rec = sum2.egress.recent.filter((r: { path: string | null }) => r.path === "/v1/tools/web_search");
     assert.equal(rec.length, callers.length + 1);
     for (const r of rec) assert.equal(r.quiet, r.status !== 401, `tools ${r.status}`);
