@@ -9,15 +9,24 @@
 //!   the boot environment itself is passed on.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use aviary_core::env;
 use aviary_core::version::Build;
+use serde::Deserialize;
 
 use crate::limits::{CONNECT_TIMEOUT, POOL_PER_NAME};
 
 /// The variable carrying the proxy and the credential.
 pub const PROXY_VAR: &str = "HTTP_PROXY";
+/// Set to `"1"` during AMI template checkpoint baking so supervisor pauses after runtime init
+/// and awaits per-conversation rebinding from [`TEMPLATE_BIND_PATH`] after `runsc restore`.
+pub const TEMPLATE_ENV: &str = "SBX_TEMPLATE";
+/// Sentinel written by supervisor in template mode once runtime/TLS init is complete and ready to checkpoint.
+pub const TEMPLATE_READY_PATH: &str = "/tmp/.sbx-template-ready";
+/// Per-sandbox bind payload written by `sandboxd` onto the restored sandbox's `/tmp` before `runsc restore`.
+pub const TEMPLATE_BIND_PATH: &str = "/tmp/.sbx-bind.json";
 /// `HOME` of the agent's processes (uid 1000).
 pub const AGENT_HOME: &str = "/home/sandbox";
 /// `HOME` of root's processes (dockerd).
@@ -73,6 +82,43 @@ impl BootEnv {
             spawn_key: env::try_required(ENV_SPAWN_KEY).ok(),
             secrets_url: env::try_required(ENV_SECRETS_URL).ok(),
         }
+    }
+
+    /// Whether this sandbox was started in AMI template-bake mode (`SBX_TEMPLATE=1`).
+    #[must_use]
+    pub fn is_template_mode() -> bool {
+        env::try_required(TEMPLATE_ENV).is_ok_and(|v| v == "1")
+    }
+
+    /// Signals template readiness at `ready_path`, waits until `sandboxd` writes `bind_path` for a
+    /// restored conversation, applies the rebound credentials to `self`, removes both sentinel files,
+    /// and returns the sandbox's newly assigned IPv4 address (if present).
+    ///
+    /// # Errors
+    /// Writing `ready_path` or parsing `bind_path` failed.
+    pub async fn await_template_bind_at(
+        &mut self,
+        ready_path: &Path,
+        bind_path: &Path,
+    ) -> Result<Option<String>, String> {
+        std::fs::write(ready_path, b"ready\n").map_err(|e| format!("write {}: {e}", ready_path.display()))?;
+        let raw = loop {
+            match std::fs::read_to_string(bind_path) {
+                Ok(s) if !s.trim().is_empty() => break s,
+                Ok(_) | Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        let _ = std::fs::remove_file(bind_path);
+        let _ = std::fs::remove_file(ready_path);
+        let bind: TemplateBind =
+            serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", bind_path.display()))?;
+        if let Some(proxy) = bind.env.get(PROXY_VAR).or_else(|| bind.env.get("http_proxy")) {
+            self.proxy.clone_from(proxy);
+        }
+        self.spawn_cert = bind.env.get(ENV_SPAWN_CERT).cloned();
+        self.spawn_key = bind.env.get(ENV_SPAWN_KEY).cloned();
+        self.secrets_url = bind.env.get(ENV_SECRETS_URL).cloned();
+        Ok(bind.ip.filter(|s| !s.is_empty()))
     }
 
     /// The sandbox token from the proxy URL's password.
@@ -143,6 +189,39 @@ impl BootEnv {
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
     }
+}
+
+#[derive(Deserialize)]
+struct TemplateBind {
+    #[serde(default)]
+    ip: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+/// Reconfigures `eth0` inside gVisor's restored netstack to `ip/32` with the standard fabric default route.
+///
+/// # Errors
+/// `ip` is not a valid IPv4 address or `ip(8)` failed.
+pub fn rebind_eth0(ip: &str) -> Result<(), String> {
+    let addr: std::net::Ipv4Addr = ip.parse().map_err(|e| format!("invalid bind ip {ip:?}: {e}"))?;
+    let cidr = format!("{addr}/32");
+    for args in [
+        vec!["addr", "flush", "dev", "eth0"],
+        vec!["addr", "add", &cidr, "dev", "eth0"],
+        vec!["route", "replace", "169.254.1.1", "dev", "eth0", "scope", "link"],
+        vec!["route", "replace", "default", "via", "169.254.1.1", "dev", "eth0"],
+    ] {
+        let out = std::process::Command::new("ip")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("ip {}: {e}", args.join(" ")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("ip {} failed: {}", args.join(" "), err.trim()));
+        }
+    }
+    Ok(())
 }
 
 /// An environment variable name: `[A-Za-z_][A-Za-z0-9_]*`.
@@ -238,5 +317,35 @@ mod tests {
     fn the_client_builds_with_the_proxy() {
         let build = Build::new("supervisor");
         assert!(boot().fixed_names_client(&build).is_ok());
+    }
+
+    #[tokio::test]
+    async fn template_bind_updates_boot_env_and_removes_sentinels() {
+        let dir = std::env::temp_dir().join(format!("sbx-tpl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = dir.join(".sbx-template-ready");
+        let bind = dir.join(".sbx-bind.json");
+        let bind_writer = bind.clone();
+        let ready_reader = ready.clone();
+        let writer = tokio::spawn(async move {
+            while !ready_reader.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            std::fs::write(
+                &bind_writer,
+                r#"{"ip":"10.203.1.42","env":{"HTTP_PROXY":"http://sbx:real-tok@10.202.1.1:3128","AVIARY_SPAWN_CERT":"cert-json","AVIARY_SPAWN_KEY":"key-b64"}}"#,
+            )
+            .unwrap();
+        });
+        let mut b = boot();
+        let ip = b.await_template_bind_at(&ready, &bind).await.unwrap();
+        writer.await.unwrap();
+        assert_eq!(ip.as_deref(), Some("10.203.1.42"));
+        assert_eq!(b.token().unwrap(), "real-tok");
+        assert_eq!(b.spawn_cert.as_deref(), Some("cert-json"));
+        assert_eq!(b.spawn_key.as_deref(), Some("key-b64"));
+        assert!(!ready.exists());
+        assert!(!bind.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

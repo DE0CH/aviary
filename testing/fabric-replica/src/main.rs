@@ -687,7 +687,76 @@ async fn check_delete_paused(c: &Client, cfg: &hermit::config::Config) -> Result
     Ok("a paused sandbox deleted".into())
 }
 
-const CHECKS: [&str; 4] = ["egress", "pause", "freeze", "delete-paused"];
+async fn check_template_restore(c: &Client, cfg: &hermit::config::Config) -> Result<String> {
+    let sp_tpl = spec(cfg, "sbx-tpl", 14)?;
+    let img_dir = format!("/var/lib/sbx/images/{}", sp_tpl.image);
+    let tpl_dir = format!("{img_dir}/template-ckpt");
+    let tpl_meta = format!("{img_dir}/template-meta.json");
+    let _ = fs::remove_dir_all(&tpl_dir);
+    let _ = fs::remove_file(&tpl_meta);
+
+    create(c, cfg, "sbx-tpl", 14).await?;
+    start_counter("sbx-tpl")?;
+    let before = counter("sbx-tpl")?;
+    fs::create_dir_all(&tpl_dir).context("mkdir template-ckpt")?;
+    let ckpt = run(Command::new("runsc").args([
+        "--root",
+        RUNSC_ROOT,
+        "--platform=systrap",
+        "--network=sandbox",
+        "--overlay2=none",
+        "--host-uds=none",
+        "--host-fifo=none",
+        "--net-raw",
+        "--allow-packet-socket-write",
+        "--allow-suid",
+        "checkpoint",
+        "--image-path",
+        &tpl_dir,
+        "sbx-tpl",
+    ]));
+    let _ = c.delete("sbx-tpl").await;
+    if let Err(e) = ckpt {
+        let _ = fs::remove_dir_all(&tpl_dir);
+        return Err(e.context("runsc checkpoint template"));
+    }
+    let direct = cfg.file.fabric.egress_ports.is_empty();
+    let meta = format!(r#"{{"directEgress":{direct},"workspace":true,"drive":false,"cpuFeatures":""}}"#);
+    fs::write(&tpl_meta, meta).context("write template-meta.json")?;
+
+    let t0 = Instant::now();
+    let res = async {
+        create(c, cfg, "sbx-tpltest", 15).await?;
+        let restore_ms = t0.elapsed().as_millis();
+        // Wait for the restored counter loop in RAM to tick onto the new sandbox's fresh /tmp mount
+        // without ever calling start_counter on sbx-tpltest.
+        let since = Instant::now();
+        let after = loop {
+            if let Ok(v) = counter("sbx-tpltest")
+                && v > before
+            {
+                break v;
+            }
+            if since.elapsed() > Duration::from_secs(15) {
+                bail!("restored counter did not advance past {before} within 15 s");
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        let bind = exec("sbx-tpltest", "cat /tmp/.sbx-bind.json").context("read .sbx-bind.json")?;
+        if !bind.contains("\"ip\":") || !bind.contains(".1.15\"") {
+            bail!("unexpected .sbx-bind.json payload: {}", bind.trim());
+        }
+        Ok(format!("restored from RAM template in {restore_ms} ms: counter continued {before} -> {after}"))
+    }
+    .await;
+
+    let _ = c.delete("sbx-tpltest").await;
+    let _ = fs::remove_dir_all(&tpl_dir);
+    let _ = fs::remove_file(&tpl_meta);
+    res
+}
+
+const CHECKS: [&str; 5] = ["egress", "pause", "freeze", "delete-paused", "template-restore"];
 
 fn check(names: &[String]) -> Result<()> {
     let cfg = config(&Path::new(DIR).join("hermit.json"))?;
@@ -703,6 +772,7 @@ fn check(names: &[String]) -> Result<()> {
                 "pause" => check_pause(&c, &cfg).await,
                 "freeze" => check_freeze(&c, &cfg).await,
                 "delete-paused" => check_delete_paused(&c, &cfg).await,
+                "template-restore" => check_template_restore(&c, &cfg).await,
                 other => bail!("no check {other} ({})", CHECKS.join(", ")),
             }
         });

@@ -76,7 +76,7 @@ fn run() -> i32 {
     let build = build();
     // stderr is the keeper's stdout: the sandbox's console log (supervisor 21.1)
     log::init(&build, None, log::Output::Stderr);
-    let boot = BootEnv::from_process();
+    let mut boot = BootEnv::from_process();
     if let Err(e) = boot.token() {
         tracing::error!(error = %e, "no sandbox credential");
         return EXIT_INTERNAL;
@@ -90,6 +90,29 @@ fn run() -> i32 {
     };
     rt.block_on(async move {
         let _ = rustls::crypto::ring::default_provider().install_default();
+        if BootEnv::is_template_mode() {
+            let ready = std::path::Path::new(supervisor::boot::TEMPLATE_READY_PATH);
+            let bind = std::path::Path::new(supervisor::boot::TEMPLATE_BIND_PATH);
+            match boot.await_template_bind_at(ready, bind).await {
+                Ok(ip) => {
+                    if let Some(ip) = ip
+                        && let Err(e) = supervisor::boot::rebind_eth0(&ip)
+                    {
+                        tracing::error!(error = %e, ip = %ip, "template eth0 rebind failed");
+                        return EXIT_INTERNAL;
+                    }
+                    if let Err(e) = boot.token() {
+                        tracing::error!(error = %e, "template bind carried no sandbox credential");
+                        return EXIT_INTERNAL;
+                    }
+                    tracing::info!("supervisor restored from RAM template checkpoint");
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "template bind failed");
+                    return EXIT_INTERNAL;
+                }
+            }
+        }
         let http = match boot.fixed_names_client(&build) {
             Ok(h) => h,
             Err(e) => {
