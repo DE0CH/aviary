@@ -293,13 +293,14 @@ function renderNow(d){
   if (d.catalogue && d.catalogue.refused) ob += '<div class="row"><span class="main warmc">Staff catalogue refused</span>' + f("", esc(d.catalogue.refused)) + "</div>";
   out.push(card("Operator switches", "sandboxes, the fresh-host test, workspace stores", ob, E.controls || E.replicas));
 
-  // 8. errors of the last 15 minutes
+  // 8. agent-invisible infrastructure/model errors of the last 15 minutes (tool/upstream errors are in History)
   var r = d.recent, rb = "";
   if (r) {
-    rb += rows(r.list, function(x){ return x.kind ? callRow(x) : '<div class="row">' + t(x.at) + '<span class="main warmc">' + esc(x.what) + "</span>" + (x.detail ? f("", esc(x.detail)) : "") + (x.owner ? f("who", who(x.owner)) : "") + "</div>"; }, "No errors in the last " + d.recentMinutes + " minutes.");
+    rb += rows(r.list, function(x){ return x.kind ? callRow(x) : '<div class="row">' + t(x.at) + '<span class="main warmc">' + esc(x.what) + "</span>" + (x.detail ? f("", esc(x.detail)) : "") + (x.owner ? f("who", who(x.owner)) : "") + "</div>"; }, "No platform or model errors in the last " + d.recentMinutes + " minutes.");
+    if (r.toolErrors) rb += '<div class="row">' + f("tool/upstream errors (seen by agent; in History)", r.toolErrors) + "</div>";
     if (r.blocked) rb += '<div class="row">' + f("blocked internet requests (normal; listed in History)", r.blocked) + "</div>";
   }
-  out.push(card("Current errors", "last " + d.recentMinutes + " min; the 24 h log is in History", rb, E["recent errors"]));
+  out.push(card("Current errors", "platform & model only (last " + d.recentMinutes + " min); tool/upstream errors are in History", rb, E["recent errors"]));
   return out.join("");
 }
 
@@ -332,14 +333,17 @@ function renderHistory(d){
     return '<div class="row">' + t(x.goneAt) + '<span class="main">' + esc(x.name) + "</span>" + f("why", esc(x.goneReason || "?")) + f("lived", dur(x.livedS)) + f("launched", when(x.launchedAt)) + (x.instanceId ? f("instance", "<code>" + esc(x.instanceId) + "</code>") : "") + "</div>";
   }, "No hosts gone in 24 h.") : "", E["hosts gone"]));
 
-  // egress errors
+  // egress & tool/upstream errors (agent-visible)
   var e = d.egress, eb = "";
+  if (d.recent && d.recent.toolList && d.recent.toolList.length) {
+    eb += "<h4>Tool &amp; upstream errors (seen by agent, last " + d.recentMinutes + " min)</h4>" + rows(d.recent.toolList, callRow, "None.");
+  }
   if (e) {
     eb += "<h4>Latest refusals and errors</h4>" + rows(e.recent, function(x){ return '<div class="row">' + t(x.at) + '<span class="main">' + (x.status != null ? esc(x.status) : "–") + " <code>" + esc(x.host) + "</code></span>" + f("decision", esc(x.decision)) + f("who", who(x.owner)) + "</div>"; }, "None in 24 h.");
-    eb += "<h4>Model and route errors by kind</h4>" + rows(e.byStatus, function(x){ return '<div class="row"><span class="main">' + esc(x.kind) + " " + esc(x.status) + "</span>" + f("decision", esc(x.decision)) + f("count", x.n) + f("last", when(x.lastAt)) + "</div>"; }, "No model or route errors in 24 h.");
+    eb += "<h4>Model, tool and route errors by kind</h4>" + rows(e.byStatus, function(x){ return '<div class="row"><span class="main">' + esc(x.kind) + " " + esc(x.status) + "</span>" + f("decision", esc(x.decision)) + f("count", x.n) + f("last", when(x.lastAt)) + "</div>"; }, "No model, tool or route errors in 24 h.");
     eb += "<h4>Blocked hosts</h4>" + rows(e.deniedHosts, function(x){ return '<div class="row"><span class="main"><code>' + esc(x.host) + "</code></span>" + f("why", esc(x.why || "deny")) + f("count", x.n) + f("last", when(x.lastAt)) + "</div>"; }, "Nothing blocked in 24 h.");
   }
-  chatCard(out, card("Egress errors", "24 h", eb, E.egress));
+  chatCard(out, card("Egress &amp; tool errors", "24 h (tool/upstream errors are visible to the agent)", eb, E.egress));
 
   // spend
   var b = d.budget;

@@ -126,27 +126,35 @@ pub async fn step(d: &Driver) -> Result<()> {
     };
     let last = i64::try_from(last).unwrap_or(i64::MAX);
     let page = &page; // borrowed: the transaction may run more than once (aviary_pg::tx!)
-    aviary_pg::tx!(&d.pool, |t| -> Result<()> {
+    let spawn_turns = aviary_pg::tx!(&d.pool, |t| -> Result<Vec<Uuid>> {
+        let mut to_spawn = Vec::new();
         for ev in &page.events {
-            apply(t, ev).await?;
+            if let Some(turn_id) = apply(t, ev).await? {
+                to_spawn.push(turn_id);
+            }
         }
         t.execute(
             "update hermit_feed set after_seq = greatest(coalesce(after_seq, 0), $1), updated_at = now() where id",
             &[&last],
         )
         .await?;
-        Ok(())
+        Ok(to_spawn)
     })
-    .await
+    .await?;
+    for turn_id in spawn_turns {
+        crate::turns::driver::spawn(d.clone(), turn_id);
+    }
+    Ok(())
 }
 
-/// Applies one feed event (or one re-read sandbox) in `tx`.
+/// Applies one feed event (or one re-read sandbox) in `tx`. Returns a newly admitted rollback recovery
+/// turn id when the caller should spawn its driver after commit.
 ///
 /// # Errors
 /// When a statement fails.
-pub async fn apply(tx: &Tx<'_>, ev: &SandboxEvent) -> Result<()> {
+pub async fn apply(tx: &Tx<'_>, ev: &SandboxEvent) -> Result<Option<Uuid>> {
     let Some(c) = lock_id(tx, ev.conversation_id).await? else {
-        return Ok(());
+        return Ok(None);
     };
     let frozen = frozen_from_event(ev);
     record_sandbox(
@@ -161,24 +169,25 @@ pub async fn apply(tx: &Tx<'_>, ev: &SandboxEvent) -> Result<()> {
     )
     .await?;
     if ev.state == SandboxState::Frozen && ev.phase == Some(hermit_api::sandbox::SandboxPhase::Rollback) {
-        reconcile_rollback(tx, &c, ev.conversation_id, ev).await?;
-        return Ok(());
+        return reconcile_rollback(tx, &c, ev.conversation_id, ev).await;
     }
     if ev.state != SandboxState::Gone {
-        return Ok(());
+        return Ok(None);
     }
-    gone(tx, &c, ev.conversation_id, ev.sandbox_id, ev).await
+    gone(tx, &c, ev.conversation_id, ev.sandbox_id, ev).await?;
+    Ok(None)
 }
 
 /// Reconciles a Tier-4 generational rollback event from hermit: ends any interrupted active turn with
-/// `sandbox.rollback` (carrying the checkpoint timestamp so the UI renders `RollbackDivider`), and automatically
-/// replays any user message sent after the checkpoint with `rollback_system_notice` prepended (idempotent per seq).
+/// `sandbox.rollback` (carrying the checkpoint timestamp so the UI renders `RollbackDivider`), and — only
+/// when an active turn was actually interrupted — admits a hidden verify-first `<rollback-recovery>` turn
+/// (idempotent per seq) that runs on a clean restart of the rolled-back `/workspace` checkpoint.
 async fn reconcile_rollback(
     tx: &Tx<'_>,
     c: &crate::turns::driver::Conv,
     conversation: Uuid,
     ev: &SandboxEvent,
-) -> Result<()> {
+) -> Result<Option<Uuid>> {
     let taken_ts = ev.frozen_since.unwrap_or(ev.at);
     let taken_dt = taken_ts.datetime();
     let taken_rfc = taken_dt
@@ -186,60 +195,54 @@ async fn reconcile_rollback(
         .unwrap_or_else(|_| taken_ts.to_string());
     let hhmm = format!("{:02}:{:02}", taken_dt.hour(), taken_dt.minute());
 
-    let mut replay_text: Option<String> = None;
-    if let Some(turn) = active(tx, conversation).await?.filter(|t| !t.state.is_ended()) {
-        if let Ok(Some(r)) = tx
-            .query_opt(
-                "select data->>'text' from events
-                 where conversation_id = $1 and kind = 'user.sent' and (turn_id = $2 or at >= $3)
-                 order by seq desc limit 1",
-                &[&conversation, &turn.id, &taken_dt],
-            )
-            .await
-        {
-            replay_text = r.get::<_, Option<String>>(0).filter(|s| !s.trim().is_empty());
-        }
-        let err = magpie_api::errors::ErrorInfo {
-            code: magpie_api::errors::DataCode::SandboxRollback,
-            message: format!("Host interrupted — rolled back to checkpoint {taken_rfc}"),
-            status: None,
-            detail: Some(taken_rfc.clone()),
-            retry_after_s: None,
-        };
-        end::end(tx, &c.person, &turn, Ending::failed(err)).await?;
-    } else if let Ok(Some(r)) = tx
+    let Some(turn) = active(tx, conversation).await?.filter(|t| !t.state.is_ended()) else {
+        // Conversation was idle when the host vanished; do not spuriously replay an already-finished turn.
+        return Ok(None);
+    };
+
+    let replay_text = tx
         .query_opt(
             "select data->>'text' from events
-             where conversation_id = $1 and kind = 'user.sent' and at > $2
+             where conversation_id = $1 and kind = 'user.sent' and (turn_id = $2 or at >= $3)
              order by seq desc limit 1",
-            &[&conversation, &taken_dt],
+            &[&conversation, &turn.id, &taken_dt],
         )
         .await
-    {
-        replay_text = r.get::<_, Option<String>>(0).filter(|s| !s.trim().is_empty());
-    }
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<_, Option<String>>(0))
+        .filter(|s| !s.trim().is_empty());
 
-    if let Some(user_text) = replay_text {
-        let notice = crate::turns::rollback_system_notice(&hhmm);
-        let person = crate::conversations::Person {
-            email: c.person.clone(),
-            viewer: None,
-        };
-        let req = magpie_api::turns::SendRequest {
-            client_message_id: format!("rollback-replay-{}", ev.seq),
-            text: format!("[System notice: {notice}]\n\n{user_text}"),
-            images: Vec::new(),
-            files: Vec::new(),
-        };
-        if let Err(e) = crate::turns::admit_first(tx, conversation, &person, &req).await {
+    let err = magpie_api::errors::ErrorInfo {
+        code: magpie_api::errors::DataCode::SandboxRollback,
+        message: format!("Host interrupted — rolled back to checkpoint {taken_rfc}"),
+        status: None,
+        detail: Some(taken_rfc.clone()),
+        retry_after_s: None,
+    };
+    end::end(tx, &c.person, &turn, Ending::failed(err)).await?;
+
+    let person = crate::conversations::Person {
+        email: c.person.clone(),
+        viewer: None,
+    };
+    let req = magpie_api::turns::SendRequest {
+        client_message_id: format!("rollback-replay-{}", ev.seq),
+        text: crate::turns::rollback_recovery_message(&taken_rfc, &hhmm, replay_text.as_deref()),
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    match crate::turns::admit_first(tx, conversation, &person, &req).await {
+        Ok(started) => Ok(Some(started.id)),
+        Err(e) => {
             tracing::warn!(
                 conversation = %conversation,
                 error = %e,
-                "rollback user-message replay skipped"
+                "rollback recovery turn skipped"
             );
+            Ok(None)
         }
     }
-    Ok(())
 }
 
 async fn gone(
@@ -416,15 +419,16 @@ pub async fn recover(d: &Driver) -> Result<()> {
         };
         let events = &events; // borrowed: the transaction may run more than once (aviary_pg::tx!)
         let person = person.as_str();
-        aviary_pg::tx!(&d.pool, |t| -> Result<()> {
+        let spawn_turns = aviary_pg::tx!(&d.pool, |t| -> Result<Vec<Uuid>> {
+            let mut to_spawn = Vec::new();
             for ev in events {
                 // a sandbox hermit no longer names is gone, whatever the record says
                 if ev.seq == 0 && ev.state == SandboxState::Gone {
                     if let Some(c) = lock_id(t, ev.conversation_id).await? {
                         gone(t, &c, ev.conversation_id, ev.sandbox_id, ev).await?;
                     }
-                } else {
-                    apply(t, ev).await?;
+                } else if let Some(turn_id) = apply(t, ev).await? {
+                    to_spawn.push(turn_id);
                 }
             }
             if not_found {
@@ -441,9 +445,12 @@ pub async fn recover(d: &Driver) -> Result<()> {
                     changes::upserted(t, person, conversation).await?;
                 }
             }
-            Ok(())
+            Ok(to_spawn)
         })
         .await?;
+        for turn_id in spawn_turns {
+            crate::turns::driver::spawn(d.clone(), turn_id);
+        }
     }
     // a conversation hermit did not answer for may have a `gone` in the expired range: the cursor stays, so the next
     // step gets 410 again and re-reads (what was applied is idempotent)
