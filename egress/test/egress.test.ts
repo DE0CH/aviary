@@ -2270,6 +2270,7 @@ test("in-cluster API: models for pigeon, the ops summary for hermit, the egress 
     // caller's mistake, not a failure of ours: out of the recent count and list, marked quiet in the 24 h rows.
     // What is ours to fix still counts: the pair token refused (401), a call egress turned down, a model 4xx.
     const before = sum.recent.modelErrors;
+    const beforeTools = sum.recent.toolErrors ?? 0;
     const callers = [400, 404, 405, 409, 413, 415, 422];
     for (const st of callers) await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('tools', 'tools', '/v1/tools/web_search', 'allow', $1, 'staff@example.org')", [st]);
     // a sandbox route (kind route: labels, telegram, …) is the same: the agent's wrong method is the agent's
@@ -2278,19 +2279,23 @@ test("in-cluster API: models for pigeon, the ops summary for hermit, the egress 
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('tools', 'tools', '/v1/tools/web_search', 'allow', 401, 'staff@example.org')");
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('tools', 'tools', '/v1/nope', 'deny:path', 403, 'staff@example.org')");
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('model', 'openrouter.ai', '/v1/messages', 'allow', 400, 'staff@example.org')");
-    // noise (Claude Code's token count a model lacks, 404) is not an error by kind; a tool or route of ours that
-    // failed (5xx) is no passing glitch as a busy model provider is: it counts
+    // noise (Claude Code's token count a model lacks, 404) is not an error by kind; tool/route errors are visible to
+    // the agent and reported in toolErrors/toolList rather than modelErrors/list
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('model', 'openrouter.ai', '/v1/messages/count_tokens', 'allow', 404, 'staff@example.org')");
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('model', 'openrouter.ai', '/v1/messages', 'allow', 429, 'staff@example.org')");
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('tools', 'tools', '/v1/tools/data_x', 'allow', 502, 'staff@example.org')");
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person) values ('route', 'labels', '/v1/labels', 'allow', 503, 'staff@example.org')");
     const sum2 = JSON.parse((await get("/v1/ops/summary?tz=Asia%2FHong_Kong&recentMinutes=15", "her")).body);
-    assert.equal(sum2.recent.modelErrors, before + 5, "only the five that are ours count");
-    for (const what of ["tools 502", "route 503"]) assert.ok(sum2.recent.list.some((r: { what: string }) => r.what === what), what);
-    // a failed call carries what the ops page shows: which tool, why, what was asked, the conversation
+    assert.equal(sum2.recent.modelErrors, before + 1, "only model errors count in modelErrors");
+    assert.equal(sum2.recent.toolErrors, beforeTools + 4, "tool and route errors count in toolErrors");
+    for (const what of ["tools 502", "route 503"]) {
+      assert.ok(sum2.recent.toolList.some((r: { what: string }) => r.what === what), what);
+      assert.ok(sum2.recent.list.every((r: { what: string }) => r.what !== what), `${what} stays out of top-level list`);
+    }
+    // a failed tool call carries what the ops History shows: which tool, why, what was asked, the conversation
     await t.db.query("insert into egress_log (kind, host, path, decision, status, person, conversation_id, reason, asked) values ('tools', 'tools', '/v1/tools/data_posts_search', 'allow', 502, 'staff@example.org', $1, 'the search ran past its 30 s limit', 'query: 深圳 峰會')", [sb.claims.conversationId]);
     const sum3 = JSON.parse((await get("/v1/ops/summary?tz=Asia%2FHong_Kong&recentMinutes=15", "her")).body);
-    const row3 = sum3.recent.list.find((r: { path: string }) => r.path === "/v1/tools/data_posts_search");
+    const row3 = sum3.recent.toolList.find((r: { path: string }) => r.path === "/v1/tools/data_posts_search");
     assert.deepEqual([row3.kind, row3.host, row3.status, row3.reason, row3.asked, row3.conversationId, row3.what], ["tools", "tools", 502, "the search ran past its 30 s limit", "query: 深圳 峰會", sb.claims.conversationId, "tools 502"]);
     assert.ok(sum2.recent.glitches >= 1 && sum2.recent.list.every((r: { what: string }) => r.what !== "model 429"), "a busy provider is a glitch");
     assert.ok(sum2.egress.byStatus.every((x: { kind: string; status: number }) => !(x.kind === "model" && x.status === 404)), "the token count is not an error by kind");

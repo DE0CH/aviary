@@ -217,26 +217,45 @@ pub async fn build(core: &Arc<Core>, tz: &str) -> Value {
         }
         (Value::Null, Value::Null)
     };
-    // recent: hermit's own counts and rows, with egress's model errors and blocked requests
+    // recent: hermit's own counts and rows (agent-invisible infra/crash errors), with egress's model gateway errors
+    // (agent-visible tool/route errors are separated into toolErrors/toolList so they never trigger top-level alerts)
     let recent = local_recent.map(|mut r| {
-        let (model_errors, blocked, list) = summary.as_ref().map_or((Value::Null, Value::Null, vec![]), |sm| {
-            (
-                json!(sm.recent.model_errors),
-                json!(sm.recent.blocked),
-                sm.recent
-                    .list
+        let (model_errors, tool_errors, blocked, list, tool_list) = summary.as_ref().map_or(
+            (Value::Null, Value::Null, Value::Null, vec![], vec![]),
+            |sm| {
+                let mut model_rows = Vec::new();
+                let mut tool_rows: Vec<Value> = sm
+                    .recent
+                    .tool_list
                     .iter()
                     .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                    .collect(),
-            )
-        });
+                    .collect();
+                for e in &sm.recent.list {
+                    let v = serde_json::to_value(e).unwrap_or(Value::Null);
+                    if matches!(e.kind.as_deref(), Some("tools" | "route")) {
+                        tool_rows.push(v);
+                    } else {
+                        model_rows.push(v);
+                    }
+                }
+                (
+                    json!(sm.recent.model_errors),
+                    json!(sm.recent.tool_errors),
+                    json!(sm.recent.blocked),
+                    model_rows,
+                    tool_rows,
+                )
+            },
+        );
         r["modelErrors"] = model_errors;
+        r["toolErrors"] = tool_errors;
         r["blocked"] = blocked;
         let mut all: Vec<Value> = r["list"].as_array().cloned().unwrap_or_default();
         all.extend(list);
         all.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
         all.truncate(RECENT_SHOWN);
         r["list"] = Value::Array(all);
+        r["toolList"] = Value::Array(tool_list);
         r
     });
     if summary.is_none()
@@ -581,6 +600,7 @@ async fn scaler_section(core: &Core) -> Result<Value, String> {
 }
 
 const HOST_ERROR: &str = "(e.kind like '%fail%' or e.kind like '%lost%' or e.data ? 'error')";
+const CRASH_RELEASE: &str = "s.release_reason in ('supervisor_timeout', 'vanished', 'oom', 'host_lost')";
 
 /// A start of `sandbox_starts st` refused at its person's own number for a person whose `sandbox.notifyPersonLimit`
 /// is false (`$1` is that map as jsonb): listed with the starts, never a failure.
@@ -592,7 +612,8 @@ fn notify_map(core: &Core) -> Value {
     json!(core.cfg.sandbox().notify_person_limit)
 }
 
-/// hermit's errors of the last 15 minutes: failed starts and host errors (egress's are added by [`build`]).
+/// hermit's errors of the last 15 minutes: failed starts, host errors, and abnormal sandbox/supervisor crashes
+/// (egress's model/tool errors are added by [`build`]).
 async fn recent_local(core: &Core) -> Result<Value, String> {
     let win = i64::from(RECENT_MINUTES);
     let notify = notify_map(core);
@@ -602,7 +623,9 @@ async fn recent_local(core: &Core) -> Result<Value, String> {
             "select (select count(*) from sandbox_starts st where not st.ok and not {QUIET_START}
                        and st.at > now() - $2::bigint * interval '1 minute'),
                     (select count(*) from host_events e where e.at > now() - $2::bigint * interval '1 minute'
-                       and {HOST_ERROR})"
+                       and {HOST_ERROR}),
+                    (select count(*) from sandboxes s where s.status = 'gone'
+                       and s.released_at > now() - $2::bigint * interval '1 minute' and {CRASH_RELEASE})"
         ),
         &[&notify, &win],
     )
@@ -618,6 +641,11 @@ async fn recent_local(core: &Core) -> Result<Value, String> {
              (select e.at, e.kind, coalesce(e.host, '') || coalesce(' ' || (e.data->>'error'), ''), s.person
                 from host_events e left join sandboxes s on s.id = e.sandbox_id
                where e.at > now() - $2::bigint * interval '1 minute' and {HOST_ERROR})
+             union all
+             (select s.released_at, 'sandbox ' || coalesce(s.release_reason, 'crashed'), coalesce(s.host, ''), s.person
+                from sandboxes s
+               where s.status = 'gone' and s.released_at > now() - $2::bigint * interval '1 minute'
+                 and {CRASH_RELEASE})
              order by at desc limit 20"
         ),
         &[&notify, &win],
@@ -637,9 +665,12 @@ async fn recent_local(core: &Core) -> Result<Value, String> {
     Ok(json!({
         "failedStarts": col!(c, 0, i64),
         "hostErrors": col!(c, 1, i64),
+        "sandboxCrashes": col!(c, 2, i64),
         "modelErrors": null,
+        "toolErrors": null,
         "blocked": null,
         "list": out,
+        "toolList": [],
     }))
 }
 

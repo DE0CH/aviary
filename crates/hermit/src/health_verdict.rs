@@ -253,13 +253,23 @@ pub fn health_of(d: &Value, budget_watch: f64, recent_minutes: u32) -> Health {
             ),
         );
     }
+    if n("sandboxCrashes") > 0 {
+        add(
+            Level::Watch,
+            "errors",
+            format!(
+                "{} crashed or lost supervisor in the last {recent_minutes} min",
+                plural(n("sandboxCrashes"), "sandbox", "sandboxes")
+            ),
+        );
+    }
     if n("modelErrors") > 0 {
         add(
             Level::Watch,
             "errors",
             format!(
                 "{} failed in the last {recent_minutes} min",
-                plural(n("modelErrors"), "model or route call", "model or route calls")
+                plural(n("modelErrors"), "model call", "model calls")
             ),
         );
     }
@@ -608,10 +618,12 @@ mod tests {
             Level::Problem
         );
 
-        // errors that are over
-        for k in ["failedStarts", "modelErrors", "hostErrors"] {
+        // agent-invisible platform/model errors that are over
+        for k in ["failedStarts", "sandboxCrashes", "modelErrors", "hostErrors"] {
             assert_eq!(state(&json!({"at": at(), "recent": {k: 3}})), Level::Watch, "{k}");
         }
+        // tool/upstream errors are seen by the agent (which can recover) and never trigger a Watch alert
+        assert_eq!(state(&json!({"at": at(), "recent": {"toolErrors": 12}})), Level::Ok);
         // the scaler never reported: running sandboxes go on
         let gw = json!({"name": "gw", "gateway": true, "reachable": true, "status": "active", "launchedAt": at(), "lastSeenAt": at()});
         assert_eq!(
