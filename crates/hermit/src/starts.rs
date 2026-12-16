@@ -782,12 +782,27 @@ impl Start {
             }
             let total =
                 i32::try_from(((OffsetDateTime::now_utc() - created).whole_milliseconds()).max(0)).unwrap_or(i32::MAX);
-            // start_ms = now - the start of step 5 (11.2 step 6): the feed event that recorded `creating` first, so
-            // a takeover does not restart it
+            // Measure from the current start/thaw attempt (after any prior `ready`/`frozen` state) so thaws and
+            // rollbacks report their actual duration instead of accumulating since original `created_at`.
             t.execute(
                 "insert into sandbox_starts (ok, ms, start_ms, sandbox_id, conversation_id, person, host)
-                 values (true, $1, (select (extract(epoch from now() - min(at)) * 1000)::int from sandbox_events
-                                    where sandbox_id = $2 and phase = 'creating'), $2, $3, $4, $5)",
+                 values (
+                   true,
+                   coalesce(
+                     (select (extract(epoch from now() - min(at)) * 1000)::int from sandbox_events
+                      where sandbox_id = $2 and state = 'starting'
+                        and at > coalesce((select max(at) from sandbox_events
+                                           where sandbox_id = $2 and state in ('ready', 'frozen')),
+                                          to_timestamp(0))),
+                     $1
+                   ),
+                   (select (extract(epoch from now() - min(at)) * 1000)::int from sandbox_events
+                    where sandbox_id = $2 and phase = 'creating'
+                      and at > coalesce((select max(at) from sandbox_events
+                                         where sandbox_id = $2 and state in ('ready', 'frozen')),
+                                        to_timestamp(0))),
+                   $2, $3, $4, $5
+                 )",
                 &[&total, &id, &cid, &person, &host],
             )
             .await?;

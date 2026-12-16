@@ -20,7 +20,8 @@
   "prompt": {
     "instructions": "/etc/hermit/config/system-prompt.md",
     "rules": "/etc/hermit/config/sandbox-rules.md",
-    "title": "/etc/hermit/config/title-system.md"
+    "title": "/etc/hermit/config/title-system.md",
+    "skills": "/etc/hermit/skills"
   },
   "sandbox": {
     "image": "ghcr.io/de0ch/hermit-sandbox@sha256:1c0a3328aa876c20f20e960e7584a586046d0eeceea46da856992b5a8dab68ba",
@@ -74,7 +75,7 @@
     "egressPorts": [
       {
         "vip": 3128,
-        "target": 30129
+        "target": 3128
       }
     ],
     "egressService": "egress",
@@ -83,7 +84,7 @@
       "bucket": "jarvis4-fabric-images-795109470764"
     },
     "checkpoints": {
-      "enabled": true,
+      "enabled": false,
       "intervalSeconds": 300,
       "rollbackOnVanished": true
     },

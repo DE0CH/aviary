@@ -24,6 +24,17 @@ configMapGenerator:
       - hermit/system-prompt.md
       - hermit/sandbox-rules.md
       - hermit/title-system.md
+  - name: hermit-skills
+    namespace: services
+    files:
+      - claude-env.SKILL.md=hermit/skills/claude-env/SKILL.md
+      - project-memory.SKILL.md=hermit/skills/project-memory/SKILL.md
+      - report.SKILL.md=hermit/skills/report/SKILL.md
+      - schedules.SKILL.md=hermit/skills/schedules/SKILL.md
+      - transcribe.SKILL.md=hermit/skills/transcribe/SKILL.md
+      - video.SKILL.md=hermit/skills/video/SKILL.md
+      - web.SKILL.md=hermit/skills/web/SKILL.md
+      - youtube.SKILL.md=hermit/skills/youtube/SKILL.md
   - name: egress-config
     namespace: services
     files: [egress/egress.json]

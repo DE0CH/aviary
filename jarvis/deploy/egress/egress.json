@@ -42,7 +42,8 @@
         "image"
       ],
       "providers": [
-        "deepseek"
+        "deepinfra/fp8",
+        "morph/fp8"
       ]
     },
     {

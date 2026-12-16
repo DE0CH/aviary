@@ -61,11 +61,24 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /etc/hermit/config, readOnly: true }
             - { name: catalogue, mountPath: /etc/hermit/catalogue, readOnly: true }
+            - { name: skills, mountPath: /etc/hermit/skills, readOnly: true }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: config, configMap: { name: hermit-config } }
         - name: catalogue
           configMap: { name: hermit-config, items: [{ key: catalogue.json, path: catalogue.json }] }
+        - name: skills
+          configMap:
+            name: hermit-skills
+            items:
+              - { key: claude-env.SKILL.md, path: claude-env/SKILL.md }
+              - { key: project-memory.SKILL.md, path: project-memory/SKILL.md }
+              - { key: report.SKILL.md, path: report/SKILL.md }
+              - { key: schedules.SKILL.md, path: schedules/SKILL.md }
+              - { key: transcribe.SKILL.md, path: transcribe/SKILL.md }
+              - { key: video.SKILL.md, path: video/SKILL.md }
+              - { key: web.SKILL.md, path: web/SKILL.md }
+              - { key: youtube.SKILL.md, path: youtube/SKILL.md }
         - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
 ---
 apiVersion: v1
