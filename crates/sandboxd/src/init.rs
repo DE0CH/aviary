@@ -21,7 +21,7 @@ use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::net::SocketAddr;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -709,14 +709,29 @@ fn root_fs_total_bytes() -> Option<u64> {
     }
 }
 
-/// Online-grow GPT root partition 2 when the EBS volume attached at boot (e.g. 220 GiB) is larger than the baked
-/// minimal AMI snapshot (32 GiB). Returns `Some(part_dev)` when ext4 still needs `resize2fs` so PID 1 can run
-/// `resize2fs` asynchronously after `sandboxd` is already listening (0 ms cold-boot penalty).
-fn grow_root_filesystem() -> Option<String> {
+/// Create `link -> target` if `link` does not already exist. Used to materialize `/dev/root -> /dev/nvme0n1p2` and
+/// `/etc/mtab -> /proc/mounts` before online `resize2fs`: when the UEFI-stub kernel boots `root=PARTUUID=...` with no
+/// initramfs, `/proc/mounts` lists `/dev/root` (absent in devtmpfs), so `resize2fs /dev/nvme0n1p2` otherwise fails to
+/// match the partition to `/` and aborts with `EBUSY`.
+fn ensure_symlink_if_missing(target: &str, link: &Path) {
+    if fs::symlink_metadata(link).is_ok() {
+        return;
+    }
+    if let Err(e) = symlink(target, link)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        log(&format!("symlink {} -> {target}: {e}", link.display()));
+    }
+}
+
+/// Online-grow GPT root partition 2 and its ext4 filesystem when the EBS volume attached at boot (e.g. 220 GiB) is
+/// larger than the baked minimal AMI snapshot (32 GiB). Runs on `grow_thread` in parallel with DHCP + IMDSv2 so
+/// `sandboxd`'s first heartbeat already reports the full expanded volume (0 ms cold-boot penalty).
+fn grow_root_filesystem() {
     let t0 = Instant::now();
     let Some(root) = find_root_partition() else {
         log("grow_root_filesystem: could not determine root partition");
-        return None;
+        return;
     };
     let disk_dev = format!("/dev/{}", root.disk);
     let part_dev = format!("/dev/{}", root.part);
@@ -728,7 +743,7 @@ fn grow_root_filesystem() -> Option<String> {
         (read_sysfs_u64(&disk_sectors_path), read_sysfs_u64(&part_start_path), read_sysfs_u64(&part_size_path))
     else {
         log(&format!("grow_root_filesystem: missing sysfs geometry for {part_dev}"));
-        return None;
+        return;
     };
 
     let mut grew_partition = false;
@@ -741,16 +756,16 @@ fn grow_root_filesystem() -> Option<String> {
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
-                return None;
+                return;
             }
             Err(e) => {
                 log(&format!("grow_root_filesystem: sfdisk -d {disk_dev}: {e}"));
-                return None;
+                return;
             }
         };
         let Some(rewritten) = rewrite_sfdisk_dump_for_grow(&dump, &part_dev) else {
             log(&format!("grow_root_filesystem: {part_dev} not found in sfdisk dump of {disk_dev}"));
-            return None;
+            return;
         };
         let mut child = match Command::new("sfdisk")
             .args(["--no-reread", "--force", &disk_dev])
@@ -762,7 +777,7 @@ fn grow_root_filesystem() -> Option<String> {
             Ok(c) => c,
             Err(e) => {
                 log(&format!("grow_root_filesystem: spawn sfdisk {disk_dev}: {e}"));
-                return None;
+                return;
             }
         };
         if let Some(mut stdin) = child.stdin.take() {
@@ -776,42 +791,55 @@ fn grow_root_filesystem() -> Option<String> {
                     out.status,
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
-                return None;
+                return;
             }
             Err(e) => {
                 log(&format!("grow_root_filesystem: wait sfdisk {disk_dev}: {e}"));
-                return None;
+                return;
             }
         }
         let range = format!("{}:{}", root.part_num, root.part_num);
         if !run_cmd("partx", &["-u", "-n", &range, &disk_dev]) {
             log(&format!("grow_root_filesystem: partx -u -n {range} {disk_dev} failed"));
-            return None;
+            return;
         }
         if let Some(updated) = read_sysfs_u64(&part_size_path) {
             part_sectors = updated;
         }
         grew_partition = true;
-        log(&format!("grew root partition {part_dev} in {} ms (deferring resize2fs)", t0.elapsed().as_millis()));
+        log(&format!("grew root partition {part_dev} in {} ms", t0.elapsed().as_millis()));
     }
 
     let part_bytes = part_sectors.saturating_mul(512);
-    let fs_needs_grow = grew_partition
-        || root_fs_total_bytes().is_some_and(|fs_bytes| part_bytes.saturating_sub(fs_bytes) > (64 << 20));
-    fs_needs_grow.then_some(part_dev)
-}
+    let before_bytes = root_fs_total_bytes();
+    let fs_needs_grow =
+        grew_partition || before_bytes.is_some_and(|fs_bytes| part_bytes.saturating_sub(fs_bytes) > (64 << 20));
+    if !fs_needs_grow {
+        return;
+    }
 
-/// Async post-boot task: run online `resize2fs` on the grown root partition after `sandboxd` is already listening.
-/// Detached single child so PID 1's zombie reaper handles its exit cleanly without racing `waitpid`.
-fn spawn_resize2fs_async(part_dev: &str) {
-    let _ = Command::new("resize2fs")
-        .arg(part_dev)
-        .env("PATH", PATH_ENV)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn();
-    log(&format!("started async resize2fs on {part_dev}"));
+    ensure_symlink_if_missing(&part_dev, Path::new("/dev/root"));
+    ensure_symlink_if_missing("/proc/mounts", Path::new("/etc/mtab"));
+    match Command::new("resize2fs").arg(&part_dev).env("PATH", PATH_ENV).output() {
+        Ok(out) if out.status.success() => {
+            let before_gib = before_bytes.unwrap_or(0) >> 30;
+            let after_gib = root_fs_total_bytes().unwrap_or(0) >> 30;
+            log(&format!(
+                "resized root ext4 {part_dev} ({before_gib} GiB -> {after_gib} GiB) in {} ms",
+                t0.elapsed().as_millis()
+            ));
+        }
+        Ok(out) => {
+            log(&format!(
+                "grow_root_filesystem: resize2fs {part_dev} failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Err(e) => {
+            log(&format!("grow_root_filesystem: spawn resize2fs {part_dev}: {e}"));
+        }
+    }
 }
 
 fn find_root_disk_name() -> Option<String> {
@@ -1048,7 +1076,7 @@ pub fn main() -> ! {
     let grow_thread = std::thread::spawn(grow_root_filesystem);
     let nvme_thread = std::thread::spawn(mount_local_nvme_scratch);
     let parsed = setup_network_and_userdata();
-    let resize_root_part = grow_thread.join().ok().flatten();
+    let _ = grow_thread.join();
     let nvme_mounted = nvme_thread.join().unwrap_or(false);
 
     let reserve_memory = parsed.as_ref().map_or(DEFAULT_RESERVE_BYTES, |p| p.reserve_memory);
@@ -1057,11 +1085,6 @@ pub fn main() -> ! {
     let mut sandboxd = spawn_sandboxd();
     let mut sandboxd_retry_at: Option<Instant> = None;
     log(&format!("sandboxd spawned in {} ms", t0.elapsed().as_millis()));
-
-    // Async post-boot tasks AFTER sandboxd is already listening (0 ms impact on cold boot).
-    if let Some(part_dev) = resize_root_part {
-        spawn_resize2fs_async(&part_dev);
-    }
 
     let jfs_cfg = fs::read_to_string("/etc/sbx/juicefs.env").ok().and_then(|raw| parse_juicefs_env(&raw));
     let mut jfs_child: Option<Child> = None;
@@ -1276,5 +1299,19 @@ sector-size: 512
         ));
         assert!(!rewritten.contains("size=    66975677"));
         assert!(rewrite_sfdisk_dump_for_grow(dump, "/dev/nvme0n1p9").is_none());
+    }
+
+    #[test]
+    fn ensures_dev_root_and_mtab_symlinks_without_clobbering_existing() {
+        let dir = std::env::temp_dir().join(format!("sbx-init-symlink-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dev_root = dir.join("root");
+        ensure_symlink_if_missing("/dev/nvme0n1p2", &dev_root);
+        assert_eq!(fs::read_link(&dev_root).unwrap(), Path::new("/dev/nvme0n1p2"));
+        // Second call must not overwrite an existing symlink.
+        ensure_symlink_if_missing("/dev/other", &dev_root);
+        assert_eq!(fs::read_link(&dev_root).unwrap(), Path::new("/dev/nvme0n1p2"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

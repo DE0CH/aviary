@@ -194,8 +194,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {org: yyc,    env_name: yyc-ai,      prefix: YYC,    folder: yyc/deploy,    sealed: yyc/deploy/sealed,    inventory: yyc-deploy/inventory-yyc-ai,       namespaces: "yyc-ai,yyc-ai-fabric",         sealed_as: "system:serviceaccount:yyc-deploy:sealed-secrets-applier"}
-          - {org: kamyee, env_name: kamyee-chat, prefix: KAMYEE, folder: kamyee/deploy, sealed: kamyee/deploy/sealed, inventory: kamyee-deploy/inventory-kamyee-chat, namespaces: "kamyee-chat,kamyee-chat-fabric", sealed_as: "system:serviceaccount:kamyee-deploy:sealed-secrets-applier"}
+          - {org: yyc,    env_name: yyc-ai,      prefix: YYC,    folder: yyc/deploy,    sealed: yyc/deploy/sealed,    inventory: yyc-deploy/inventory-yyc-ai,       namespaces: "yyc-ai,yyc-ai-fabric",         sealed_as: "system:serviceaccount:yyc-deploy:sealed-secrets-applier",    connect_script: yyc-code/tools/yyc-apply/connect.sh}
+          - {org: kamyee, env_name: kamyee-chat, prefix: KAMYEE, folder: kamyee/deploy, sealed: kamyee/deploy/sealed, inventory: kamyee-deploy/inventory-kamyee-chat, namespaces: "kamyee-chat,kamyee-chat-fabric", sealed_as: "system:serviceaccount:kamyee-deploy:sealed-secrets-applier", connect_script: kamyee/infra/connect.sh}
     environment: ${{ matrix.env_name }}
     permissions: {contents: read, id-token: write}
     env:
@@ -244,7 +244,7 @@ jobs:
         env:
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets[format('{0}_DEPLOY_ACCESS_CLIENT_ID', matrix.prefix)] }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets[format('{0}_DEPLOY_ACCESS_CLIENT_SECRET', matrix.prefix)] }}
-        run: yyc-code/tools/yyc-apply/connect.sh
+        run: ${{ matrix.connect_script }}
       - name: plan
         if: steps.gate.outputs.run == 'true'
         run: |
