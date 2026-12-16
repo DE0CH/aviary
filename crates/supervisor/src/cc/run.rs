@@ -2604,6 +2604,7 @@ impl Driver {
         }
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
+        let workspace_ctx = managed::workspace_context(std::path::Path::new(&self.cfg.launch.cwd));
         if !descriptor.claude.personal_skills.is_empty() {
             let pskills = descriptor.claude.personal_skills.clone();
             let pdir = self.cfg.claude_dir.parent().map_or_else(
@@ -2621,6 +2622,7 @@ impl Driver {
             descriptor.claude.personal_claude_md.as_deref(),
             &descriptor.claude.personal_skills,
             project_ctx.as_deref(),
+            workspace_ctx.as_deref(),
         );
         let instructions = if extra_context.is_empty() {
             descriptor.claude.managed_claude_md.clone()
@@ -2634,57 +2636,54 @@ impl Driver {
             effort: effort.clone(),
             extra_context: extra_context.clone(),
         };
-        if session.harness == Harness::Qwen {
-            // its settings name the model it runs, so they are written at each start
-            let (dir, claude, m) = (
-                self.cfg.qwen_managed_dir.clone(),
-                descriptor.claude.clone(),
-                models.clone(),
-            );
-            tokio::task::spawn_blocking(move || managed::write_qwen(&dir, &claude, &m, &m.default))
-                .await
-                .map_err(|e| GenError::Failed(format!("Qwen Code's managed files: {e}")))?
-                .map_err(|e| GenError::Failed(format!("Qwen Code's managed files: {e}")))?;
-        } else if session.harness == Harness::Antigravity {
-            let home = self
-                .cfg
-                .claude_dir
-                .parent()
-                .map_or_else(|| PathBuf::from(crate::boot::AGENT_HOME), std::path::Path::to_path_buf);
-            let workspace = PathBuf::from(&self.cfg.launch.cwd);
-            let (uid, gid) = (self.cfg.launch.uid, self.cfg.launch.gid);
-            let claude = descriptor.claude.clone();
-            let extra = if extra_context.is_empty() {
-                format!(
-                    "{}\n\n{}\n\n{}",
-                    launch::QWEN_SEND_FILE,
-                    launch::ASK_COMMAND,
-                    launch::TURN_RELEASE_NOTE
-                )
-            } else {
-                format!(
-                    "{}\n\n{}\n\n{}\n\n{extra_context}",
-                    launch::QWEN_SEND_FILE,
-                    launch::ASK_COMMAND,
-                    launch::TURN_RELEASE_NOTE
-                )
-            };
-            let antigravity_token = personal_google_token.or_else(|| {
-                aviary_core::env::try_required("ANTIGRAVITY_OAUTH_TOKEN")
-                    .ok()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            });
-            let use_gemini_api =
-                active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
-            tokio::task::spawn_blocking(move || {
-                managed::write_antigravity_with_provider(&home, &workspace, uid, gid, &claude, &extra, use_gemini_api)?;
-                managed::write_antigravity_oauth_token(&home, uid, gid, antigravity_token.as_deref())
-            })
+        let home = self
+            .cfg
+            .claude_dir
+            .parent()
+            .map_or_else(|| PathBuf::from(crate::boot::AGENT_HOME), std::path::Path::to_path_buf);
+        let extra_instructions = if extra_context.is_empty() {
+            format!(
+                "{}\n\n{}\n\n{}",
+                launch::QWEN_SEND_FILE,
+                launch::ASK_COMMAND,
+                launch::TURN_RELEASE_NOTE
+            )
+        } else {
+            format!(
+                "{}\n\n{}\n\n{}\n\n{extra_context}",
+                launch::QWEN_SEND_FILE,
+                launch::ASK_COMMAND,
+                launch::TURN_RELEASE_NOTE
+            )
+        };
+        let oauth_token = personal_google_token.or_else(|| {
+            aviary_core::env::try_required("ANTIGRAVITY_OAUTH_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+        let use_gemini_api =
+            active_auth == magpie_api::AuthSource::Org && launch::antigravity_uses_gateway(&models.default);
+        let mctx = crate::harness::ManagedLaunchContext {
+            claude_managed_dir: self.cfg.managed_dir.clone(),
+            qwen_managed_dir: self.cfg.qwen_managed_dir.clone(),
+            home,
+            project_dir: self.cfg.project_dir.clone(),
+            workspace: PathBuf::from(&self.cfg.launch.cwd),
+            uid: self.cfg.launch.uid,
+            gid: self.cfg.launch.gid,
+            claude: descriptor.claude.clone(),
+            models: models.clone(),
+            extra_instructions,
+            oauth_token,
+            use_gemini_api,
+        };
+        let adapter = crate::harness::adapter(session.harness);
+        let slug = adapter.slug();
+        tokio::task::spawn_blocking(move || adapter.prepare_managed(&mctx))
             .await
-            .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?
-            .map_err(|e| GenError::Failed(format!("Antigravity's managed files: {e}")))?;
-        }
+            .map_err(|e| GenError::Failed(format!("{slug}'s managed files: {e}")))?
+            .map_err(|e| GenError::Failed(format!("{slug}'s managed files: {e}")))?;
         let n = {
             let mut st = lock(&self.st);
             if st.cancelled(turn) {
