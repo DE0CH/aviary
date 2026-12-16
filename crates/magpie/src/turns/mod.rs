@@ -49,11 +49,7 @@ pub fn rollback_system_notice(checkpoint_hhmm: &str) -> String {
 /// Structured verify-first recovery turn posted after a Tier-4 host-failure rollback interrupts an active turn.
 /// Wrapped in `<rollback-recovery ...>` so the client hides the synthetic wrapper beneath `RollbackDivider`.
 #[must_use]
-pub fn rollback_recovery_message(
-    taken_rfc: &str,
-    checkpoint_hhmm: &str,
-    interrupted_prompt: Option<&str>,
-) -> String {
+pub fn rollback_recovery_message(taken_rfc: &str, checkpoint_hhmm: &str, interrupted_prompt: Option<&str>) -> String {
     let notice = rollback_system_notice(checkpoint_hhmm);
     let ckpt = taken_rfc.replace('&', "&amp;").replace('"', "&quot;");
     match interrupted_prompt.map(str::trim).filter(|s| !s.is_empty()) {
