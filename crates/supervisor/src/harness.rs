@@ -62,7 +62,9 @@ pub trait HarnessAdapter: Send + Sync {
     ///
     /// # Errors
     /// Any filesystem error while writing managed files.
-    fn prepare_managed(&self, ctx: &ManagedLaunchContext) -> std::io::Result<()>;
+    fn prepare_managed(&self, _ctx: &ManagedLaunchContext) -> std::io::Result<()> {
+        Ok(())
+    }
 
     /// Walks the process tree rooted at `root_pid` and returns all Tier-2 protected core PIDs for this harness:
     /// `root_pid` itself plus any direct/transitive child whose `comm` matches [`Self::core_process_comms`] and
