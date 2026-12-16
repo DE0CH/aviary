@@ -46,6 +46,26 @@ pub fn rollback_system_notice(checkpoint_hhmm: &str) -> String {
     )
 }
 
+/// Structured verify-first recovery turn posted after a Tier-4 host-failure rollback interrupts an active turn.
+/// Wrapped in `<rollback-recovery ...>` so the client hides the synthetic wrapper beneath `RollbackDivider`.
+#[must_use]
+pub fn rollback_recovery_message(
+    taken_rfc: &str,
+    checkpoint_hhmm: &str,
+    interrupted_prompt: Option<&str>,
+) -> String {
+    let notice = rollback_system_notice(checkpoint_hhmm);
+    let ckpt = taken_rfc.replace('&', "&amp;").replace('"', "&quot;");
+    match interrupted_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prompt) => format!(
+            "<rollback-recovery checkpoint=\"{ckpt}\">\n[System notice: {notice}]\n\nVerify current external state before retrying any side effects, then continue the interrupted request:\n\n{prompt}\n</rollback-recovery>"
+        ),
+        None => format!(
+            "<rollback-recovery checkpoint=\"{ckpt}\">\n[System notice: {notice}]\n\nVerify current external state before retrying any side effects, then continue the interrupted task.\n</rollback-recovery>"
+        ),
+    }
+}
+
 /// The background tasks of `before` (the conversation's `background`) that `after` no longer lists: magpie stops
 /// tracking them without the supervisor's terminal report (the turn ended and the supervisor did not hold them, the
 /// sandbox went away, the supervisor's heartbeat went idle). Each gets a `task.status` (event `updated`, status

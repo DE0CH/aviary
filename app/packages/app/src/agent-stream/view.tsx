@@ -5,7 +5,7 @@ import { readProjectMemoryCall } from "@/yyc/projects/project-memory-text";
 import { ProjectMemoryToolCard } from "@/yyc/projects/project-memory-card";
 import { PersonCardView } from "@/yyc/person-cards";
 import { isOomRestartMessage, OomRestartDivider } from "@/yyc/oom-restart-divider";
-import { parseRollbackMessage, RollbackDivider } from "@/yyc/rollback-divider";
+import { isRollbackRecoveryMessage, parseRollbackMessage, RollbackDivider } from "@/yyc/rollback-divider";
 import { EaseHeight } from "@/components/ui/ease-height";
 import { StopFollowingContext, type StopFollowingHint } from "./stop-following";
 import { withLeaving, type Shown } from "@/components/ui/ease-height-motion";
@@ -911,6 +911,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
+        if (isRollbackRecoveryMessage(item.text)) {
+          return null;
+        }
         const collapsedTurn = getCollapsedTurn(item.id);
         // a schedule's message (yyc/schedules.tsx): marked as the schedule's, not the person's
         const scheduled = parseScheduledMessage(item.text);
