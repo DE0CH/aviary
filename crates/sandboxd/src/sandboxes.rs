@@ -815,7 +815,8 @@ impl Sandboxes {
         let bind_path = paths::join(scratch.as_str(), "/tmp/.sbx-bind.json");
         let mut b = Buf::new(sc.big);
         write_template_bind_json(&mut b, spec);
-        if b.full || crate::util::write_file_atomic(bind_path.as_str(), &sc.big[..b.len], 0o600).is_err() {
+        let (full, len) = (b.full, b.len);
+        if full || crate::util::write_file_atomic(bind_path.as_str(), &sc.big[..len], 0o600).is_err() {
             return false;
         }
         let Ok(log) = log_file(name, false) else {
@@ -856,7 +857,8 @@ impl Sandboxes {
             .s("tail", tail.as_str())
             .emit();
         crate::util::remove_file(bind_path.as_str());
-        if let Ok(del) = runsc::argv(&mut a, &["delete", "-force", name]) {
+        let mut d = [""; 40];
+        if let Ok(del) = runsc::argv(&mut d, &["delete", "-force", name]) {
             quiet(del);
         }
         false
