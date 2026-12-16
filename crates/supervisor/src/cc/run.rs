@@ -2604,6 +2604,7 @@ impl Driver {
         }
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
+        let workspace_ctx = managed::workspace_context(Path::new(&self.cfg.launch.cwd));
         if !descriptor.claude.personal_skills.is_empty() {
             let pskills = descriptor.claude.personal_skills.clone();
             let pdir = self.cfg.claude_dir.parent().map_or_else(
@@ -2621,6 +2622,7 @@ impl Driver {
             descriptor.claude.personal_claude_md.as_deref(),
             &descriptor.claude.personal_skills,
             project_ctx.as_deref(),
+            workspace_ctx.as_deref(),
         );
         let instructions = if extra_context.is_empty() {
             descriptor.claude.managed_claude_md.clone()

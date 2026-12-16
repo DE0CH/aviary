@@ -70,7 +70,64 @@ pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::i
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    write_skills(&dir.join(SKILLS), &claude.managed_skills)
+    let all_skills = merged_skills(&claude.managed_skills, &claude.personal_skills);
+    write_skills(&dir.join(SKILLS), &all_skills)
+}
+
+/// Merges org `managed_skills` with non-colliding `personal_skills` so every harness natively discovers
+/// both org and personal skills while org-managed skills always win on a skill-name clash.
+#[must_use]
+pub fn merged_skills(
+    managed: &BTreeMap<String, String>,
+    personal: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = managed.clone();
+    if personal.is_empty() {
+        return out;
+    }
+    let org_names: std::collections::BTreeSet<&str> = managed.keys().filter_map(|k| k.split('/').next()).collect();
+    for (k, v) in personal {
+        if let Some(skill) = k.split('/').next()
+            && !org_names.contains(skill)
+        {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+/// Extracts the `description:` field from a `SKILL.md` YAML frontmatter block, if present.
+fn skill_description(body: &str) -> Option<&str> {
+    let rest = body.trim_start().strip_prefix("---")?;
+    let front = rest.split("\n---").next()?;
+    for line in front.lines() {
+        if let Some(val) = line.trim().strip_prefix("description:") {
+            let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+/// Reads `/workspace/AGENTS.md` and `/workspace/CLAUDE.md` (when present) into an auto-loaded context block
+/// so all harnesses (Claude Code, Qwen Code, Antigravity) see workspace-level standing instructions.
+#[must_use]
+pub fn workspace_context(workspace_dir: &Path) -> Option<String> {
+    if !workspace_dir.is_dir() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (file, heading) in [
+        ("AGENTS.md", "## Workspace Instructions (/workspace/AGENTS.md)"),
+        ("CLAUDE.md", "## Workspace Instructions (/workspace/CLAUDE.md)"),
+    ] {
+        if let Some(doc) = read_project_doc(&workspace_dir.join(file)) {
+            parts.push(format!("{heading}\n{doc}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// Directory where a person's Personal Environment skills are materialized (read-only for the agent).
@@ -84,12 +141,14 @@ pub fn write_personal_skills(dir: &Path, personal_skills: &BTreeMap<String, Stri
     write_skills(dir, personal_skills)
 }
 
-/// Composes the overridable user + project context appended after org rules (Personal → Project precedence).
+/// Composes the overridable user + project + workspace context appended after org rules
+/// (Personal → Project → Workspace precedence).
 #[must_use]
 pub fn overridable_context(
     personal_md: Option<&str>,
     personal_skills: &BTreeMap<String, String>,
     project_ctx: Option<&str>,
+    workspace_ctx: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(p) = personal_md.map(str::trim).filter(|s| !s.is_empty()) {
@@ -104,7 +163,15 @@ pub fn overridable_context(
         if !names.is_empty() {
             let listing: Vec<String> = names
                 .iter()
-                .map(|n| format!("- `{n}` (`{PERSONAL_SKILLS_DIR}/{n}/SKILL.md`)"))
+                .map(|n| {
+                    let desc = personal_skills
+                        .get(&format!("{n}/SKILL.md"))
+                        .and_then(|body| skill_description(body));
+                    match desc {
+                        Some(d) => format!("- `{n}`: {d} (`{PERSONAL_SKILLS_DIR}/{n}/SKILL.md`)"),
+                        None => format!("- `{n}` (`{PERSONAL_SKILLS_DIR}/{n}/SKILL.md`)"),
+                    }
+                })
                 .collect();
             parts.push(format!(
                 "## Personal Skills\nAvailable personal skills (read the SKILL.md when relevant):\n{}",
@@ -113,6 +180,9 @@ pub fn overridable_context(
         }
     }
     if let Some(ctx) = project_ctx.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(ctx.to_owned());
+    }
+    if let Some(ctx) = workspace_ctx.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(ctx.to_owned());
     }
     parts.join("\n\n")
@@ -309,7 +379,8 @@ pub fn write_qwen(
         serde_json::to_string_pretty(&qwen_settings(models, model, &skills)).map_err(std::io::Error::other)?;
     text.push('\n');
     put(dir, "settings.json", text.as_bytes())?;
-    write_skills(&skills, &claude.managed_skills)
+    let all_skills = merged_skills(&claude.managed_skills, &claude.personal_skills);
+    write_skills(&skills, &all_skills)
 }
 
 /// Writes Antigravity CLI's managed files under `home` (`~/.gemini/`) as the agent user (`AGENT_UID:AGENT_GID`):
@@ -483,7 +554,8 @@ fn write_antigravity_inner(
             }
         }
     }
-    write_skills_with_links(&skills_dir, &claude.managed_skills, &project_links)?;
+    let all_skills = merged_skills(&claude.managed_skills, &claude.personal_skills);
+    write_skills_with_links(&skills_dir, &all_skills, &project_links)?;
     Ok(())
 }
 
@@ -925,5 +997,33 @@ mod tests {
         write_antigravity_oauth_token(&home, uid, gid, None).unwrap();
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merged_skills_and_workspace_agents_md_work_for_all_harnesses() {
+        let mut org = BTreeMap::new();
+        org.insert("web/SKILL.md".into(), "org web".into());
+        let mut personal = BTreeMap::new();
+        personal.insert("web/SKILL.md".into(), "personal web shadow".into());
+        personal.insert(
+            "transcript-search/SKILL.md".into(),
+            "---\nname: transcript-search\ndescription: Search past transcripts\n---\nbody".into(),
+        );
+        let merged = merged_skills(&org, &personal);
+        assert_eq!(merged.get("web/SKILL.md").map(String::as_str), Some("org web"));
+        assert!(merged.contains_key("transcript-search/SKILL.md"));
+
+        let ctx = overridable_context(Some("be terse"), &personal, None, Some("## Workspace\nUse Rust"));
+        assert!(ctx.contains("`transcript-search`: Search past transcripts"));
+        assert!(ctx.contains("Use Rust"));
+
+        let ws = std::env::temp_dir().join(format!("ws-ctx-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&ws).unwrap();
+        assert!(workspace_context(&ws).is_none());
+        std::fs::write(ws.join("AGENTS.md"), "Always run tests.").unwrap();
+        let wctx = workspace_context(&ws).unwrap();
+        assert!(wctx.contains("/workspace/AGENTS.md"));
+        assert!(wctx.contains("Always run tests."));
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
