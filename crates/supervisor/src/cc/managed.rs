@@ -74,26 +74,74 @@ pub fn write(dir: &Path, claude: &hermit_api::sandbox_surface::Claude) -> std::i
     write_skills(&dir.join(SKILLS), &all_skills)
 }
 
-/// Merges org `managed_skills` with non-colliding `personal_skills` so every harness natively discovers
-/// both org and personal skills while org-managed skills always win on a skill-name clash.
+/// Merges org `managed_skills` with non-colliding `personal_skills` (and optional extra skill layers such as
+/// `/project/.claude/skills` and `/workspace/.claude/skills`) so every harness natively discovers all tiers
+/// while higher-precedence tiers always win on a skill-name clash.
 #[must_use]
 pub fn merged_skills(
     managed: &BTreeMap<String, String>,
     personal: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut out = managed.clone();
-    if personal.is_empty() {
-        return out;
+    merge_skill_layers(&[managed, personal])
+}
+
+/// Merges an ordered slice of skill maps (`<skill>/<file>` -> content); earlier maps take precedence on
+/// a top-level `<skill>` name collision.
+#[must_use]
+pub fn merge_skill_layers(layers: &[&BTreeMap<String, String>]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for layer in layers {
+        let mut layer_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (k, v) in *layer {
+            if let Some(skill) = k.split('/').next()
+                && !taken.contains(skill)
+            {
+                out.insert(k.clone(), v.clone());
+                layer_names.insert(skill.to_owned());
+            }
+        }
+        taken.extend(layer_names);
     }
-    let org_names: std::collections::BTreeSet<&str> = managed.keys().filter_map(|k| k.split('/').next()).collect();
-    for (k, v) in personal {
-        if let Some(skill) = k.split('/').next()
-            && !org_names.contains(skill)
-        {
-            out.insert(k.clone(), v.clone());
+    out
+}
+
+/// Discovers `<skill>/SKILL.md` files under `skills_dir` (e.g. `/project/.claude/skills` or
+/// `/workspace/.claude/skills`), capped at `PROJECT_DOC_MAX_BYTES` per file, so switching harnesses
+/// brings project and workspace skills into the new harness's native auto-discovery location.
+#[must_use]
+pub fn discover_dir_skills(skills_dir: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = std::fs::read_dir(skills_dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let skill_md = entry.path().join("SKILL.md");
+        if !skill_md.is_file() {
+            continue;
+        }
+        let key = format!("{name}/SKILL.md");
+        if !hermit_api::sandbox_surface::valid_skill_path(&key) {
+            continue;
+        }
+        if let Some(text) = read_project_doc(&skill_md) {
+            out.insert(key, text);
         }
     }
     out
+}
+
+/// Combines org, personal, `/project/.claude/skills`, and `/workspace/.claude/skills` in precedence order.
+#[must_use]
+pub fn all_harness_skills(
+    claude: &hermit_api::sandbox_surface::Claude,
+    project_dir: &Path,
+    workspace_dir: &Path,
+) -> BTreeMap<String, String> {
+    let proj = discover_dir_skills(&project_dir.join(".claude/skills"));
+    let ws = discover_dir_skills(&workspace_dir.join(".claude/skills"));
+    merge_skill_layers(&[&claude.managed_skills, &claude.personal_skills, &proj, &ws])
 }
 
 /// Extracts the `description:` field from a `SKILL.md` YAML frontmatter block, if present.

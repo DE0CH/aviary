@@ -3,10 +3,42 @@
 //! without scattering `match h` branches or modifying `memguard`/`pigeon`/SQL schemas.
 
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 
 pub use aviary_core::harness::Harness;
 
 use crate::memguard::ProcInfo;
+
+/// Shared context passed to [`HarnessAdapter::prepare_managed`] before launching a harness generation.
+/// Adding a new harness only requires implementing `prepare_managed` against this struct (zero `run.rs` branches).
+#[derive(Clone)]
+pub struct ManagedLaunchContext {
+    pub claude_managed_dir: PathBuf,
+    pub qwen_managed_dir: PathBuf,
+    pub home: PathBuf,
+    pub project_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+    pub claude: hermit_api::sandbox_surface::Claude,
+    pub models: gateway_api::models::Models,
+    /// Composed overridable instructions (Personal + `/project/{AGENTS,MEMORY}.md` + `/workspace/{AGENTS,CLAUDE}.md`)
+    /// plus shell helper notes (`send-file`, `ask`, turn release).
+    pub extra_instructions: String,
+    pub oauth_token: Option<String>,
+    pub use_gemini_api: bool,
+}
+
+impl std::fmt::Debug for ManagedLaunchContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedLaunchContext")
+            .field("home", &self.home)
+            .field("project_dir", &self.project_dir)
+            .field("workspace", &self.workspace)
+            .field("use_gemini_api", &self.use_gemini_api)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Pluggable contract for a coding-agent harness running inside a sandbox.
 pub trait HarnessAdapter: Send + Sync {
@@ -26,6 +58,11 @@ pub trait HarnessAdapter: Send + Sync {
     /// Subprocesses spawned by tool calls (e.g. `bash`, `cargo`, `rustc`, `python3`) are NOT listed here so
     /// Tier-1 OOM always kills tool calls before touching the agent loop.
     fn core_process_comms(&self) -> &'static [&'static str];
+    /// Materializes this harness's managed settings, instructions, and merged org+personal skills before launch.
+    ///
+    /// # Errors
+    /// Any filesystem error while writing managed files.
+    fn prepare_managed(&self, ctx: &ManagedLaunchContext) -> std::io::Result<()>;
 
     /// Walks the process tree rooted at `root_pid` and returns all Tier-2 protected core PIDs for this harness:
     /// `root_pid` itself plus any direct/transitive child whose `comm` matches [`Self::core_process_comms`] and
@@ -82,6 +119,11 @@ impl HarnessAdapter for ClaudeAdapter {
     fn core_process_comms(&self) -> &'static [&'static str] {
         &["claude", "node"]
     }
+    fn prepare_managed(&self, ctx: &ManagedLaunchContext) -> std::io::Result<()> {
+        let mut claude = ctx.claude.clone();
+        claude.personal_skills = crate::cc::managed::all_harness_skills(&ctx.claude, &ctx.project_dir, &ctx.workspace);
+        crate::cc::managed::write(&ctx.claude_managed_dir, &claude)
+    }
 }
 
 /// Adapter for Qwen Code.
@@ -114,6 +156,11 @@ impl HarnessAdapter for QwenAdapter {
     }
     fn core_process_comms(&self) -> &'static [&'static str] {
         &["qwen", "node"]
+    }
+    fn prepare_managed(&self, ctx: &ManagedLaunchContext) -> std::io::Result<()> {
+        let mut claude = ctx.claude.clone();
+        claude.personal_skills = crate::cc::managed::all_harness_skills(&ctx.claude, &ctx.project_dir, &ctx.workspace);
+        crate::cc::managed::write_qwen(&ctx.qwen_managed_dir, &claude, &ctx.models, &ctx.models.default)
     }
 }
 
@@ -148,6 +195,20 @@ impl HarnessAdapter for AntigravityAdapter {
     }
     fn core_process_comms(&self) -> &'static [&'static str] {
         &["agy", "antigravity", "language_server", "node"]
+    }
+    fn prepare_managed(&self, ctx: &ManagedLaunchContext) -> std::io::Result<()> {
+        let mut claude = ctx.claude.clone();
+        claude.personal_skills = crate::cc::managed::all_harness_skills(&ctx.claude, &ctx.project_dir, &ctx.workspace);
+        crate::cc::managed::write_antigravity_with_provider(
+            &ctx.home,
+            &ctx.workspace,
+            ctx.uid,
+            ctx.gid,
+            &claude,
+            &ctx.extra_instructions,
+            ctx.use_gemini_api,
+        )?;
+        crate::cc::managed::write_antigravity_oauth_token(&ctx.home, ctx.uid, ctx.gid, ctx.oauth_token.as_deref())
     }
 }
 
