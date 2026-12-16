@@ -688,16 +688,27 @@ async fn check_delete_paused(c: &Client, cfg: &hermit::config::Config) -> Result
 }
 
 async fn check_template_restore(c: &Client, cfg: &hermit::config::Config) -> Result<String> {
-    let sp_tpl = spec(cfg, "sbx-tpl", 14)?;
+    let mut sp_tpl = spec(cfg, "sbx-tpl", 14)?;
+    sp_tpl.env = Env(vec![(
+        "HTTP_PROXY".into(),
+        "http://sbx:hst1.replica@127.0.0.1:9".into(),
+    )]);
     let img_dir = format!("/var/lib/sbx/images/{}", sp_tpl.image);
     let tpl_dir = format!("{img_dir}/template-ckpt");
     let tpl_meta = format!("{img_dir}/template-meta.json");
     let _ = fs::remove_dir_all(&tpl_dir);
     let _ = fs::remove_file(&tpl_meta);
+    let _ = c.delete("sbx-tpl").await;
+    let _ = fs::remove_file("/var/log/sbx/sbx-tpl.log");
+    let _ = fs::remove_file("/var/log/sbx/sbx-tpltest.log");
 
-    create(c, cfg, "sbx-tpl", 14).await?;
-    start_counter("sbx-tpl")?;
-    let before = counter("sbx-tpl")?;
+    c.create(&sp_tpl).await.context("create sbx-tpl")?;
+    if wait_tries("sbx-tpl", 0, 30).await?.is_empty() {
+        let _ = c.delete("sbx-tpl").await;
+        bail!("the template init logged no try in 30 s");
+    }
+    c.pause("sbx-tpl").await.context("pause sbx-tpl")?;
+    let before = init_tries("sbx-tpl", 0)?.into_iter().max().unwrap_or(0);
     fs::create_dir_all(&tpl_dir).context("mkdir template-ckpt")?;
     let ckpt = run(Command::new("runsc").args([
         "--root",
@@ -726,28 +737,27 @@ async fn check_template_restore(c: &Client, cfg: &hermit::config::Config) -> Res
 
     let t0 = Instant::now();
     let res = async {
-        create(c, cfg, "sbx-tpltest", 15).await?;
+        let mut sp_new = spec(cfg, "sbx-tpltest", 15)?;
+        sp_new.env = Env(vec![(
+            "HTTP_PROXY".into(),
+            "http://sbx:hst1.replica@127.0.0.1:9".into(),
+        )]);
+        let _ = c.delete("sbx-tpltest").await;
+        c.create(&sp_new).await.context("create sbx-tpltest from template")?;
         let restore_ms = t0.elapsed().as_millis();
-        // Wait for the restored counter loop in RAM to tick onto the new sandbox's fresh /tmp mount
-        // without ever calling start_counter on sbx-tpltest.
-        let since = Instant::now();
-        let after = loop {
-            if let Ok(v) = counter("sbx-tpltest")
-                && v > before
-            {
-                break v;
-            }
-            if since.elapsed() > Duration::from_secs(15) {
-                bail!("restored counter did not advance past {before} within 15 s");
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        let after = wait_tries("sbx-tpltest", 0, 15).await?;
+        let Some(&next) = after.iter().max() else {
+            bail!("restored template init logged no try in 15 s");
         };
+        if next <= before {
+            bail!("restored template init did not continue past try {before} (saw {after:?})");
+        }
         let bind = exec("sbx-tpltest", "cat /tmp/.sbx-bind.json").context("read .sbx-bind.json")?;
         if !bind.contains("\"ip\":") || !bind.contains(".1.15\"") {
             bail!("unexpected .sbx-bind.json payload: {}", bind.trim());
         }
         Ok(format!(
-            "restored from RAM template in {restore_ms} ms: counter continued {before} -> {after}"
+            "restored from RAM template in {restore_ms} ms: PID 1 tries continued {before} -> {next}"
         ))
     }
     .await;
