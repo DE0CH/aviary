@@ -49,20 +49,22 @@ pub struct Rules {
     pub sizing: Sizing,
     /// `hostDeadSeconds`.
     pub dead: std::time::Duration,
+    /// Whether this deployment requires `JuiceFS` mounted before placing sandboxes (`false` on `nvmeS3`).
+    pub needs_jfs: bool,
     /// `controls.fresh_host_until` while in the future, with the time it was set (`controls.fresh_host_set_at`,
     /// written only by `POST /v1/admin/fresh-host`): only hosts that became active after that are placeable (16).
     pub fresh_since: Option<OffsetDateTime>,
 }
 
 impl Rules {
-    /// Active, seen within `hostDeadSeconds`, `JuiceFS` not reported missing, not retiring, not the gateway, and not
-    /// excluded by the fresh-host switch.
+    /// Active, seen within `hostDeadSeconds`, `JuiceFS` not reported missing (when required), not retiring, not the
+    /// gateway, and not excluded by the fresh-host switch.
     #[must_use]
     pub fn placeable(&self, h: &HostRow, now: OffsetDateTime) -> bool {
         h.status == HostStatus::Active
             && !h.is_gateway()
             && h.fresh(now, self.dead)
-            && h.jfs_ok()
+            && (!self.needs_jfs || h.jfs_ok())
             && self.fresh_since.is_none_or(|since| {
                 h.info
                     .as_ref()
@@ -109,7 +111,12 @@ pub async fn units_in(t: &Tx<'_>, sizing: &Sizing) -> Result<HashMap<String, u32
 ///
 /// # Errors
 /// A database error.
-pub async fn rules_in(t: &Tx<'_>, sizing: Sizing, dead: std::time::Duration) -> Result<Rules, aviary_pg::Error> {
+pub async fn rules_in(
+    t: &Tx<'_>,
+    sizing: Sizing,
+    dead: std::time::Duration,
+    needs_jfs: bool,
+) -> Result<Rules, aviary_pg::Error> {
     let r = t
         .query_opt(
             "select coalesce(fresh_host_set_at, updated_at) from controls where id = 1 and fresh_host_until > now()",
@@ -119,6 +126,7 @@ pub async fn rules_in(t: &Tx<'_>, sizing: Sizing, dead: std::time::Duration) -> 
     Ok(Rules {
         sizing,
         dead,
+        needs_jfs,
         fresh_since: r.map(|r| r.try_get(0)).transpose()?,
     })
 }
@@ -255,7 +263,7 @@ pub async fn place(
                 Vec::new(),
             ));
         }
-        let rules = rules_in(t, sizing, dead).await?;
+        let rules = rules_in(t, sizing, dead, !core.cfg.file.sandbox.storage.is_nvme_s3()).await?;
         let slots = slots_in(t, &rules).await?;
         let need = sizing.size(memory);
         let (host, evicting) = match hosts::pick(&slots, None, need) {
@@ -368,6 +376,7 @@ mod tests {
                 min_available: 256 << 20,
             },
             dead: std::time::Duration::from_secs(30),
+            needs_jfs: true,
             fresh_since: None,
         };
         let jfs = |m: Option<bool>| {
@@ -380,6 +389,10 @@ mod tests {
         assert!(r.placeable(&host(HostStatus::Active, jfs(None), Some(now)), now));
         assert!(r.placeable(&host(HostStatus::Active, None, Some(now)), now));
         assert!(!r.placeable(&host(HostStatus::Active, jfs(Some(false)), Some(now)), now));
+        // On nvmeS3 (needs_jfs: false), a newly-active host with jfs_mounted=false is immediately placeable
+        // so the scaler counts its slots and does not cascade-launch extra hosts on one typing hint.
+        let nvme = Rules { needs_jfs: false, ..r };
+        assert!(nvme.placeable(&host(HostStatus::Active, jfs(Some(false)), Some(now)), now));
         assert!(!r.placeable(&host(HostStatus::Booting, jfs(Some(true)), Some(now)), now));
         assert!(!r.placeable(&host(HostStatus::Retiring, jfs(Some(true)), Some(now)), now));
         let old = now - time::Duration::hours(1);

@@ -199,8 +199,9 @@ pub fn setup(spec: &Spec) -> Res<P> {
 /// before the source's upper layer is copied in under the mounted overlay, and a directory cached as lower-only
 /// (pinned by the bind mount on it) would hide everything copied into its upper twin. With the upper directory
 /// there from the start, the overlay looks into it on every lookup.
-const MOUNT_PATHS: [&str; 9] = [
+const MOUNT_PATHS: [&str; 10] = [
     "/tmp",
+    "/work",
     "/var",
     "/var/lib",
     "/var/lib/docker",

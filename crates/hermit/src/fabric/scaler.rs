@@ -167,10 +167,11 @@ pub async fn pass(g: &Gvisor, core: &Arc<Core>) -> Result<Report, FabricError> {
 pub async fn ops(core: &Core) -> Result<crate::fabric::FabricOps, FabricError> {
     let sizing = Gvisor::sizing(&core.cfg);
     let dead = secs(core.cfg.file.fabric.host_dead_seconds);
+    let needs_jfs = !core.cfg.file.sandbox.storage.is_nvme_s3();
     let cfg = core.cfg.clone();
     let cfg = &cfg; // borrowed: the transaction may run more than once (aviary_pg::tx!)
     let plan = aviary_pg::tx!(&core.pool, |t| -> Result<Plan, aviary_pg::Error> {
-        let rules = placement::rules_in(t, sizing, dead).await?;
+        let rules = placement::rules_in(t, sizing, dead, needs_jfs).await?;
         infra_pool::plan_in(t, cfg, &rules, false).await
     })
     .await?;
@@ -980,6 +981,7 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
     let min_life = ms(secs(core.cfg.file.fabric.min_host_lifetime_seconds));
     let sizing = Gvisor::sizing(&core.cfg);
     let dead = secs(core.cfg.file.fabric.host_dead_seconds);
+    let needs_jfs = !core.cfg.file.sandbox.storage.is_nvme_s3();
     let cfg = &core.cfg;
     let gone = aviary_pg::tx!(&core.pool, |t| -> Result<Option<HostRow>, aviary_pg::Error> {
         t.execute(
@@ -1002,7 +1004,7 @@ async fn release_empty(g: &Gvisor, core: &Core) -> Result<Option<String>, Fabric
         };
         let h = HostRow::from_row(&r)?;
         if h.status == HostStatus::Active {
-            let rules = placement::rules_in(t, sizing, dead).await?;
+            let rules = placement::rules_in(t, sizing, dead, needs_jfs).await?;
             let plan = infra_pool::plan_in(t, cfg, &rules, true).await?;
             if plan.need > 0 {
                 let host_slots = match (h.mem_total, h.mem_reserve, h.cpus) {
@@ -1269,7 +1271,8 @@ fn movable(cfg: &Config, s: &Movable, from: &HostRow, to: &HostRow, retiring: bo
 async fn moves(g: &Gvisor, core: &Arc<Core>, sizing: &Sizing) -> Result<Vec<(Uuid, String, String)>, FabricError> {
     let f = &core.cfg.file.fabric;
     let dead = secs(f.host_dead_seconds);
-    let rules = aviary_pg::tx!(&core.pool, |t| placement::rules_in(t, *sizing, dead).await).await?;
+    let needs_jfs = !core.cfg.file.sandbox.storage.is_nvme_s3();
+    let rules = aviary_pg::tx!(&core.pool, |t| placement::rules_in(t, *sizing, dead, needs_jfs).await).await?;
     let mut slots: Vec<Slot> = aviary_pg::tx!(&core.pool, |t| placement::slots_in(t, &rules).await).await?;
     let hosts = hosts::live(&core.pool).await?;
     let mut in_flight_out: HashMap<String, usize> = HashMap::new();
@@ -1435,6 +1438,7 @@ pub async fn start_migration(
     }
     let sizing = Gvisor::sizing(&core.cfg);
     let dead = secs(core.cfg.file.fabric.host_dead_seconds);
+    let needs_jfs = !core.cfg.file.sandbox.storage.is_nvme_s3();
     let (from_s, to_s, reason_s) = (from.to_owned(), to.to_owned(), reason.to_owned());
     let c = core.clone();
     // borrowed: the transaction may run more than once (aviary_pg::tx!)
@@ -1456,7 +1460,7 @@ pub async fn start_migration(
             return Ok(false);
         };
         let need = sizing.size(u64::try_from(r.try_get::<_, i64>(0)?).unwrap_or(0));
-        let rules = placement::rules_in(t, sizing, dead).await?;
+        let rules = placement::rules_in(t, sizing, dead, needs_jfs).await?;
         let room = placement::slots_in(t, &rules)
             .await?
             .iter()

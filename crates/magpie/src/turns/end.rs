@@ -155,20 +155,23 @@ fn is_sandbox_gone_code(code: Option<&str>) -> bool {
     )
 }
 
-/// Enqueues a soft sandbox release when a turn ends in `idle` with no queued follow-up messages and the sandbox is
-/// not already gone.
-async fn release_if_idle(tx: &Tx<'_>, conversation: Uuid, code: Option<&str>) -> Result<()> {
-    if is_sandbox_gone_code(code) {
-        return Ok(());
-    }
-    let has_pending: bool = tx
+/// Enqueues a soft `release_sandbox {reason: requested}` if no follow-up message is pending and no release is
+/// already queued in the outbox (shared across turn end, `held -> idle`, and idle-heartbeat self-healing,
+/// harness-agnostic for every harness plugged into the supervisor heartbeat protocol).
+///
+/// # Errors
+/// When a statement fails.
+pub(crate) async fn enqueue_idle_release(tx: &Tx<'_>, conversation: Uuid) -> Result<()> {
+    let cid_str = conversation.to_string();
+    let skip: bool = tx
         .query_one(
-            "select exists (select 1 from pending_messages where conversation_id = $1)",
-            &[&conversation],
+            "select exists (select 1 from pending_messages where conversation_id = $1)
+                 or exists (select 1 from outbox where kind = 'release_sandbox' and payload->>'conversationId' = $2)",
+            &[&conversation, &cid_str],
         )
         .await?
         .get(0);
-    if !has_pending {
+    if !skip {
         crate::jobs::outbox::enqueue(
             tx,
             &crate::jobs::outbox::Item::ReleaseSandbox {
@@ -179,6 +182,15 @@ async fn release_if_idle(tx: &Tx<'_>, conversation: Uuid, code: Option<&str>) ->
         .await?;
     }
     Ok(())
+}
+
+/// Enqueues a soft sandbox release when a turn ends in `idle` with no queued follow-up messages and the sandbox is
+/// not already gone.
+async fn release_if_idle(tx: &Tx<'_>, conversation: Uuid, code: Option<&str>) -> Result<()> {
+    if is_sandbox_gone_code(code) {
+        return Ok(());
+    }
+    enqueue_idle_release(tx, conversation).await
 }
 
 /// Logs a failed turn and, for Tier-2 sandbox OOM (`run.oom`) or scratch-disk exhaustion, enqueues a clean
