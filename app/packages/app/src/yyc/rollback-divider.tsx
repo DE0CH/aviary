@@ -6,6 +6,17 @@ import { useTranslation } from "react-i18next";
 const ROLLBACK_PATTERN =
   /(?:rolled back to checkpoint|sandbox\.rollback|已回復至先前檢查點)(?:\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?))?/i;
 
+const ROLLBACK_RECOVERY_PATTERN =
+  /^\s*(?:<rollback-recovery\b[^>]*>[\s\S]*<\/rollback-recovery>|\[System notice: Restored to checkpoint [^\]]+\][\s\S]*)\s*$/;
+
+/**
+ * Recognizes synthetic verify-first recovery turns injected by magpie after a Tier-4 rollback so the UI
+ * hides the system prompt wrapper beneath `RollbackDivider` instead of rendering a fake user bubble.
+ */
+export function isRollbackRecoveryMessage(text: string | null | undefined): boolean {
+  return Boolean(text && ROLLBACK_RECOVERY_PATTERN.test(text));
+}
+
 /**
  * Recognizes Tier-4 generational rollback notifications from pigeon/magpie and extracts the optional
  * ISO-8601 checkpoint timestamp so `RollbackDivider` can render the user's local `HH:MM`.

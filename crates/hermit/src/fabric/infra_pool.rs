@@ -322,7 +322,7 @@ pub async fn launch(g: &Gvisor, core: &Core, reason: &str, transient: bool) -> R
             &[&LOCK_CLASS, &LOCK_LAUNCH],
         )
         .await?;
-        let rules = placement::rules_in(t, sizing, dead).await?;
+        let rules = placement::rules_in(t, sizing, dead, !cfg.file.sandbox.storage.is_nvme_s3()).await?;
         let plan = plan_in(t, cfg, &rules, transient).await?;
         if plan.want <= 0 {
             return Ok((Launch::Planned, Vec::new(), plan, String::new()));
