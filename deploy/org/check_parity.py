@@ -123,7 +123,17 @@ def main():
     for org in ORGS:
         p = os.path.join(ROOT, org, "deploy/hermit/hermit.json")
         with open(p) as f:
-            runsc_versions[org] = (json.load(f).get("fabric") or {}).get("runsc")
+            cfg = json.load(f)
+        runsc_versions[org] = (cfg.get("fabric") or {}).get("runsc")
+        if not (cfg.get("prompt") or {}).get("skills"):
+            errors.append(f"{org}/deploy/hermit/hermit.json: prompt.skills must be set")
+        for pf in ("system-prompt.md", "sandbox-rules.md", "title-system.md"):
+            fp = os.path.join(ROOT, org, "deploy/hermit", pf)
+            if not os.path.exists(fp) or open(fp).read().strip().startswith("Not used:"):
+                errors.append(f"{org}/deploy/hermit/{pf}: missing or still a 'Not used:' placeholder")
+        pm = os.path.join(ROOT, org, "deploy/hermit/skills/project-memory/SKILL.md")
+        if not os.path.exists(pm):
+            errors.append(f"{org}/deploy/hermit/skills/project-memory/SKILL.md: missing core skill")
     if len(set(runsc_versions.values())) > 1:
         errors.append(f"deploy/hermit/hermit.json: fabric.runsc differs across orgs: {runsc_versions}")
 
