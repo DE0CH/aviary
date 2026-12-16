@@ -111,3 +111,16 @@ spec:
   selector: {app: egress}
   ports:
     - {name: http, port: 80, targetPort: api}
+---
+# K3s ServiceLB binds 10.77.0.4:3128 so jarvis4-fabric-gw's DNAT (10.204.1.1:3128 -> 10.77.0.4:3128) reaches services/egress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-lb
+  namespace: services
+  labels: {app: egress}
+spec:
+  type: LoadBalancer
+  selector: {app: egress}
+  ports:
+    - {name: proxy, port: 3128, targetPort: proxy}
