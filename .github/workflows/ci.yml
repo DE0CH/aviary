@@ -215,7 +215,7 @@ jobs:
           echo "AVIARY_TEST_DATABASE_URL=$url" >> "$GITHUB_ENV"
       - name: s3 (versitygw v1.9.0, in memory; MinIO publishes no images any more, see testing/ci-services)
         run: |
-          lines=$(cargo run --locked -q -p ci-services -- s3 versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7 9000)
+          lines=$(cargo run --locked -q -p ci-services -- s3 mirror.gcr.io/versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7 9000)
           echo "::add-mask::$(grep '^AVIARY_TEST_S3_SECRET_ACCESS_KEY=' <<< "$lines" | cut -d= -f2-)"
           echo "$lines" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --locked --no-tests=pass
@@ -267,7 +267,7 @@ jobs:
         run: sudo apt-get -o Acquire::Retries=5 update -q && sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends libheif-dev
       - name: s3 (every magpie replica has a bucket; versitygw as in the test job)
         run: |
-          lines=$(cargo run --locked -q -p ci-services -- s3 versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7 9000)
+          lines=$(cargo run --locked -q -p ci-services -- s3 mirror.gcr.io/versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7 9000)
           echo "::add-mask::$(grep '^AVIARY_TEST_S3_SECRET_ACCESS_KEY=' <<< "$lines" | cut -d= -f2-)"
           echo "$lines" >> "$GITHUB_ENV"
       - name: p50 <= 15 ms for a 10 KiB append, p99 <= 150 ms for a 1 MiB image line, an 87 MB read under 5 s
