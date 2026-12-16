@@ -1194,12 +1194,13 @@ impl Sandboxes {
             return Err(err!(409, "checkpoint scratch copy failed: {}", tail_chars(cp.err.as_str().trim(), 200)));
         }
 
-        // Checkpoint the paused sandbox (runsc leaves a paused container paused).
+        // Checkpoint the paused sandbox with `--leave-running` so `runsc` does NOT stop/destroy the container.
         let mut b = [""; 40];
         let ckpt_argv = runsc::argv(
             &mut b,
             &[
                 "checkpoint",
+                "--leave-running",
                 "--migrate-to",
                 sink_at.as_str(),
                 "--migrate-downtime",
@@ -1216,13 +1217,15 @@ impl Sandboxes {
             (co.code, err_buf)
         };
 
-        // Resume container immediately before finishing S3 uploads.
+        // Ensure the container is resumed immediately before finishing S3 uploads (`runsc resume` is a no-op if
+        // `--leave-running` already resumed it).
         let mut c = [""; 40];
         let resume_argv = runsc::argv(&mut c, &["resume", name])?;
         let ro = run(resume_argv, sc.small, 30_000)?;
         guard.armed = false;
 
-        if co_code != 0 || ro.code != 0 {
+        let resume_failed = ro.code != 0 && !ro.err.as_str().contains("running");
+        if co_code != 0 || resume_failed {
             let pipe_err = mem.abort_and_report();
             crate::util::remove_file(ckpt_img.as_str());
             let why = if co_code != 0 { co_err.as_str() } else { tail_chars(ro.err.as_str().trim(), 200) };
