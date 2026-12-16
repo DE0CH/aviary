@@ -746,7 +746,9 @@ async fn check_template_restore(c: &Client, cfg: &hermit::config::Config) -> Res
         if !bind.contains("\"ip\":") || !bind.contains(".1.15\"") {
             bail!("unexpected .sbx-bind.json payload: {}", bind.trim());
         }
-        Ok(format!("restored from RAM template in {restore_ms} ms: counter continued {before} -> {after}"))
+        Ok(format!(
+            "restored from RAM template in {restore_ms} ms: counter continued {before} -> {after}"
+        ))
     }
     .await;
 

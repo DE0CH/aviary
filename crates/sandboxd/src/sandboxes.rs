@@ -825,10 +825,9 @@ impl Sandboxes {
         let log_offset = log.metadata().map_or(0, |m| m.len());
         use std::os::fd::AsRawFd;
         let mut a = [""; 40];
-        let Ok(argv) = runsc::argv(
-            &mut a,
-            &["restore", "--image-path", tpl_dir.as_str(), "--bundle", bundle, "--detach", name],
-        ) else {
+        let Ok(argv) =
+            runsc::argv(&mut a, &["restore", "--image-path", tpl_dir.as_str(), "--bundle", bundle, "--detach", name])
+        else {
             crate::util::remove_file(bind_path.as_str());
             return false;
         };
@@ -853,7 +852,7 @@ impl Sandboxes {
         let tail = runsc_log_tail(name, log_offset);
         Log::error("template restore failed; falling back to cold runsc run")
             .s("sandbox", name)
-            .n("code", i64::from(o.code))
+            .n("code", u64::try_from(o.code).unwrap_or(0))
             .s("tail", tail.as_str())
             .emit();
         crate::util::remove_file(bind_path.as_str());
