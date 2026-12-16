@@ -2604,7 +2604,7 @@ impl Driver {
         }
         let project_ctx = managed::project_context(&self.cfg.project_dir);
         let project_sig = managed::project_fingerprint(&self.cfg.project_dir);
-        let workspace_ctx = managed::workspace_context(Path::new(&self.cfg.launch.cwd));
+        let workspace_ctx = managed::workspace_context(std::path::Path::new(&self.cfg.launch.cwd));
         if !descriptor.claude.personal_skills.is_empty() {
             let pskills = descriptor.claude.personal_skills.clone();
             let pdir = self.cfg.claude_dir.parent().map_or_else(
