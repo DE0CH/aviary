@@ -30,6 +30,26 @@ fn output(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Safety ceiling for the uncompressed `hermit-sandbox` image (6 GiB). Not a hard runtime limit —
+/// exists so unexpected image growth fails CI loudly and forces an intentional review of host AMI
+/// disk size, pull/unpack latency, and RAM template sizing before raising the ceiling.
+const MAX_IMAGE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+fn check_image_size(tag: &str, size_bytes: u64, max_bytes: u64) -> Result<()> {
+    let mib = size_bytes / (1024 * 1024);
+    let max_mib = max_bytes / (1024 * 1024);
+    eprintln!("sandbox-image: {tag} uncompressed size is {mib} MiB (safety ceiling {max_mib} MiB)");
+    if size_bytes > max_bytes {
+        bail!(
+            "sandbox image {tag} is {mib} MiB uncompressed ({size_bytes} bytes), exceeding the {max_mib} MiB \
+             safety ceiling (MAX_IMAGE_BYTES). Review images/sandbox/Dockerfile and requirements.in; if this growth \
+             is intentional, verify host AMI root disk size, image pull/unpack latency, and template sizing before \
+             raising MAX_IMAGE_BYTES in tools/sandbox-image/src/main.rs."
+        );
+    }
+    Ok(())
+}
+
 fn build(bin: &str, tag: &str, revision: Option<&str>) -> Result<()> {
     let bin = std::fs::canonicalize(bin).with_context(|| format!("the binaries' directory {bin}"))?;
     for b in ["supervisor", "supervisor-keeper", "vault-secret"] {
@@ -76,6 +96,16 @@ fn build(bin: &str, tag: &str, revision: Option<&str>) -> Result<()> {
     if !status.success() {
         bail!("docker buildx build: {status}");
     }
+    let size_str = output(Command::new("docker").args(["image", "inspect", "--format", "{{.Size}}", tag]))?;
+    let size_bytes: u64 = size_str
+        .trim()
+        .parse()
+        .with_context(|| format!("parse docker image size {size_str:?}"))?;
+    let max_bytes = std::env::var("SANDBOX_MAX_IMAGE_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(MAX_IMAGE_BYTES);
+    check_image_size(tag, size_bytes, max_bytes)?;
     Ok(())
 }
 
@@ -176,5 +206,17 @@ fn main() -> Result<()> {
         ["build", bin, tag, revision] => build(bin, tag, Some(revision)),
         ["pins", snapshot] => pins(snapshot),
         _ => bail!("usage: sandbox-image build BIN TAG [REVISION] | pins SNAPSHOT"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_size_guard_enforces_safety_ceiling() {
+        assert!(check_image_size("hermit-sandbox:test", MAX_IMAGE_BYTES, MAX_IMAGE_BYTES).is_ok());
+        let err = check_image_size("hermit-sandbox:test", MAX_IMAGE_BYTES + 1, MAX_IMAGE_BYTES).unwrap_err();
+        assert!(err.to_string().contains("safety ceiling"), "unexpected error: {err}");
     }
 }

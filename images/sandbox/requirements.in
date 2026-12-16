@@ -30,4 +30,10 @@ segno
 youtube-transcript-api
 cairosvg
 icalendar
+recurring-ical-events
 lunardate
+pyotp
+pdf2docx
+opencv-python-headless
+imageio-ffmpeg
+bgutil-ytdlp-pot-provider
