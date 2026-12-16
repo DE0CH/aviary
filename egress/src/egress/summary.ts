@@ -122,13 +122,15 @@ async function refusals(db: Db): Promise<Row> {
   };
 }
 
-/** The last `minutes`: failed model and tools calls (not the quiet ones), the callers' own mistakes as a separate
- *  count, and blocked internet requests. */
+/** The last `minutes`: failed model calls (invisible to the agent's tool loop) in `modelErrors`/`list`,
+ *  failed tools/route calls (seen by the agent, which can recover) in `toolErrors`/`toolList`, the callers' own
+ *  mistakes as a separate count, and blocked internet requests. */
 async function lately(db: Db, minutes: number): Promise<Row> {
   const win = `now() - make_interval(mins => ${minutes})`;
-  const [{ rows: c }, { rows: list }] = await Promise.all([
+  const [{ rows: c }, { rows: list }, { rows: toolList }] = await Promise.all([
     db.query(
-      `select (select count(*) from egress_log where at > ${win} and kind in ${CALLS} and (status >= 400 or decision like 'deny%') and not ${QUIET()})::int as "modelErrors",
+      `select (select count(*) from egress_log where at > ${win} and kind = 'model' and (status >= 400 or decision like 'deny%') and not ${QUIET()})::int as "modelErrors",
+              (select count(*) from egress_log where at > ${win} and kind in ('tools', 'route') and (status >= 400 or decision like 'deny%') and not ${QUIET()})::int as "toolErrors",
               (select count(*) from egress_log where at > ${win} and kind = 'model' and ${GLITCH()})::int as "glitches",
               (select count(*) from egress_log where at > ${win} and ${CALLER()})::int as "callerErrors",
               (select count(*) from egress_log where at > ${win} and kind not in ${CALLS} and decision like 'deny%')::int as "blocked"`,
@@ -137,11 +139,19 @@ async function lately(db: Db, minutes: number): Promise<Row> {
       `select e.at, e.kind || ' ' || coalesce(e.status::text, '–') as what, e.decision || ' ' || coalesce(e.host, '') as detail, ${OWNER("e.")} as owner,
               e.kind, e.host, e.path, e.status, e.decision, e.conversation_id as "conversationId", e.reason, e.asked
          from egress_log e
-        where e.at > ${win} and e.kind in ${CALLS} and (e.status >= 400 or e.decision like 'deny%') and not ${QUIET("e.")}
+        where e.at > ${win} and e.kind = 'model' and (e.status >= 400 or e.decision like 'deny%') and not ${QUIET("e.")}
+        order by e.at desc limit 20`,
+    ),
+    db.query(
+      `select e.at, e.kind || ' ' || coalesce(e.status::text, '–') as what, e.decision || ' ' || coalesce(e.host, '') as detail, ${OWNER("e.")} as owner,
+              e.kind, e.host, e.path, e.status, e.decision, e.conversation_id as "conversationId", e.reason, e.asked
+         from egress_log e
+        where e.at > ${win} and e.kind in ('tools', 'route') and (e.status >= 400 or e.decision like 'deny%') and not ${QUIET("e.")}
         order by e.at desc limit 20`,
     ),
   ]);
-  return { ...(c[0] ?? { modelErrors: 0, glitches: 0, callerErrors: 0, blocked: 0 }), list: list.map((r) => ({ ...r, at: iso(r.at), detail: String(r.detail ?? "").slice(0, 300) })) };
+  const fmt = (r: Row) => ({ ...r, at: iso(r.at), detail: String(r.detail ?? "").slice(0, 300) });
+  return { ...(c[0] ?? { modelErrors: 0, toolErrors: 0, glitches: 0, callerErrors: 0, blocked: 0 }), list: list.map(fmt), toolList: toolList.map(fmt) };
 }
 
 /** `GET /v1/admin/egress-log?conversation=&since=&limit=`: newest first. */

@@ -533,61 +533,69 @@ impl Fabric for Gvisor {
             self.restore_nvme_workspace(&core, &client, &spec.name, spec.workspace)
                 .await?;
             let objects = crate::fabric::pausing::objects(&frozen.object);
-            let creds = ec2
-                .object_credentials(bucket, &objects, false)
-                .await
-                .map_err(|e| CreateError::Unreachable(format!("credentials for the frozen image: {e}")))?;
-            let hex = key
-                .open(spec.sandbox_id, &frozen.key)
-                .map_err(|e| fail("frozen_key", e))?;
-            let req = sandboxd_api::ThawRequest {
-                spec: Self::sandboxd_spec(&core, spec),
-                frozen: sandboxd_api::Frozen {
-                    object: format!("s3://{bucket}/{}", frozen.object),
-                    region: core.cfg.file.fabric.aws.region.clone(),
-                    access_key_id: creds.access_key_id,
-                    secret_access_key: creds.secret_access_key,
-                    session_token: creds.session_token,
-                    key: hex,
-                },
-            };
-            let outcome = match client.thaw(&req).await {
-                Ok(_) => ThawOutcome::Restored,
-                Err(e) if sandboxd::is_already_here(&e) => {
-                    if !is_running_on_host(&client, &spec.name, Some(spec.ip)).await {
-                        return Err(sandboxd::create_error(&e));
+            let outcome = if frozen.rollback_gen.is_some() {
+                // Tier-4 rollback after sudden host loss: NEVER resume a mid-turn RAM snapshot, because the
+                // harness would wake up mid-turn and execute external side effects before reading the rollback
+                // recovery notice. Boot cleanly on the restored `/workspace` snapshot so the harness starts idle
+                // and processes the verify-first recovery turn before taking any action.
+                tracing::info!(
+                    event = "sandbox_rollback_clean_restart",
+                    sandbox = %spec.sandbox_id,
+                    host = %spec.host,
+                    rollback_gen = ?frozen.rollback_gen,
+                    "skipping mid-turn RAM restore on rollback; booting cleanly from /workspace checkpoint"
+                );
+                let s = Self::sandboxd_spec(&core, spec);
+                client.create(&s).await.map_err(|ce| sandboxd::create_error(&ce))?;
+                ThawOutcome::FreshBootFallback
+            } else {
+                let creds = ec2
+                    .object_credentials(bucket, &objects, false)
+                    .await
+                    .map_err(|e| CreateError::Unreachable(format!("credentials for the frozen image: {e}")))?;
+                let hex = key
+                    .open(spec.sandbox_id, &frozen.key)
+                    .map_err(|e| fail("frozen_key", e))?;
+                let req = sandboxd_api::ThawRequest {
+                    spec: Self::sandboxd_spec(&core, spec),
+                    frozen: sandboxd_api::Frozen {
+                        object: format!("s3://{bucket}/{}", frozen.object),
+                        region: core.cfg.file.fabric.aws.region.clone(),
+                        access_key_id: creds.access_key_id,
+                        secret_access_key: creds.secret_access_key,
+                        session_token: creds.session_token,
+                        key: hex,
+                    },
+                };
+                match client.thaw(&req).await {
+                    Ok(_) => ThawOutcome::Restored,
+                    Err(e) if sandboxd::is_already_here(&e) => {
+                        if !is_running_on_host(&client, &spec.name, Some(spec.ip)).await {
+                            return Err(sandboxd::create_error(&e));
+                        }
+                        tracing::info!(
+                            sandbox = %spec.sandbox_id,
+                            host = %spec.host,
+                            "sandbox already running on host after thaw takeover; adopting"
+                        );
+                        ThawOutcome::Restored
                     }
-                    tracing::info!(
-                        sandbox = %spec.sandbox_id,
-                        host = %spec.host,
-                        "sandbox already running on host after thaw takeover; adopting"
-                    );
-                    ThawOutcome::Restored
-                }
-                Err(e) if frozen.rollback_gen.is_some() || sandboxd::is_fatal_restore_error(&e) => {
-                    // Frozen RAM failed to restore (e.g. runsc restore 128 across bundle/mount changes or corrupt
-                    // checkpoint): boot a fresh container on `/workspace` instead of stranding the session.
-                    let event = if frozen.rollback_gen.is_some() {
-                        "sandbox_rollback_tier4b_fallback"
-                    } else {
-                        "sandbox_thaw_fresh_boot_fallback"
-                    };
-                    tracing::error!(
-                        event,
-                        sandbox = %spec.sandbox_id,
-                        host = %spec.host,
-                        rollback_gen = ?frozen.rollback_gen,
-                        error = %e,
-                        "frozen RAM restore failed; falling back to fresh boot from /workspace"
-                    );
-                    if frozen.rollback_gen.is_some() {
-                        self.rollbacks.inc();
+                    Err(e) if sandboxd::is_fatal_restore_error(&e) => {
+                        // Frozen RAM failed to restore (e.g. runsc restore 128 across bundle/mount changes or corrupt
+                        // checkpoint): boot a fresh container on `/workspace` instead of stranding the session.
+                        tracing::error!(
+                            event = "sandbox_thaw_fresh_boot_fallback",
+                            sandbox = %spec.sandbox_id,
+                            host = %spec.host,
+                            error = %e,
+                            "frozen RAM restore failed; falling back to fresh boot from /workspace"
+                        );
+                        let s = Self::sandboxd_spec(&core, spec);
+                        client.create(&s).await.map_err(|ce| sandboxd::create_error(&ce))?;
+                        ThawOutcome::FreshBootFallback
                     }
-                    let s = Self::sandboxd_spec(&core, spec);
-                    client.create(&s).await.map_err(|ce| sandboxd::create_error(&ce))?;
-                    ThawOutcome::FreshBootFallback
+                    Err(e) => return Err(sandboxd::create_error(&e)),
                 }
-                Err(e) => return Err(sandboxd::create_error(&e)),
             };
             if let Err(e) = self.push_gateway_peers(&core).await {
                 tracing::warn!(sandbox = %spec.sandbox_id, error = %e, "gateway peers after a thaw (the next pass pushes them)");

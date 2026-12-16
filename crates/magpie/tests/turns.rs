@@ -1400,13 +1400,73 @@ async fn heartbeats_reconcile_lost_reports() {
     sup.heartbeat_after(1, None, HeartbeatState::Idle).await;
     let (s, c, _) = w.turn(t6).await;
     assert_eq!((s.as_str(), c.as_deref()), ("failed", Some("run.error")));
-    // 4: held, then idle
+    // 4: held, then idle -> enqueues a soft release_sandbox {reason: requested} without duplicating
+    w.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute("delete from outbox", &[])
+        .await
+        .unwrap();
     sup.heartbeat(None, HeartbeatState::Held, None).await;
     let c = w.a.pigeon().person(ALICE).get_conversation(conv).await.unwrap();
     assert_eq!(c.run.state, RunState::Held);
     sup.heartbeat(None, HeartbeatState::Idle, None).await;
     let c = w.a.pigeon().person(ALICE).get_conversation(conv).await.unwrap();
     assert_eq!(c.run.state, RunState::Idle);
+    let releases: i64 = w
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "select count(*) from outbox where kind = 'release_sandbox'
+               and payload->>'conversationId' = $1 and payload->>'reason' = 'requested'",
+            &[&conv.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        releases, 1,
+        "held -> idle must enqueue a single requested sandbox release"
+    );
+    // Self-healing stale-idle heartbeat: if outbox was drained (e.g. a refused soft release) and >30s pass, re-enqueue
+    w.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute("delete from outbox", &[])
+        .await
+        .unwrap();
+    w.pool()
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "update conversations set activity_at = now() - interval '60 seconds' where id = $1",
+            &[&conv],
+        )
+        .await
+        .unwrap();
+    sup.heartbeat(None, HeartbeatState::Idle, None).await;
+    let healed: i64 = w
+        .pool()
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "select count(*) from outbox where kind = 'release_sandbox'
+               and payload->>'conversationId' = $1 and payload->>'reason' = 'requested'",
+            &[&conv.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        healed, 1,
+        "stale idle heartbeat must self-heal a missed sandbox release"
+    );
     // 5: a command waits on the person (Deyao, 2026-11-18: the list's needs-you mark), held or idle, then no longer
     sup.heartbeat_waiting(None, HeartbeatState::Held, None, true).await;
     let c = w.a.pigeon().person(ALICE).get_conversation(conv).await.unwrap();

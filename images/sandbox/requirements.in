@@ -24,3 +24,16 @@ weasyprint
 pymupdf<2
 reportlab
 yt-dlp[default]
+# Commonly installed by YYC AI agents (scanned from 60d magpie-pg history, 2026-12-16)
+scipy
+segno
+youtube-transcript-api
+cairosvg
+icalendar
+recurring-ical-events
+lunardate
+pyotp
+pdf2docx
+opencv-python-headless
+imageio-ffmpeg
+bgutil-ytdlp-pot-provider

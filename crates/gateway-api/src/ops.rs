@@ -134,8 +134,12 @@ pub struct DeniedHost {
 #[serde(rename_all = "camelCase")]
 pub struct Recent {
     pub model_errors: u64,
+    #[serde(default)]
+    pub tool_errors: u64,
     pub blocked: u64,
     pub list: Vec<RecentEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_list: Vec<RecentEvent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

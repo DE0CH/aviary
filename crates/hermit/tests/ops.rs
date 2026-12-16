@@ -506,8 +506,12 @@ async fn the_snapshot_now_and_history_from_every_source() {
         .collect();
     assert!(whats.contains(&"sandbox start failed"), "{whats:?}");
     assert!(whats.contains(&"host_lost"), "{whats:?}");
-    // egress's failed call reaches the page whole: which tool, why, what was asked, the conversation
-    let tool = d["recent"]["list"]
+    // egress's failed tool call reaches History whole (toolList, never top-level list): which tool, why, what was asked
+    assert!(
+        !whats.contains(&"tools 502"),
+        "agent-visible tool errors must stay out of top-level recent.list: {whats:?}"
+    );
+    let tool = d["recent"]["toolList"]
         .as_array()
         .unwrap()
         .iter()

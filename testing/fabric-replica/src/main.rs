@@ -687,7 +687,88 @@ async fn check_delete_paused(c: &Client, cfg: &hermit::config::Config) -> Result
     Ok("a paused sandbox deleted".into())
 }
 
-const CHECKS: [&str; 4] = ["egress", "pause", "freeze", "delete-paused"];
+async fn check_template_restore(c: &Client, cfg: &hermit::config::Config) -> Result<String> {
+    let mut sp_tpl = spec(cfg, "sbx-tpl", 14)?;
+    sp_tpl.env = Env(vec![(
+        "HTTP_PROXY".into(),
+        "http://sbx:hst1.replica@127.0.0.1:9".into(),
+    )]);
+    let img_dir = format!("/var/lib/sbx/images/{}", sp_tpl.image);
+    let tpl_dir = format!("{img_dir}/template-ckpt");
+    let tpl_meta = format!("{img_dir}/template-meta.json");
+    let _ = fs::remove_dir_all(&tpl_dir);
+    let _ = fs::remove_file(&tpl_meta);
+    let _ = c.delete("sbx-tpl").await;
+    let _ = fs::remove_file("/var/log/sbx/sbx-tpl.log");
+    let _ = fs::remove_file("/var/log/sbx/sbx-tpltest.log");
+
+    c.create(&sp_tpl).await.context("create sbx-tpl")?;
+    if wait_tries("sbx-tpl", 0, 30).await?.is_empty() {
+        let _ = c.delete("sbx-tpl").await;
+        bail!("the template init logged no try in 30 s");
+    }
+    c.pause("sbx-tpl").await.context("pause sbx-tpl")?;
+    let before = init_tries("sbx-tpl", 0)?.into_iter().max().unwrap_or(0);
+    fs::create_dir_all(&tpl_dir).context("mkdir template-ckpt")?;
+    let ckpt = run(Command::new("runsc").args([
+        "--root",
+        RUNSC_ROOT,
+        "--platform=systrap",
+        "--network=sandbox",
+        "--overlay2=none",
+        "--host-uds=none",
+        "--host-fifo=none",
+        "--net-raw",
+        "--allow-packet-socket-write",
+        "--allow-suid",
+        "checkpoint",
+        "--image-path",
+        &tpl_dir,
+        "sbx-tpl",
+    ]));
+    let _ = c.delete("sbx-tpl").await;
+    if let Err(e) = ckpt {
+        let _ = fs::remove_dir_all(&tpl_dir);
+        return Err(e.context("runsc checkpoint template"));
+    }
+    let direct = cfg.file.fabric.egress_ports.is_empty();
+    let meta = format!(r#"{{"directEgress":{direct},"workspace":true,"drive":false,"cpuFeatures":""}}"#);
+    fs::write(&tpl_meta, meta).context("write template-meta.json")?;
+
+    let t0 = Instant::now();
+    let res = async {
+        let mut sp_new = spec(cfg, "sbx-tpltest", 15)?;
+        sp_new.env = Env(vec![(
+            "HTTP_PROXY".into(),
+            "http://sbx:hst1.replica@127.0.0.1:9".into(),
+        )]);
+        let _ = c.delete("sbx-tpltest").await;
+        c.create(&sp_new).await.context("create sbx-tpltest from template")?;
+        let restore_ms = t0.elapsed().as_millis();
+        let after = wait_tries("sbx-tpltest", 0, 15).await?;
+        let Some(&next) = after.iter().max() else {
+            bail!("restored template init logged no try in 15 s");
+        };
+        if next <= before {
+            bail!("restored template init did not continue past try {before} (saw {after:?})");
+        }
+        let bind = exec("sbx-tpltest", "cat /tmp/.sbx-bind.json").context("read .sbx-bind.json")?;
+        if !bind.contains("\"ip\":") || !bind.contains(".1.15\"") {
+            bail!("unexpected .sbx-bind.json payload: {}", bind.trim());
+        }
+        Ok(format!(
+            "restored from RAM template in {restore_ms} ms: PID 1 tries continued {before} -> {next}"
+        ))
+    }
+    .await;
+
+    let _ = c.delete("sbx-tpltest").await;
+    let _ = fs::remove_dir_all(&tpl_dir);
+    let _ = fs::remove_file(&tpl_meta);
+    res
+}
+
+const CHECKS: [&str; 5] = ["egress", "pause", "freeze", "delete-paused", "template-restore"];
 
 fn check(names: &[String]) -> Result<()> {
     let cfg = config(&Path::new(DIR).join("hermit.json"))?;
@@ -703,6 +784,7 @@ fn check(names: &[String]) -> Result<()> {
                 "pause" => check_pause(&c, &cfg).await,
                 "freeze" => check_freeze(&c, &cfg).await,
                 "delete-paused" => check_delete_paused(&c, &cfg).await,
+                "template-restore" => check_template_restore(&c, &cfg).await,
                 other => bail!("no check {other} ({})", CHECKS.join(", ")),
             }
         });

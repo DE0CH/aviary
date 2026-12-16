@@ -87,6 +87,7 @@
   },
   "recent": {
     "modelErrors": 0,
+    "toolErrors": 0,
     "blocked": 1,
     "list": [
       {
