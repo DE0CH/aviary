@@ -84,7 +84,7 @@
       "bucket": "jarvis4-fabric-images-795109470764"
     },
     "checkpoints": {
-      "enabled": true,
+      "enabled": false,
       "intervalSeconds": 300,
       "rollbackOnVanished": true
     },

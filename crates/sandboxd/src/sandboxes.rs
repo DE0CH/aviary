@@ -796,6 +796,71 @@ impl Sandboxes {
         Ok(dir)
     }
 
+    fn try_restore_template(&self, spec: &Spec, bundle: &str, sc: &mut Scratch, t0: u64) -> bool {
+        let name = spec.name.as_str();
+        let img = spec.image.as_str();
+        let tpl_dir = path!("/var/lib/sbx/images/{img}/template-ckpt");
+        let tpl_meta = path!("/var/lib/sbx/images/{img}/template-meta.json");
+        if !std::fs::metadata(tpl_dir.as_str()).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+        let direct = self.cfg.direct_egress && !self.cfg.hub;
+        let Ok(meta) = read_file(tpl_meta.as_str(), sc.small) else {
+            return false;
+        };
+        if !template_meta_matches(meta, spec, direct) {
+            return false;
+        }
+        let scratch = crate::storage::scratch_dir(name);
+        let bind_path = paths::join(scratch.as_str(), "/tmp/.sbx-bind.json");
+        let mut b = Buf::new(sc.big);
+        write_template_bind_json(&mut b, spec);
+        let (full, len) = (b.full, b.len);
+        if full || crate::util::write_file_atomic(bind_path.as_str(), &sc.big[..len], 0o600).is_err() {
+            return false;
+        }
+        let Ok(log) = log_file(name, false) else {
+            crate::util::remove_file(bind_path.as_str());
+            return false;
+        };
+        let log_offset = log.metadata().map_or(0, |m| m.len());
+        use std::os::fd::AsRawFd;
+        let mut a = [""; 40];
+        let Ok(argv) =
+            runsc::argv(&mut a, &["restore", "--image-path", tpl_dir.as_str(), "--bundle", bundle, "--detach", name])
+        else {
+            crate::util::remove_file(bind_path.as_str());
+            return false;
+        };
+        let Ok(c) = spawn(argv, &[], Io::Null, Io::Fd(log.as_raw_fd()), Io::Fd(log.as_raw_fd())) else {
+            crate::util::remove_file(bind_path.as_str());
+            return false;
+        };
+        drop(log);
+        let mut none = [0u8; 0];
+        let o = collect(&c, &mut none, 60_000);
+        if o.code == 0 {
+            Log::info("sandbox created from template")
+                .s("sandbox", name)
+                .s("ip", spec.ip.as_str())
+                .n("ms", mono_ms() - t0)
+                .emit();
+            return true;
+        }
+        let tail = runsc_log_tail(name, log_offset);
+        Log::error("template restore failed; falling back to cold runsc run")
+            .s("sandbox", name)
+            .n("code", u64::try_from(o.code).unwrap_or(0))
+            .s("tail", tail.as_str())
+            .emit();
+        crate::util::remove_file(bind_path.as_str());
+        let mut d = [""; 40];
+        if let Ok(del) = runsc::argv(&mut d, &["delete", "-force", name]) {
+            quiet(del);
+        }
+        false
+    }
+
     pub fn create(&self, spec: &Spec, sc: &mut Scratch, w: &mut W) -> Res<()> {
         let name = spec.name.as_str();
         let lk = self.lock(name)?;
@@ -809,25 +874,30 @@ impl Sandboxes {
         self.check_ip(spec)?;
         self.check_capacity(spec.memory)?;
         let t0 = mono_ms();
+        let mut from_template = false;
         let r = (|| -> Res<()> {
             let bundle = self.prepare(spec, true, sc)?;
-            let log = log_file(name, false)?;
-            let log_offset = log.metadata().map_or(0, |m| m.len());
-            use std::os::fd::AsRawFd;
-            let mut a = [""; 40];
-            // --detach: runsc returns once the sandbox runs; the sandbox keeps the log file, not a pipe of ours
-            let argv = runsc::argv(&mut a, &["run", "--bundle", bundle.as_str(), "--detach", name])?;
-            let c = spawn(argv, &[], Io::Null, Io::Fd(log.as_raw_fd()), Io::Fd(log.as_raw_fd()))?;
-            drop(log);
-            let mut none = [0u8; 0];
-            let o = collect(&c, &mut none, 5 * 60_000);
-            if o.code != 0 {
-                let tail = runsc_log_tail(name, log_offset);
-                return if tail.is_empty() {
-                    Err(err!(500, "runsc run exited {} (no stderr output)", o.code))
-                } else {
-                    Err(err!(500, "runsc run exited {}: {}", o.code, tail.as_str()))
-                };
+            if self.try_restore_template(spec, bundle.as_str(), sc, t0) {
+                from_template = true;
+            } else {
+                let log = log_file(name, false)?;
+                let log_offset = log.metadata().map_or(0, |m| m.len());
+                use std::os::fd::AsRawFd;
+                let mut a = [""; 40];
+                // --detach: runsc returns once the sandbox runs; the sandbox keeps the log file, not a pipe of ours
+                let argv = runsc::argv(&mut a, &["run", "--bundle", bundle.as_str(), "--detach", name])?;
+                let c = spawn(argv, &[], Io::Null, Io::Fd(log.as_raw_fd()), Io::Fd(log.as_raw_fd()))?;
+                drop(log);
+                let mut none = [0u8; 0];
+                let o = collect(&c, &mut none, 5 * 60_000);
+                if o.code != 0 {
+                    let tail = runsc_log_tail(name, log_offset);
+                    return if tail.is_empty() {
+                        Err(err!(500, "runsc run exited {} (no stderr output)", o.code))
+                    } else {
+                        Err(err!(500, "runsc run exited {}: {}", o.code, tail.as_str()))
+                    };
+                }
             }
             configure_memory_cgroup(name, spec.memory);
             let e = Entry {
@@ -853,7 +923,9 @@ impl Sandboxes {
             self.cleanup(&lk, name, Some(spec.ip.as_str()));
             return Err(e);
         }
-        Log::info("sandbox created").s("sandbox", name).s("ip", spec.ip.as_str()).n("ms", mono_ms() - t0).emit();
+        if !from_template {
+            Log::info("sandbox created").s("sandbox", name).s("ip", spec.ip.as_str()).n("ms", mono_ms() - t0).emit();
+        }
         self.write_one(w, name);
         Ok(())
     }
@@ -1194,12 +1266,13 @@ impl Sandboxes {
             return Err(err!(409, "checkpoint scratch copy failed: {}", tail_chars(cp.err.as_str().trim(), 200)));
         }
 
-        // Checkpoint the paused sandbox (runsc leaves a paused container paused).
+        // Checkpoint the paused sandbox with `--leave-running` so `runsc` does NOT stop/destroy the container.
         let mut b = [""; 40];
         let ckpt_argv = runsc::argv(
             &mut b,
             &[
                 "checkpoint",
+                "--leave-running",
                 "--migrate-to",
                 sink_at.as_str(),
                 "--migrate-downtime",
@@ -1216,13 +1289,15 @@ impl Sandboxes {
             (co.code, err_buf)
         };
 
-        // Resume container immediately before finishing S3 uploads.
+        // Ensure the container is resumed immediately before finishing S3 uploads (`runsc resume` is a no-op if
+        // `--leave-running` already resumed it).
         let mut c = [""; 40];
         let resume_argv = runsc::argv(&mut c, &["resume", name])?;
         let ro = run(resume_argv, sc.small, 30_000)?;
         guard.armed = false;
 
-        if co_code != 0 || ro.code != 0 {
+        let resume_failed = ro.code != 0 && !ro.err.as_str().contains("running");
+        if co_code != 0 || resume_failed {
             let pipe_err = mem.abort_and_report();
             crate::util::remove_file(ckpt_img.as_str());
             let why = if co_code != 0 { co_err.as_str() } else { tail_chars(ro.err.as_str().trim(), 200) };
@@ -2542,6 +2617,63 @@ fn resolve_ws_path(name: &str, rel: &str, allow_missing_leaf: bool) -> Res<Str<5
     Str::from(canon_target.to_str().unwrap_or("")).ok_or_else(|| Error::new(500, "path too long"))
 }
 
+/// Checks whether a pre-baked template checkpoint's `template-meta.json` matches the mount topology,
+/// egress mode, and CPU feature mask of `spec`. Any mismatch safely falls back to cold `runsc run`.
+fn template_meta_matches(meta: &[u8], spec: &Spec, direct_egress: bool) -> bool {
+    if spec.mounts().next().is_some() {
+        return false;
+    }
+    let Ok(Val::Obj(o)) = json::parse(meta) else {
+        return false;
+    };
+    let mut tpl_direct: Option<bool> = None;
+    let mut tpl_ws: Option<bool> = None;
+    let mut tpl_drive: Option<bool> = None;
+    let mut tpl_cpu: Option<Str<512>> = None;
+    let mut tmp = [0u8; 512];
+    if json::object::<Error>(o, |k, v| {
+        if k.is("directEgress") {
+            if let Val::Bool(b) = v {
+                tpl_direct = Some(b);
+            }
+        } else if k.is("workspace") {
+            if let Val::Bool(b) = v {
+                tpl_ws = Some(b);
+            }
+        } else if k.is("drive") {
+            if let Val::Bool(b) = v {
+                tpl_drive = Some(b);
+            }
+        } else if k.is("cpuFeatures")
+            && let Val::Str(s) = v
+            && let Some(decoded) = s.decode(&mut tmp)
+        {
+            tpl_cpu = Str::from(decoded);
+        }
+        Ok(())
+    })
+    .is_err()
+    {
+        return false;
+    }
+    let want_ws = spec.workspace_local || !spec.workspace.is_empty();
+    let want_drive = !spec.drive.is_empty();
+    tpl_direct == Some(direct_egress)
+        && tpl_ws == Some(want_ws)
+        && tpl_drive == Some(want_drive)
+        && tpl_cpu.as_ref().is_some_and(|c| c.as_str() == spec.cpu_features.as_str())
+}
+
+/// Serializes the per-sandbox bind payload written to `/tmp/.sbx-bind.json` before `runsc restore`.
+fn write_template_bind_json(b: &mut Buf, spec: &Spec) {
+    let mut w = W::new(b);
+    w.obj().kstr("ip", spec.ip.as_str()).key("env").obj();
+    for (k, v) in spec.env_pairs() {
+        w.kstr(k, v);
+    }
+    w.end().end();
+}
+
 /// What a list says of `alive`: a receive is alive (hermit judges a migration from both hosts); a running sandbox
 /// while its cgroup holds a process and no send has stopped it.
 fn listed_alive(e: &Entry) -> bool {
@@ -2760,5 +2892,26 @@ mod tests {
         assert_eq!(tail.as_str(), "restoring container failed: mount /run/sbx-sup mismatch | detail: exit 128");
         assert!(!tail.as_str().contains("old line"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn template_meta_matching_and_bind_json() {
+        let body = br#"{"name":"sbx-abc","ip":"10.203.1.42","image":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","env":{"HTTP_PROXY":"http://sbx:tok@10.202.1.1:3128"},"cpu":1,"memory":1073741824,"workspace":"ws-1","workspaceLocal":true,"drive":"drive","cpuFeatures":"avx2,sse4_2"}"#;
+        let spec = super::Spec::parse(body, "10.203.0.0/16").ok().unwrap();
+        let good = br#"{"directEgress":false,"workspace":true,"drive":true,"cpuFeatures":"avx2,sse4_2"}"#;
+        assert!(super::template_meta_matches(good, &spec, false));
+        assert!(!super::template_meta_matches(good, &spec, true));
+        let bad_cpu = br#"{"directEgress":false,"workspace":true,"drive":true,"cpuFeatures":"sse4_2"}"#;
+        assert!(!super::template_meta_matches(bad_cpu, &spec, false));
+        let bad_drive = br#"{"directEgress":false,"workspace":true,"drive":false,"cpuFeatures":"avx2,sse4_2"}"#;
+        assert!(!super::template_meta_matches(bad_drive, &spec, false));
+
+        let mut buf = [0u8; 4096];
+        let mut b = super::Buf::new(&mut buf);
+        super::write_template_bind_json(&mut b, &spec);
+        assert!(!b.full);
+        let s = b.as_str();
+        assert!(s.contains(r#""ip":"10.203.1.42""#), "{s}");
+        assert!(s.contains(r#""HTTP_PROXY":"http://sbx:tok@10.202.1.1:3128""#), "{s}");
     }
 }
