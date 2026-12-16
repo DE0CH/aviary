@@ -358,6 +358,10 @@ async fn put_once(
             ],
         )
         .await?;
+        // Consume any active typing/warm hint for this person now that their sandbox is actually starting,
+        // so the scaler does not double-count both the occupied slot and the stale 120 s hint.
+        t.execute("delete from demand_hints where person = $1", &[&owner])
+            .await?;
         let row = bump(t, id).await?;
         Ok(PutStep::Started(PutSandbox::Starting(row.to_sandbox()), id, !draining))
     })

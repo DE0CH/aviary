@@ -192,7 +192,14 @@ pub async fn plan_in(
     let window = ms(DEMAND_WINDOW);
     let demand = count(
         t.query_one(
-            "select count(*) from demand_hints where at > now() - $1::bigint * interval '1 millisecond'",
+            "select count(*) from demand_hints d
+             where d.at > now() - $1::bigint * interval '1 millisecond'
+               and not exists (
+                 select 1 from sandboxes s
+                 where s.person = d.person
+                   and s.status in ('starting', 'ready')
+                   and greatest(s.created_at, coalesce(s.ready_at, s.created_at)) >= d.at
+               )",
             &[&window],
         )
         .await?,
