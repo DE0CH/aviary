@@ -20,12 +20,12 @@ use crate::limits::{CONNECT_TIMEOUT, POOL_PER_NAME};
 
 /// The variable carrying the proxy and the credential.
 pub const PROXY_VAR: &str = "HTTP_PROXY";
-/// Set to `"1"` during AMI template checkpoint baking so supervisor pauses after runtime init
-/// and awaits per-conversation rebinding from [`TEMPLATE_BIND_PATH`] after `runsc restore`.
+/// Set to `"1"` during template checkpoint baking so supervisor pauses after runtime init
+/// and awaits per-conversation rebinding from [`TEMPLATE_BIND_PATH`] after checkpoint restore.
 pub const TEMPLATE_ENV: &str = "SBX_TEMPLATE";
 /// Sentinel written by supervisor in template mode once runtime/TLS init is complete and ready to checkpoint.
 pub const TEMPLATE_READY_PATH: &str = "/tmp/.sbx-template-ready";
-/// Per-sandbox bind payload written by `sandboxd` onto the restored sandbox's `/tmp` before `runsc restore`.
+/// Per-sandbox bind payload written onto the restored sandbox's `/tmp` before checkpoint restore.
 pub const TEMPLATE_BIND_PATH: &str = "/tmp/.sbx-bind.json";
 /// `HOME` of the agent's processes (uid 1000).
 pub const AGENT_HOME: &str = "/home/sandbox";
@@ -199,7 +199,7 @@ struct TemplateBind {
     env: BTreeMap<String, String>,
 }
 
-/// Reconfigures `eth0` inside gVisor's restored netstack to `ip/32` with the standard fabric default route.
+/// Reconfigures `eth0` inside the sandbox's restored network stack to `ip/32` with the standard default route.
 ///
 /// # Errors
 /// `ip` is not a valid IPv4 address or `ip(8)` failed.
