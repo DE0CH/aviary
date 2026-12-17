@@ -30,11 +30,12 @@ pub fn tag_set(cfg: &Config) -> Value {
     Value::Array(cfg.tags.iter().map(|(k, v)| json!({"Key": k, "Value": v})).collect())
 }
 
-/// The AMI builder's root volume size (GiB): capped at 32 GiB so large sandbox images (11+ GiB unpacked plus the base
-/// OS) never hit ENOSPC during bake, while staying at or below `cfg.disk_gib`.
+/// The AMI builder's target volume size (GiB): matches `cfg.disk_gib` (e.g. 220 GiB) so the baked GPT partition
+/// and ext4 rootfs are already full-sized at boot without relying on runtime online resize. EBS snapshots are sparse
+/// (only written blocks are stored/copied), so baking at full `cfg.disk_gib` adds negligible snapshot cost or time.
 #[must_use]
 pub fn builder_disk_gib(cfg: &Config) -> u32 {
-    cfg.disk_gib.min(32)
+    cfg.disk_gib
 }
 
 /// The S3 URL of an image published to `fabric.aws.imageBucket`, reachable by the AMI builder through the subnet's S3
@@ -541,7 +542,7 @@ mod tests {
             }
         }))
         .unwrap();
-        assert_eq!(builder_disk_gib(&cfg), 32);
+        assert_eq!(builder_disk_gib(&cfg), 220);
         assert_eq!(
             image_bucket_url(&cfg, "abcd").as_deref(),
             Some("https://my-bucket.s3.eu-central-1.amazonaws.com/images/abcd.tar.zst")
