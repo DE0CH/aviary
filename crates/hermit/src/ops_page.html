@@ -313,7 +313,7 @@ function renderHistory(d){
     sb += '<div class="kpis">' + kpi(m.n, "starts (" + m.failed + " failed)") + kpi(m.p50Ms == null ? "–" : secs(m.p50Ms), "start time p50") + kpi(m.p95Ms == null ? "–" : secs(m.p95Ms), "p95") + "</div>";
     if (s.releases && s.releases.length) sb += '<div class="row">' + f("released", s.releases.map(function(x){ return esc(x.reason) + " " + x.n; }).join(", ")) + "</div>";
     sb += rows(s.list, function(x){
-      var what = x.what === "start" ? (x.ok ? '<span class="main okc">start</span>' + f("took", secs(x.ms)) : '<span class="main warmc">start failed</span>' + f("after", secs(x.ms)) + f("why", esc(x.reason || ""))) :
+      var what = x.what === "start" ? (x.ok ? '<span class="main okc">start</span>' + f("took", secs(x.ms)) : '<span class="main bad">start failed</span>' + f("after", secs(x.ms)) + f("why", esc(x.reason || ""))) :
         '<span class="main">release</span>' + f("lived", dur(x.ms / 1000)) + f("why", esc(x.reason || "?"));
       return '<div class="row">' + t(x.at) + what + f("who", who(x.owner)) + (x.host ? f("host", esc(x.host)) : "") + "</div>";
     }, "No sandbox starts or releases in 24 h.");

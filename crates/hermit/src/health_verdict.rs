@@ -4,7 +4,7 @@
 //! What each level means (the flight deck's colours; Deyao, 2026-11-17):
 //! - `problem` (red): a service is lost right now, for everyone or for one person: no pod of a Deployment ready, the
 //!   gateway gone, no egress targets, the budget used up, a host with sandboxes on it not answering, a sandbox stuck
-//!   starting.
+//!   starting, or a sandbox start failure (core computer/sandbox layer unable to start).
 //! - `blind` (magenta): a section of the snapshot could not be read, so what it covers may be fine or down.
 //! - `watch` (amber): still serving, but degraded or worth a look: a Deployment short of pods whose others serve, a
 //!   hermit replica down beside a healthy one, a host that boots slowly or is empty and silent, the scaler's pass
@@ -245,7 +245,7 @@ pub fn health_of(d: &Value, budget_watch: f64, recent_minutes: u32) -> Health {
     let n = |k: &str| r[k].as_u64().unwrap_or(0);
     if n("failedStarts") > 0 {
         add(
-            Level::Watch,
+            Level::Problem,
             "errors",
             format!(
                 "{} failed in the last {recent_minutes} min",
@@ -493,7 +493,7 @@ mod tests {
             ),
             Level::Problem
         );
-        assert_eq!(state(&json!({"at": at(), "recent": {"failedStarts": 1}})), Level::Watch);
+        assert_eq!(state(&json!({"at": at(), "recent": {"failedStarts": 1}})), Level::Problem);
         assert_eq!(
             state(&json!({"at": at(), "recent": {"blocked": 3}})),
             Level::Ok,
@@ -618,8 +618,9 @@ mod tests {
             Level::Problem
         );
 
-        // agent-invisible platform/model errors that are over
-        for k in ["failedStarts", "sandboxCrashes", "modelErrors", "hostErrors"] {
+        // sandbox start failure is red (core service outage); other agent-invisible recent errors are watch
+        assert_eq!(state(&json!({"at": at(), "recent": {"failedStarts": 3}})), Level::Problem);
+        for k in ["sandboxCrashes", "modelErrors", "hostErrors"] {
             assert_eq!(state(&json!({"at": at(), "recent": {k: 3}})), Level::Watch, "{k}");
         }
         // tool/upstream errors are seen by the agent (which can recover) and never trigger a Watch alert
@@ -651,7 +652,7 @@ mod tests {
 
         // blind: its own level, worse than a caution, never a problem; it serialises as "blind"
         let blind = health_of(
-            &json!({"at": at(), "errors": {"hosts": "db"}, "recent": {"failedStarts": 1}, "service": dep("warming", 2)}),
+            &json!({"at": at(), "errors": {"hosts": "db"}, "recent": {"modelErrors": 1}, "service": dep("warming", 2)}),
             0.8,
             15,
         );
