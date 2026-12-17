@@ -8,6 +8,7 @@ pub mod bake;
 pub mod cmds;
 pub mod config;
 pub mod plan;
+pub mod verify;
 
 /// hermit-scaler's inline policy, with placeholders ([`plan::fill_policy`])
 pub const SCALER_POLICY: &str = include_str!("../../../fabric/aws/scaler-policy.json");

@@ -102,6 +102,9 @@ runs:
           echo "::add-mask::$GHCR_TOKEN"
         fi
         cfg="${{ inputs.folder }}/hermit/hermit.json"
+        if ! command -v wg >/dev/null 2>&1; then
+          sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools >/dev/null
+        fi
         rustup toolchain install > /dev/null && cargo build --locked --release -q -p fabric-aws
         fa=target/release/fabric-aws
         if jq -e '.fabric.aws.imageBucket' "$cfg" >/dev/null; then

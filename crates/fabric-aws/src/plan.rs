@@ -10,6 +10,8 @@ pub const SCALER_USER: &str = "hermit-scaler";
 pub const CI_USER: &str = "hermit-ami-ci";
 /// The builder's SSH rule's description: how a later bake finds a rule an earlier one left.
 pub const SSH_RULE: &str = "ami build";
+/// The pre-promote verifier's WireGuard rule's description: how `clear_leftovers` finds a rule an earlier run left.
+pub const VERIFY_WG_RULE: &str = "ami verify";
 
 /// The config's tags plus `extra` (which win over a tag of the same key), sorted by key, as an EC2 `TagSpecification`
 /// for one resource type.
