@@ -789,7 +789,7 @@ pub fn revoke_ssh(aws: &dyn Aws, sg: &str, cidr: &str) -> Result<()> {
     Ok(())
 }
 
-/// Revokes the pre-promote verifier's WireGuard rule for `cidr`.
+/// Revokes the pre-promote verifier's `WireGuard` rule for `cidr`.
 ///
 /// # Errors
 /// An AWS call failed.

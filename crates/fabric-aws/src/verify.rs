@@ -2,7 +2,7 @@
 //!
 //! Before `fabric-aws sync` flips the production Launch Template `$Default` to a newly baked AMI, `verify::ami` boots
 //! one real ephemeral EC2 instance from that candidate AMI with the production `diskGiB` volume, connects to `sandboxd`
-//! over an ephemeral WireGuard + mTLS tunnel, and verifies:
+//! over an ephemeral `WireGuard` + mTLS tunnel, and verifies:
 //! 1. The minimal AMI boots cleanly to `sandboxd` (`GET /v1/host` answers 200).
 //! 2. `diskTotalBytes >= 90% * cfg.disk_gib` and `diskFreeBytes >= 30 GiB` (above `hermit`'s 20 GiB placement floor).
 //! 3. The baked `sandbox.image` digest is present in `host.images` and `runsc` is reported.
@@ -190,6 +190,7 @@ fn wg_keypair() -> Result<(String, String)> {
     Ok((priv_key, pub_key))
 }
 
+#[allow(clippy::too_many_lines)]
 fn generate_mtls(dir: &Path) -> Result<(String, String, String)> {
     let ca_key = dir.join("ca.key");
     let ca_crt = dir.join("ca.crt");
@@ -336,7 +337,7 @@ fn mtls_curl(dir: &Path, method: &str, path: &str, body: Option<&str>) -> Result
 /// real gVisor sandbox create+delete cycle, then terminates the instance and cleans up all temporary rules.
 ///
 /// # Errors
-/// Any AWS, WireGuard, boot, disk, image, or real sandbox start/delete check fails.
+/// Any AWS, `WireGuard`, boot, disk, image, or real sandbox start/delete check fails.
 #[allow(clippy::too_many_lines)]
 pub fn ami(aws: &dyn Aws, cfg: &Config, ami_id: &str, want_digest: &str, log: &mut dyn Write) -> Result<()> {
     let sg =
