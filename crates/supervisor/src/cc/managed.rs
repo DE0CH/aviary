@@ -132,16 +132,61 @@ pub fn discover_dir_skills(skills_dir: &Path) -> BTreeMap<String, String> {
     out
 }
 
-/// Combines org, personal, `/project/.claude/skills`, and `/workspace/.claude/skills` in precedence order.
+/// Optional baked per-org overlay environment directory inside a sandbox image (e.g. `jarvis/sandbox/Dockerfile`
+/// baking `DE0CH/claude-env`). Absent on orgs that use the shared base sandbox image as-is.
+pub const ORG_ENV_DIR: &str = "/opt/aviary/org-env";
+
+/// Discovers `<skill>/SKILL.md` files under a baked per-org overlay directory (supporting both `<dir>/skills/` and
+/// `<dir>/.claude/skills/` layouts).
+#[must_use]
+pub fn discover_org_env_skills(org_env_dir: &Path) -> BTreeMap<String, String> {
+    let direct = discover_dir_skills(&org_env_dir.join("skills"));
+    let dot_claude = discover_dir_skills(&org_env_dir.join(".claude/skills"));
+    merge_skill_layers(&[&direct, &dot_claude])
+}
+
+/// Reads optional `CLAUDE.md` from a baked per-org overlay directory (`<dir>/CLAUDE.md` or `<dir>/.claude/CLAUDE.md`).
+#[must_use]
+pub fn read_org_env_claude_md(org_env_dir: &Path) -> Option<String> {
+    read_project_doc(&org_env_dir.join("CLAUDE.md")).or_else(|| read_project_doc(&org_env_dir.join(".claude/CLAUDE.md")))
+}
+
+/// Enriches a cloned [`hermit_api::sandbox_surface::Claude`] with any baked per-org overlay under `org_env_dir`
+/// (skills + `CLAUDE.md`) plus `/project/.claude/skills` and `/workspace/.claude/skills`.
+///
+/// Preserves the Priority 1F §4 invariant: `managed_claude_md` is never mutated; baked `CLAUDE.md` is merged into the
+/// overridable `personal_claude_md` tier, and `managed_skills` always win on a skill-name collision.
+pub fn enrich_claude_with_org_env(
+    claude: &mut hermit_api::sandbox_surface::Claude,
+    org_env_dir: &Path,
+    project_dir: &Path,
+    workspace_dir: &Path,
+) {
+    let org_env_skills = discover_org_env_skills(org_env_dir);
+    let proj = discover_dir_skills(&project_dir.join(".claude/skills"));
+    let ws = discover_dir_skills(&workspace_dir.join(".claude/skills"));
+    claude.personal_skills =
+        merge_skill_layers(&[&claude.managed_skills, &claude.personal_skills, &org_env_skills, &proj, &ws]);
+    if let Some(org_md) = read_org_env_claude_md(org_env_dir) {
+        claude.personal_claude_md = Some(match claude.personal_claude_md.take() {
+            Some(existing) if !existing.trim().is_empty() => format!("{org_md}\n\n{existing}"),
+            _ => org_md,
+        });
+    }
+}
+
+/// Combines org, personal, baked `/opt/aviary/org-env`, `/project/.claude/skills`, and `/workspace/.claude/skills` in
+/// precedence order.
 #[must_use]
 pub fn all_harness_skills(
     claude: &hermit_api::sandbox_surface::Claude,
     project_dir: &Path,
     workspace_dir: &Path,
 ) -> BTreeMap<String, String> {
+    let org_env = discover_org_env_skills(Path::new(ORG_ENV_DIR));
     let proj = discover_dir_skills(&project_dir.join(".claude/skills"));
     let ws = discover_dir_skills(&workspace_dir.join(".claude/skills"));
-    merge_skill_layers(&[&claude.managed_skills, &claude.personal_skills, &proj, &ws])
+    merge_skill_layers(&[&claude.managed_skills, &claude.personal_skills, &org_env, &proj, &ws])
 }
 
 /// Extracts the `description:` field from a `SKILL.md` YAML frontmatter block, if present.
@@ -1073,5 +1118,49 @@ mod tests {
         assert!(wctx.contains("/workspace/AGENTS.md"));
         assert!(wctx.contains("Always run tests."));
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn org_env_overlay_merges_skills_and_claude_md_without_mutating_managed() {
+        let root = std::env::temp_dir().join(format!("org-env-test-{}", uuid::Uuid::new_v4().simple()));
+        let org_env = root.join("org-env");
+        let proj = root.join("project");
+        let ws = root.join("workspace");
+        std::fs::create_dir_all(org_env.join("skills/icloud-cv")).unwrap();
+        std::fs::create_dir_all(org_env.join("skills/web")).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(org_env.join("skills/icloud-cv/SKILL.md"), "---\ndescription: Edit CV\n---\nbody").unwrap();
+        std::fs::write(org_env.join("skills/web/SKILL.md"), "overlay web shadow").unwrap();
+        std::fs::write(org_env.join("CLAUDE.md"), "Personal baked instructions.").unwrap();
+
+        let mut claude = hermit_api::sandbox_surface::Claude {
+            managed_claude_md: "Org policy.".into(),
+            managed_skills: BTreeMap::from([("web/SKILL.md".into(), "org web".into())]),
+            personal_claude_md: Some("User override.".into()),
+            personal_skills: BTreeMap::new(),
+            project_settings: false,
+            compact_at_images: None,
+        };
+        enrich_claude_with_org_env(&mut claude, &org_env, &proj, &ws);
+        assert_eq!(claude.managed_claude_md, "Org policy.");
+        assert_eq!(claude.personal_skills.get("web/SKILL.md").map(String::as_str), Some("org web"));
+        assert!(claude.personal_skills.contains_key("icloud-cv/SKILL.md"));
+        let pmd = claude.personal_claude_md.as_deref().unwrap();
+        assert!(pmd.contains("Personal baked instructions."));
+        assert!(pmd.contains("User override."));
+
+        let mut no_env = hermit_api::sandbox_surface::Claude {
+            managed_claude_md: "Org policy.".into(),
+            managed_skills: BTreeMap::new(),
+            personal_claude_md: None,
+            personal_skills: BTreeMap::new(),
+            project_settings: false,
+            compact_at_images: None,
+        };
+        enrich_claude_with_org_env(&mut no_env, &root.join("missing"), &proj, &ws);
+        assert!(no_env.personal_claude_md.is_none());
+        assert!(no_env.personal_skills.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

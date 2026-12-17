@@ -2618,9 +2618,16 @@ impl Driver {
                 tracing::warn!(error = %e, "failed to write personal skills");
             }
         }
+        let mut claude_enriched = descriptor.claude.clone();
+        managed::enrich_claude_with_org_env(
+            &mut claude_enriched,
+            Path::new(managed::ORG_ENV_DIR),
+            &self.cfg.project_dir,
+            Path::new(&self.cfg.launch.cwd),
+        );
         let extra_context = managed::overridable_context(
-            descriptor.claude.personal_claude_md.as_deref(),
-            &descriptor.claude.personal_skills,
+            claude_enriched.personal_claude_md.as_deref(),
+            &claude_enriched.personal_skills,
             project_ctx.as_deref(),
             workspace_ctx.as_deref(),
         );
@@ -2672,7 +2679,7 @@ impl Driver {
             workspace: PathBuf::from(&self.cfg.launch.cwd),
             uid: self.cfg.launch.uid,
             gid: self.cfg.launch.gid,
-            claude: descriptor.claude.clone(),
+            claude: claude_enriched,
             models: models.clone(),
             extra_instructions,
             oauth_token,

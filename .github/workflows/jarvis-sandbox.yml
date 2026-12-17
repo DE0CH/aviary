@@ -1,0 +1,80 @@
+name: jarvis-sandbox
+# Pluggable per-org sandbox overlay image builder for Jarvis 4.
+# Layers private DE0CH/claude-env into /opt/aviary/org-env on top of the shared base sandbox image
+# (ghcr.io/de0ch/aviary/sandbox:<base_tag>) and pushes to private ghcr.io/de0ch/aviary/sandbox-jarvis:<tag>.
+on:
+  workflow_dispatch:
+    inputs:
+      base_image:
+        description: "Base sandbox image ref (defaults to jarvis/deploy/hermit/hermit.json sandbox.image base)"
+        required: false
+        default: ""
+        type: string
+  repository_dispatch:
+    types: [claude-env-updated]
+  workflow_call:
+    inputs:
+      base_image:
+        required: true
+        type: string
+    outputs:
+      image:
+        value: ${{ jobs.build.outputs.image }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    environment: jarvis
+    timeout-minutes: 15
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve base image
+        id: base
+        run: |
+          set -euo pipefail
+          base="${{ inputs.base_image }}"
+          if [ -z "$base" ]; then
+            base=$(jq -r '.sandbox.image' jarvis/deploy/hermit/hermit.json)
+          fi
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "Using base image: $base"
+      - name: Checkout private DE0CH/claude-env
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DE0CH/claude-env
+          token: ${{ secrets.CLAUDE_ENV_TOKEN }}
+          path: _claude_env
+          fetch-depth: 1
+      - name: Prepare overlay context
+        id: prep
+        run: |
+          set -euo pipefail
+          env_sha=$(git -C _claude_env rev-parse --short=12 HEAD)
+          rm -rf _claude_env/.git
+          mv _claude_env jarvis/sandbox/org-env
+          base_tag=$(echo "${{ steps.base.outputs.ref }}" | sed -E 's|.*:([^@]+).*|\1|')
+          echo "tag=${base_tag}-${env_sha}" >> "$GITHUB_OUTPUT"
+          echo "Overlay tag: ${base_tag}-${env_sha}"
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push private sandbox-jarvis overlay
+        id: push
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/de0ch/aviary/sandbox-jarvis"
+          tag="${{ steps.prep.outputs.tag }}"
+          docker build \
+            --build-arg "BASE_IMAGE=${{ steps.base.outputs.ref }}" \
+            -f jarvis/sandbox/Dockerfile \
+            -t "${repo}:${tag}" \
+            jarvis/sandbox
+          docker push "${repo}:${tag}"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "${repo}:${tag}")
+          echo "image=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${digest}" | tee -a "$GITHUB_STEP_SUMMARY"
