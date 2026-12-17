@@ -338,15 +338,9 @@ fn mtls_curl(dir: &Path, method: &str, path: &str, body: Option<&str>) -> Result
 /// # Errors
 /// Any AWS, WireGuard, boot, disk, image, or real sandbox start/delete check fails.
 #[allow(clippy::too_many_lines)]
-pub fn ami(
-    aws: &dyn Aws,
-    cfg: &Config,
-    ami_id: &str,
-    want_digest: &str,
-    log: &mut dyn Write,
-) -> Result<()> {
-    let sg = cmds::sg_id(aws, cfg)?
-        .with_context(|| format!("no security group {}; run `fabric-aws sg` first", cfg.name))?;
+pub fn ami(aws: &dyn Aws, cfg: &Config, ami_id: &str, want_digest: &str, log: &mut dyn Write) -> Result<()> {
+    let sg =
+        cmds::sg_id(aws, cfg)?.with_context(|| format!("no security group {}; run `fabric-aws sg` first", cfg.name))?;
     cmds::clear_leftovers(aws, cfg, &sg, log)?;
 
     let tmp = TempDir::new("verify")?;
@@ -431,7 +425,11 @@ pub fn ami(
         .context("no instance id from verify run-instances")?
         .to_owned();
     guard.instance = Some(iid.clone());
-    writeln!(log, "verify-ami: launched ephemeral host {iid} from {ami_id} ({} GiB gp3)", cfg.disk_gib)?;
+    writeln!(
+        log,
+        "verify-ami: launched ephemeral host {iid} from {ami_id} ({} GiB gp3)",
+        cfg.disk_gib
+    )?;
 
     let sleep = |s: u64| std::thread::sleep(Duration::from_secs(s));
     let mut public_ip = String::new();
@@ -452,7 +450,10 @@ pub fn ami(
     let _ = as_root(&["ip", "link", "del", "dev", WG_IFACE])
         .stderr(Stdio::null())
         .status();
-    run(&mut as_root(&["ip", "link", "add", "dev", WG_IFACE, "type", "wireguard"]), "ip link add wg-verify")?;
+    run(
+        &mut as_root(&["ip", "link", "add", "dev", WG_IFACE, "type", "wireguard"]),
+        "ip link add wg-verify",
+    )?;
     guard.wg_up = true;
     run(
         &mut as_root(&[
@@ -476,7 +477,10 @@ pub fn ami(
         &mut as_root(&["ip", "addr", "add", &format!("{CLIENT_WG_IP}/24"), "dev", WG_IFACE]),
         "ip addr add wg-verify",
     )?;
-    run(&mut as_root(&["ip", "link", "set", "up", "dev", WG_IFACE]), "ip link set up wg-verify")?;
+    run(
+        &mut as_root(&["ip", "link", "set", "up", "dev", WG_IFACE]),
+        "ip link set up wg-verify",
+    )?;
 
     // Wait for sandboxd on the booted minimal AMI to answer GET /v1/host.
     let deadline = Instant::now() + Duration::from_secs(180);
