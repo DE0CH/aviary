@@ -367,16 +367,13 @@ pub fn template(aws: &dyn Aws, cfg: &Config, ami: &str, out: &mut dyn Write) -> 
                 &cfg.name,
             ],
         )?;
-        let old: Vec<String> = all["LaunchTemplateVersions"]
+        let mut versions: Vec<u64> = all["LaunchTemplateVersions"]
             .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x["VersionNumber"].as_u64())
-                    .filter(|n| *n != ver)
-                    .map(|n| n.to_string())
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(|x| x["VersionNumber"].as_u64()).filter(|n| *n != ver).collect())
             .unwrap_or_default();
+        // Retain the 1 most-recent previous version so rollback.yml can flip the Launch Template back in seconds.
+        versions.sort_unstable_by(|a, b| b.cmp(a));
+        let old: Vec<String> = versions.into_iter().skip(1).map(|n| n.to_string()).collect();
         if !old.is_empty() {
             let mut args = vec![
                 "ec2".to_owned(),
@@ -408,7 +405,8 @@ pub fn template(aws: &dyn Aws, cfg: &Config, ami: &str, out: &mut dyn Write) -> 
     Ok(())
 }
 
-/// `prune-amis`: deregisters every AMI tagged `app=<tags.app>` but the template's, and deletes their snapshots.
+/// `prune-amis`: keeps the template's current AMI plus the 1 most-recently-created previous AMI (for fast rollback),
+/// deregistering older AMIs tagged `app=<tags.app>` and deleting their snapshots.
 ///
 /// # Errors
 /// An AWS call failed.
@@ -425,11 +423,17 @@ pub fn prune_amis(aws: &dyn Aws, cfg: &Config, out: &mut dyn Write) -> Result<()
             &format!("Name=tag:app,Values={}", cfg.app),
         ],
     )?;
-    for img in v["Images"].as_array().cloned().unwrap_or_default() {
+    let mut others: Vec<Value> = v["Images"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|img| s(&img["ImageId"]).is_some_and(|ami| ami != keep))
+        .collect();
+    others.sort_by(|a, b| s(&b["CreationDate"]).cmp(&s(&a["CreationDate"])));
+    // Keep the 1 newest previous AMI alongside `keep` so rollback.yml can switch back without re-baking.
+    for img in others.into_iter().skip(1) {
         let Some(ami) = s(&img["ImageId"]) else { continue };
-        if ami == keep {
-            continue;
-        }
         call(aws, ["ec2", "deregister-image", "--image-id", &ami])?;
         let snap = s(&img["BlockDeviceMappings"][0]["Ebs"]["SnapshotId"]);
         if let Some(snap) = &snap {

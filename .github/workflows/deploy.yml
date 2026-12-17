@@ -28,6 +28,12 @@ on:
   schedule:
     - cron: "7 */3 * * *"
   workflow_dispatch:
+    inputs:
+      force_sha:
+        description: "Emergency hotfix: deploy this commit SHA on main immediately without waiting for CI ready gate"
+        required: false
+        default: ""
+        type: string
 concurrency:
   group: deploy
   cancel-in-progress: false
@@ -76,8 +82,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SHA: ${{ steps.head.outputs.sha }}
+          FORCE_SHA: ${{ inputs.force_sha || '' }}
         run: |
           set -euo pipefail
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ -n "$FORCE_SHA" ]; then
+            sha=$(git rev-parse "${FORCE_SHA}^{commit}")
+            echo "emergency hotfix force_sha=$sha (skipping aviary-deploy ready gate)"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           again=()
           if [ "${{ github.event_name }}" = schedule ]; then again=(--again); fi
           out=$(tools/aviary-deploy/target/release/aviary-deploy ready "$SHA" "$PARTS" "${again[@]}")

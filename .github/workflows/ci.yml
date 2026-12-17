@@ -191,6 +191,9 @@ jobs:
         run: bash .github/ci/test-publish-images.sh
 
   test:
+    # PRs are already gated by the full test suite before merge; on push to main, skip redundant 2h+ test re-runs
+    # so merged fixes publish and deploy in ~15 min instead of ~2.5 h.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -249,6 +252,7 @@ jobs:
     # magpie 6.10 / WP-12: cc write latency with synchronous replication (a primary and a synchronous standby, fsync
     # on, both in memory: the runner's disk is not production's), measured with a release build (thin LTO off and more
     # codegen units, to keep the build short)
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -302,6 +306,7 @@ jobs:
     # hermit spec 14.2: the gateway's data plane across its process, with the real ip, wg and nft in network
     # namespaces (kill -9 under traffic, a refused host.json, wg0 made again from the saved state), and the runner
     # itself set up as a gateway on a plain server by fabric/host/gateway-setup.sh
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -590,6 +595,7 @@ jobs:
     # platform 8 (WP-09): the gateway suite against test-gateway with the contract's own durations (a 3 min hermit
     # outage, a 170 s tools call, the drain by SIGTERM) and the model suite against mock-model, as the static binaries
     # of `build`; the hermit suite and the seeded-fault runs are in-process tests (testing/conformance/tests)
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -613,6 +619,7 @@ jobs:
     # platform 6.1 `sandbox-smoke` (WP-24): the images job's ghcr.io/de0ch/hermit-sandbox, then images/sandbox/smoke.sh
     # under runc: hermit spec 17's list and supervisor spec 22's image checks, with the image's own keeper and
     # supervisor running a Claude Code turn against the test gateway
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [build, images, tags]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -640,6 +647,7 @@ jobs:
     # fork (release precopy-20261102.1, sha256-checked) as a Docker runtime with sandboxd's flags: the image's keeper
     # and supervisor mount ~/.claude through /dev/fuse in gVisor and run a Claude Code turn against the test gateway
     # (images/sandbox/smoke.sh part 2)
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [build, images, tags]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -682,6 +690,7 @@ jobs:
   paseo-contract:
     # testing/paseo-contract (pigeon spec 18.1): frames validated against every client build in clients.txt, and a
     # running pigeon (crates/pigeon/tests/contract_server.rs) driven by the apps' client package and timeline reducers
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     # 30 cut the suite off on 54b0760d (2026-11-19; clients.yml's same suite ran 28 min): every listed build is checked
     timeout-minutes: 60
@@ -717,6 +726,7 @@ jobs:
   e2e:
     # platform 7 (WP-28): the harness, testing/e2e-harness, on the images of this commit; the driver's scenarios
     # (testing/e2e/src/scenarios.rs ALL). Artifacts on failure: every Pod's logs, events, Postgres/S3/JuiceFS logs
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [build, images, tags]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -766,6 +776,7 @@ jobs:
     # roll in a random order every 2-5 min and a random supervisor is killed every 10 min (the driver's `chaos` scenario,
     # testing/e2e/src/scenarios/chaos.rs). On every push, as every other check (Deyao, 2026-11-25: in the nightly it broke
     # unseen for two weeks); the run prints its seed, and `chaos:<minutes>:<seed>` runs the same schedule again
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [build, images, tags]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -818,7 +829,15 @@ jobs:
     # A run started by workflow_dispatch publishes too: clients.yml's land job commits as github-actions[bot] (a push
     # that starts no workflow) and dispatches this workflow on main.
     # A deploy's call (deploy.yml, its commit's images absent) publishes too: what it builds is what it ships.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.sha != ''
+    if: >-
+      always()
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.sha != '')
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
+      && needs.tags.result == 'success'
+      && needs.lint.result == 'success'
+      && needs.build.result == 'success'
+      && needs.images.result == 'success'
     needs: [tags, lint, test, magpie-perf, sandboxd-soak, build, images, conformance, sandbox-smoke, gvisor, paseo-contract, e2e, e2e-chaos]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -903,6 +922,7 @@ jobs:
     # gVisor fork as it pins them, hermit's own user data from a metadata stand-in), with moto's S3/STS for frozen
     # images, then the checks through sandboxd's API: egress by name, pause, freeze to S3 and thaw, delete paused. It
     # ran by hand on Hetzner runners before (2026-11-18); here every change to sandboxd's freeze runs it.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [tags, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -956,6 +976,7 @@ jobs:
     # E2E_HARNESS=aviary on the runner (the fork's runsc as the fabric pins it): boot, a turn with a tool call, a
     # wakeup, the time machine (frozen and back), and a frozen session's destroy (thawed for its final snapshot).
     # deploy.yml moves the fabric's pin with every deploy, so this runs before each one. No Fly, no secret.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: [tags, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 90

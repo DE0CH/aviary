@@ -256,6 +256,40 @@ jobs:
       - name: apply
         if: steps.gate.outputs.run == 'true'
         run: yyc-apply apply --plan plan.md --run "${{ github.run_id }}"
+      - name: rollback EC2 launch template to previous AMI (when retained)
+        if: steps.gate.outputs.run == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets[format('{0}_HERMIT_AMI_AWS_ACCESS_KEY_ID', matrix.prefix)] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[format('{0}_HERMIT_AMI_AWS_SECRET_ACCESS_KEY', matrix.prefix)] }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "AMI AWS credentials not set; skipping Launch Template AMI rollback"
+            exit 0
+          fi
+          cfg="$FOLDER/hermit/hermit.json"
+          region=$(jq -r '.fabric.aws.region // empty' "$cfg")
+          lt=$(jq -r '.fabric.aws.launchTemplate // empty' "$cfg")
+          [ -n "$region" ] && [ -n "$lt" ] || exit 0
+          cur_ver=$(aws ec2 describe-launch-templates --region "$region" --launch-template-names "$lt" \
+            --query 'LaunchTemplates[0].DefaultVersionNumber' --output text)
+          prev_json=$(aws ec2 describe-launch-template-versions --region "$region" --launch-template-name "$lt" \
+            --query "sort_by(LaunchTemplateVersions[?VersionNumber < \`$cur_ver\`], &VersionNumber)[-1].{ver:VersionNumber,ami:LaunchTemplateData.ImageId}" \
+            --output json)
+          prev_ver=$(jq -r '.ver // empty' <<<"$prev_json")
+          prev_ami=$(jq -r '.ami // empty' <<<"$prev_json")
+          if [ -z "$prev_ver" ] || [ -z "$prev_ami" ]; then
+            echo "no previous launch template version found for $lt (current=$cur_ver)"
+            exit 0
+          fi
+          state=$(aws ec2 describe-images --region "$region" --image-ids "$prev_ami" \
+            --query 'Images[0].State' --output text 2>/dev/null || echo "missing")
+          if [ "$state" != "available" ]; then
+            echo "previous AMI $prev_ami (v$prev_ver) is $state; keeping current v$cur_ver"
+            exit 0
+          fi
+          aws ec2 modify-launch-template --region "$region" --launch-template-name "$lt" --default-version "$prev_ver" >/dev/null
+          echo "rolled back Launch Template $lt: v$cur_ver -> v$prev_ver (AMI $prev_ami)"
 
   record:
     needs: [resolve, jarvis, talos-org]

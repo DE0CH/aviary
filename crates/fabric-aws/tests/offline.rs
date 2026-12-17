@@ -193,9 +193,21 @@ fn only_the_disk_differs_without_a_bake() {
 
 #[test]
 fn template_takes_the_configs_subnet_and_tags_and_deletes_old_versions() {
-    let aws = deployed(D, 40);
+    let aws = deployed(D, 40)
+        .on(
+            &["describe-launch-template-versions"],
+            json!({"LaunchTemplateVersions": [{"VersionNumber": 1}, {"VersionNumber": 2}, {"VersionNumber": 3}]}),
+        )
+        .on(
+            &["create-launch-template-version"],
+            json!({"LaunchTemplateVersion": {"VersionNumber": 3}}),
+        )
+        .on(
+            &["describe-launch-templates"],
+            json!({"LaunchTemplates": [{"LaunchTemplateId": "lt-0abc", "DefaultVersionNumber": 3}]}),
+        );
     let out = text(|o| cmds::template(&aws, &config(|_| {}), "ami-0new", o).unwrap());
-    assert_eq!(out, "lt-0abc\t2\n");
+    assert_eq!(out, "lt-0abc\t3\n");
     let data = arg_json(
         &aws.call_with("create-launch-template-version --launch-template-name test-host"),
         "--launch-template-data",
@@ -218,8 +230,27 @@ fn template_takes_the_configs_subnet_and_tags_and_deletes_old_versions() {
             .unwrap()
             .contains(&json!({"Key": "deployment", "Value": "example"}))
     );
-    assert!(aws.has("modify-launch-template --launch-template-name test-host --default-version 2"));
+    assert!(aws.has("modify-launch-template --launch-template-name test-host --default-version 3"));
+    // Version 2 is retained as the 1 previous rollback version; only version 1 is deleted.
     assert!(aws.has("delete-launch-template-versions --launch-template-name test-host --versions 1"));
+}
+
+#[test]
+fn prune_amis_keeps_current_and_one_previous_ami() {
+    let aws = deployed(D, 40).on(
+        &["describe-images"],
+        json!({"Images": [
+            {"ImageId": "ami-0cur", "CreationDate": "2026-12-17T03:00:00Z", "BlockDeviceMappings": [{"Ebs": {"SnapshotId": "snap-cur"}}]},
+            {"ImageId": "ami-0prev", "CreationDate": "2026-12-17T02:00:00Z", "BlockDeviceMappings": [{"Ebs": {"SnapshotId": "snap-prev"}}]},
+            {"ImageId": "ami-0old", "CreationDate": "2026-12-17T01:00:00Z", "BlockDeviceMappings": [{"Ebs": {"SnapshotId": "snap-old"}}]}
+        ]}),
+    );
+    let out = text(|o| cmds::prune_amis(&aws, &config(|_| {}), o).unwrap());
+    assert_eq!(out, "deleted ami-0old snap-old\n");
+    assert!(!aws.has("deregister-image --image-id ami-0cur"));
+    assert!(!aws.has("deregister-image --image-id ami-0prev"));
+    assert!(aws.has("deregister-image --image-id ami-0old"));
+    assert!(aws.has("delete-snapshot --snapshot-id snap-old"));
 }
 
 #[test]
