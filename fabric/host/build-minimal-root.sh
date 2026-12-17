@@ -57,7 +57,7 @@ else
   echo "build-minimal-root: built $KERNEL_OUT ($(stat -c%s "$KERNEL_OUT") bytes)"
 fi
 
-# 2. Partition target EBS device with GPT:
+# 2. Partition target EBS device (provisioned at full fabric.aws.diskGiB) with GPT:
 #    - Partition 1: 64 MiB FAT32 EFI System Partition (holds \EFI\BOOT\BOOTX64.EFI)
 #    - Partition 2: remainder ext4 rootfs with fixed deterministic PARTUUID (no initramfs required)
 sgdisk --zap-all "$TARGET_DEV" >/dev/null
