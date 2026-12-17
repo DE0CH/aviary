@@ -493,7 +493,10 @@ mod tests {
             ),
             Level::Problem
         );
-        assert_eq!(state(&json!({"at": at(), "recent": {"failedStarts": 1}})), Level::Problem);
+        assert_eq!(
+            state(&json!({"at": at(), "recent": {"failedStarts": 1}})),
+            Level::Problem
+        );
         assert_eq!(
             state(&json!({"at": at(), "recent": {"blocked": 3}})),
             Level::Ok,
@@ -619,7 +622,10 @@ mod tests {
         );
 
         // sandbox start failure is red (core service outage); other agent-invisible recent errors are watch
-        assert_eq!(state(&json!({"at": at(), "recent": {"failedStarts": 3}})), Level::Problem);
+        assert_eq!(
+            state(&json!({"at": at(), "recent": {"failedStarts": 3}})),
+            Level::Problem
+        );
         for k in ["sandboxCrashes", "modelErrors", "hostErrors"] {
             assert_eq!(state(&json!({"at": at(), "recent": {k: 3}})), Level::Watch, "{k}");
         }

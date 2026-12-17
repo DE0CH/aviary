@@ -590,7 +590,7 @@ async fn the_snapshot_now_and_history_from_every_source() {
     assert!(has("problem tools: no Deployment"), "{texts:#?}");
     assert!(has("warming magpie: rolling out"), "{texts:#?}");
     assert!(has("warming Host aws-2 retiring"), "{texts:#?}");
-    assert!(has("watch 1 sandbox start failed in the last 15 min"), "{texts:#?}");
+    assert!(has("problem 1 sandbox start failed in the last 15 min"), "{texts:#?}");
     assert!(has("watch 1 host or move error in the last 15 min"), "{texts:#?}");
     assert_eq!(d["health"]["findings"][0]["level"], "problem");
 
