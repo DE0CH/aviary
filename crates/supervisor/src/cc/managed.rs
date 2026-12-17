@@ -148,7 +148,8 @@ pub fn discover_org_env_skills(org_env_dir: &Path) -> BTreeMap<String, String> {
 /// Reads optional `CLAUDE.md` from a baked per-org overlay directory (`<dir>/CLAUDE.md` or `<dir>/.claude/CLAUDE.md`).
 #[must_use]
 pub fn read_org_env_claude_md(org_env_dir: &Path) -> Option<String> {
-    read_project_doc(&org_env_dir.join("CLAUDE.md")).or_else(|| read_project_doc(&org_env_dir.join(".claude/CLAUDE.md")))
+    read_project_doc(&org_env_dir.join("CLAUDE.md"))
+        .or_else(|| read_project_doc(&org_env_dir.join(".claude/CLAUDE.md")))
 }
 
 /// Enriches a cloned [`hermit_api::sandbox_surface::Claude`] with any baked per-org overlay under `org_env_dir`
@@ -165,8 +166,13 @@ pub fn enrich_claude_with_org_env(
     let org_env_skills = discover_org_env_skills(org_env_dir);
     let proj = discover_dir_skills(&project_dir.join(".claude/skills"));
     let ws = discover_dir_skills(&workspace_dir.join(".claude/skills"));
-    claude.personal_skills =
-        merge_skill_layers(&[&claude.managed_skills, &claude.personal_skills, &org_env_skills, &proj, &ws]);
+    claude.personal_skills = merge_skill_layers(&[
+        &claude.managed_skills,
+        &claude.personal_skills,
+        &org_env_skills,
+        &proj,
+        &ws,
+    ]);
     if let Some(org_md) = read_org_env_claude_md(org_env_dir) {
         claude.personal_claude_md = Some(match claude.personal_claude_md.take() {
             Some(existing) if !existing.trim().is_empty() => format!("{org_md}\n\n{existing}"),
@@ -1130,7 +1136,11 @@ mod tests {
         std::fs::create_dir_all(org_env.join("skills/web")).unwrap();
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(org_env.join("skills/icloud-cv/SKILL.md"), "---\ndescription: Edit CV\n---\nbody").unwrap();
+        std::fs::write(
+            org_env.join("skills/icloud-cv/SKILL.md"),
+            "---\ndescription: Edit CV\n---\nbody",
+        )
+        .unwrap();
         std::fs::write(org_env.join("skills/web/SKILL.md"), "overlay web shadow").unwrap();
         std::fs::write(org_env.join("CLAUDE.md"), "Personal baked instructions.").unwrap();
 
@@ -1144,7 +1154,10 @@ mod tests {
         };
         enrich_claude_with_org_env(&mut claude, &org_env, &proj, &ws);
         assert_eq!(claude.managed_claude_md, "Org policy.");
-        assert_eq!(claude.personal_skills.get("web/SKILL.md").map(String::as_str), Some("org web"));
+        assert_eq!(
+            claude.personal_skills.get("web/SKILL.md").map(String::as_str),
+            Some("org web")
+        );
         assert!(claude.personal_skills.contains_key("icloud-cv/SKILL.md"));
         let pmd = claude.personal_claude_md.as_deref().unwrap();
         assert!(pmd.contains("Personal baked instructions."));

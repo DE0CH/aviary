@@ -2621,9 +2621,9 @@ impl Driver {
         let mut claude_enriched = descriptor.claude.clone();
         managed::enrich_claude_with_org_env(
             &mut claude_enriched,
-            Path::new(managed::ORG_ENV_DIR),
+            std::path::Path::new(managed::ORG_ENV_DIR),
             &self.cfg.project_dir,
-            Path::new(&self.cfg.launch.cwd),
+            std::path::Path::new(&self.cfg.launch.cwd),
         );
         let extra_context = managed::overridable_context(
             claude_enriched.personal_claude_md.as_deref(),
