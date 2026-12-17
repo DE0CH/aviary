@@ -63,7 +63,7 @@
       "HTTPS_PROXY": "http://sbx:{token}@{vip}:3128",
       "http_proxy": "http://sbx:{token}@{vip}:3128",
       "https_proxy": "http://sbx:{token}@{vip}:3128",
-      "AVIARY_SECRETS_URL": "http://sbx:{token}@{vip}:3128/kernel"
+      "AVIARY_SECRETS_URL": "http://sbx:{token}@kernel"
     }
   },
   "fabric": {

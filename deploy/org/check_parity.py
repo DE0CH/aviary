@@ -197,6 +197,26 @@ def main():
     if ami_idx == -1 or apply_idx == -1 or ami_idx > apply_idx:
         errors.append(".github/actions/talos-deploy/action.yml: host AMI bake must run BEFORE yyc-apply apply")
 
+    # 7. Cross-file egress/hermit contract: AVIARY_SECRETS_URL must use authority routing matching an egress.json route
+    for org in ORGS:
+        h_cfg = json.load(open(os.path.join(ROOT, org, "deploy/hermit/hermit.json")))
+        e_cfg = json.load(open(os.path.join(ROOT, org, "deploy/egress/egress.json")))
+        sec_url = ((h_cfg.get("sandbox") or {}).get("env") or {}).get("AVIARY_SECRETS_URL")
+        if sec_url:
+            routes = {r.get("name") for r in (e_cfg.get("routes") or [])}
+            if "{vip}" in sec_url:
+                errors.append(
+                    f"{org}/deploy/hermit/hermit.json: AVIARY_SECRETS_URL={sec_url!r} uses {{vip}} path routing, "
+                    "but egress routes sandbox routes by authority (use http://sbx:{token}@<route-name>)"
+                )
+            else:
+                host = sec_url.split("@")[-1].split("/")[0].split(":")[0]
+                if host not in routes:
+                    errors.append(
+                        f"{org}/deploy/hermit/hermit.json: AVIARY_SECRETS_URL authority {host!r} "
+                        f"not found in {org}/deploy/egress/egress.json routes ({sorted(routes)})"
+                    )
+
     if errors:
         print("3-org parity check FAILED:", file=sys.stderr)
         for e in errors:

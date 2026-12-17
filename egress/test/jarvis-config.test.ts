@@ -21,4 +21,9 @@ test("jarvis staged egress.json parses with dev blocklist and role-gated kernel 
   assert.equal(neon.harness, "antigravity");
   assert.deepEqual(neon.thinking, ["low", "medium", "high", "xhigh"]);
   assert.deepEqual(neon.visibleTo, ["chendeyao000@gmail.com"]);
+
+  // Anti-drift: hermit.json AVIARY_SECRETS_URL must use authority routing matching the egress.json kernel route
+  const hermitPath = resolve(import.meta.dirname, "../../jarvis/deploy/hermit/hermit.json");
+  const hermitCfg = JSON.parse(readFileSync(hermitPath, "utf8"));
+  assert.equal(hermitCfg.sandbox.env.AVIARY_SECRETS_URL, "http://sbx:{token}@kernel");
 });
