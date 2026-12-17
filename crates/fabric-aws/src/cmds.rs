@@ -3,7 +3,7 @@
 
 use crate::aws::{Aws, AwsError, call};
 use crate::config::Config;
-use crate::plan::{self, Held, SSH_RULE, Verdict};
+use crate::plan::{self, Held, SSH_RULE, VERIFY_WG_RULE, Verdict};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::Write;
@@ -747,15 +747,23 @@ pub fn clear_leftovers(aws: &dyn Aws, cfg: &Config, sg: &str, out: &mut dyn Writ
         .cloned()
         .unwrap_or_default()
     {
-        if p["IpProtocol"] != "tcp" || p["FromPort"] != 22 {
-            continue;
-        }
-        for r in p["IpRanges"].as_array().cloned().unwrap_or_default() {
-            if r["Description"] == SSH_RULE
-                && let Some(cidr) = s(&r["CidrIp"])
-            {
-                revoke_ssh(aws, sg, &cidr)?;
-                writeln!(out, "revoked an earlier bake's SSH rule for {cidr}")?;
+        if p["IpProtocol"] == "tcp" && p["FromPort"] == 22 {
+            for r in p["IpRanges"].as_array().cloned().unwrap_or_default() {
+                if r["Description"] == SSH_RULE
+                    && let Some(cidr) = s(&r["CidrIp"])
+                {
+                    revoke_ssh(aws, sg, &cidr)?;
+                    writeln!(out, "revoked an earlier bake's SSH rule for {cidr}")?;
+                }
+            }
+        } else if p["IpProtocol"] == "udp" && p["FromPort"] == 51820 {
+            for r in p["IpRanges"].as_array().cloned().unwrap_or_default() {
+                if r["Description"] == VERIFY_WG_RULE
+                    && let Some(cidr) = s(&r["CidrIp"])
+                {
+                    revoke_verify_wg(aws, sg, &cidr)?;
+                    writeln!(out, "revoked an earlier verify's WireGuard rule for {cidr}")?;
+                }
             }
         }
     }
@@ -776,6 +784,25 @@ pub fn revoke_ssh(aws: &dyn Aws, sg: &str, cidr: &str) -> Result<()> {
             sg,
             "--ip-permissions",
             &format!("IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{{CidrIp={cidr}}}]"),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Revokes the pre-promote verifier's `WireGuard` rule for `cidr`.
+///
+/// # Errors
+/// An AWS call failed.
+pub fn revoke_verify_wg(aws: &dyn Aws, sg: &str, cidr: &str) -> Result<()> {
+    call(
+        aws,
+        [
+            "ec2",
+            "revoke-security-group-ingress",
+            "--group-id",
+            sg,
+            "--ip-permissions",
+            &format!("IpProtocol=udp,FromPort=51820,ToPort=51820,IpRanges=[{{CidrIp={cidr}}}]"),
         ],
     )?;
     Ok(())

@@ -27,7 +27,7 @@ impl Ghcr {
     }
 }
 
-fn b64(data: &[u8]) -> String {
+pub(crate) fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
@@ -45,10 +45,10 @@ fn b64(data: &[u8]) -> String {
 }
 
 /// A temporary directory, removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Result<TempDir> {
+    pub(crate) fn new(tag: &str) -> Result<TempDir> {
         let p = std::env::temp_dir().join(format!("fabric-aws-{tag}-{}-{}", std::process::id(), now_secs()));
         std::fs::create_dir_all(&p)?;
         Ok(TempDir(p))
@@ -104,7 +104,7 @@ pub fn digest_of(image: &str, ghcr: Option<&Ghcr>) -> Result<String> {
     Ok(d)
 }
 
-fn run(c: &mut Command, what: &str) -> Result<String> {
+pub(crate) fn run(c: &mut Command, what: &str) -> Result<String> {
     let out = c
         .stderr(Stdio::inherit())
         .output()
@@ -130,7 +130,7 @@ fn pipe(mut a: Command, mut b: Command, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn as_root(args: &[&str]) -> Command {
+pub(crate) fn as_root(args: &[&str]) -> Command {
     // SAFETY-free check of the effective uid without libc: /proc/self/status's Uid line
     let root = std::fs::read_to_string("/proc/self/status")
         .ok()

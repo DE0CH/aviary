@@ -10,6 +10,7 @@ use fabric_aws::bake::{self, Bake, Ghcr};
 use fabric_aws::cmds;
 use fabric_aws::config::{Config, release_pin};
 use fabric_aws::plan::{self, Verdict};
+use fabric_aws::verify;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -69,12 +70,22 @@ enum Cmd {
         #[arg(long)]
         host_dir: Option<PathBuf>,
     },
-    /// Make the template's AMI hold the pins: bake if `check` fails (or --force), then `template` and `prune-amis`
+    /// Make the template's AMI hold the pins: bake if `check` fails (or --force), verify on an ephemeral host, then
+    /// `template` and `prune-amis`
     Sync {
         #[command(flatten)]
         bake: BakeArgs,
         #[arg(long)]
         force: bool,
+        /// Emergency escape hatch: skip booting the candidate AMI on an ephemeral host before promoting `$Default`
+        #[arg(long)]
+        skip_verify: bool,
+    },
+    /// Boot one ephemeral host from `ami`, verify disk capacity, baked image, and a real gVisor sandbox start+delete
+    VerifyAmi {
+        ami: String,
+        /// the sandbox image (sandbox.image unless given)
+        image: Option<String>,
     },
     /// A new default launch template version with that AMI; the other versions are deleted
     Template { ami: String },
@@ -170,7 +181,11 @@ fn run(args: &Args) -> Result<u8> {
                 &mut log,
             );
         }
-        Cmd::Sync { bake, force } => {
+        Cmd::Sync {
+            bake,
+            force,
+            skip_verify,
+        } => {
             if !release_pin(&cfg.pin_sandboxd) {
                 writeln!(
                     log,
@@ -179,8 +194,8 @@ fn run(args: &Args) -> Result<u8> {
                 )?;
                 return Ok(3);
             }
+            let want = bake::digest_of(&cfg.pin_image, ghcr.as_ref())?;
             if !force {
-                let want = bake::digest_of(&cfg.pin_image, ghcr.as_ref())?;
                 let want_host = plan::host_recipe_hash(&bake.host_dir)?;
                 match cmds::check_with_host(&aws, &cfg, &want, Some(&want_host))? {
                     v @ Verdict::Ok(_) => return report(&v, &mut out, &mut log),
@@ -196,9 +211,16 @@ fn run(args: &Args) -> Result<u8> {
                 }
             }
             let new = bake::ami(&aws, &cfg, &bake_of(bake), &mut out, &mut log)?;
+            if !skip_verify {
+                verify::ami(&aws, &cfg, &new, &want, &mut log)?;
+            }
             cmds::template(&aws, &cfg, &new, &mut out)?;
             cmds::prune_amis(&aws, &cfg, &mut out)?;
             cmds::current(&aws, &cfg, &mut out)?;
+        }
+        Cmd::VerifyAmi { ami, image } => {
+            let want = bake::digest_of(image.as_deref().unwrap_or(&cfg.pin_image), ghcr.as_ref())?;
+            verify::ami(&aws, &cfg, ami, &want, &mut log)?;
         }
         Cmd::Template { ami } => cmds::template(&aws, &cfg, ami, &mut out)?,
         Cmd::Iam => cmds::iam(&aws, &cfg, &mut out)?,
