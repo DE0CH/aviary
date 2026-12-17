@@ -538,7 +538,7 @@ mod tests {
                 "aws": {
                     "region": "eu-central-1",
                     "subnet": "subnet-12345",
-                    "template": "hermit-host",
+                    "launchTemplate": "hermit-host",
                     "diskGiB": disk_gib,
                     "tags": { "app": "hermit-host" }
                 }
