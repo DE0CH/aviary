@@ -369,7 +369,12 @@ pub fn template(aws: &dyn Aws, cfg: &Config, ami: &str, out: &mut dyn Write) -> 
         )?;
         let mut versions: Vec<u64> = all["LaunchTemplateVersions"]
             .as_array()
-            .map(|a| a.iter().filter_map(|x| x["VersionNumber"].as_u64()).filter(|n| *n != ver).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x["VersionNumber"].as_u64())
+                    .filter(|n| *n != ver)
+                    .collect()
+            })
             .unwrap_or_default();
         // Retain the 1 most-recent previous version so rollback.yml can flip the Launch Template back in seconds.
         versions.sort_unstable_by(|a, b| b.cmp(a));

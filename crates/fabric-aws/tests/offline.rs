@@ -193,7 +193,7 @@ fn only_the_disk_differs_without_a_bake() {
 
 #[test]
 fn template_takes_the_configs_subnet_and_tags_and_deletes_old_versions() {
-    let aws = deployed(D, 40)
+    let aws = Fake::new()
         .on(
             &["describe-launch-template-versions"],
             json!({"LaunchTemplateVersions": [{"VersionNumber": 1}, {"VersionNumber": 2}, {"VersionNumber": 3}]}),
@@ -205,6 +205,10 @@ fn template_takes_the_configs_subnet_and_tags_and_deletes_old_versions() {
         .on(
             &["describe-launch-templates"],
             json!({"LaunchTemplates": [{"LaunchTemplateId": "lt-0abc", "DefaultVersionNumber": 3}]}),
+        )
+        .on(
+            &["describe-security-groups", "group-name"],
+            json!({"SecurityGroups": [{"GroupId": "sg-0abc"}]}),
         );
     let out = text(|o| cmds::template(&aws, &config(|_| {}), "ami-0new", o).unwrap());
     assert_eq!(out, "lt-0abc\t3\n");
