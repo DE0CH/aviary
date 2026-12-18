@@ -307,8 +307,10 @@ jobs:
           [ -n "$token" ]
 
   yyc:
+    # PAUSED 2026-12-18 (YYC teardown): remove `false &&` when restoring yyc-talos.
     needs: [ready, images, jarvis]
     if: >-
+      false &&
       always() && needs.ready.outputs.go == 'true' && needs.images.result == 'success' &&
       (needs.jarvis.result == 'success' || (github.event_name == 'schedule' && needs.jarvis.result == 'skipped'))
     runs-on: ubuntu-24.04
