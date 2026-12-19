@@ -1492,9 +1492,9 @@ pyparsing==3.3.4 \
     --hash=sha256:908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac \
     --hash=sha256:dc235457bb2f8ec8dd7c902195634c4287a65c7a8cd616570a530538299fc260
     # via matplotlib
-pypdf==7.4.0 \
-    --hash=sha256:3a424a03c8eb7fee05a7224b74db97f117b2fadb1627bfdee0cf5b27561492e9 \
-    --hash=sha256:dc7965d25055a11ede1fc1ea5c2a737505c46eb747f702f45b2c696eeaa524ec
+pypdf==7.4.2 \
+    --hash=sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7 \
+    --hash=sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59
     # via -r images/sandbox/requirements.in
 pypdfium2==5.15.2 \
     --hash=sha256:0185193bbdf0cc39f0bf31954c25f12edb81048bcb628ea4fc3dccf8d2ce2aef \
@@ -1842,9 +1842,9 @@ x-wr-timezone==3.0.0 \
     --hash=sha256:6b8cadcda5b81735af7895ba8e07ccfe4463fe0da00cb4e68331c87b77cd86a7 \
     --hash=sha256:f3a81e02747520d2a02268be32db9757d8ee1c23433dc1b56e58f57aa1257e50
     # via recurring-ical-events
-xlsxwriter==3.3.6 \
-    --hash=sha256:685797489e0a88470efa96c433ff463e0991edd136ca85f99811f549947efe0b \
-    --hash=sha256:eca2c42e07de1b00a7c32154661c7b52b198cb0efa37774e3d2c4b5d79125593
+xlsxwriter==3.3.7 \
+    --hash=sha256:2ccfa028fba09a864806f78894f3b225fe8691cf7cdad01c377fbefffafab97e \
+    --hash=sha256:84de3a3305e003b4d5a8dfaa48af9b62dc0f3c8a216bda967d032e9e6ec738ae
     # via
     #   -r images/sandbox/requirements.in
     #   python-pptx
