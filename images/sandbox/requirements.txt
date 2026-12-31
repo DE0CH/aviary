@@ -1855,9 +1855,9 @@ x-wr-timezone==3.0.0 \
     --hash=sha256:6b8cadcda5b81735af7895ba8e07ccfe4463fe0da00cb4e68331c87b77cd86a7 \
     --hash=sha256:f3a81e02747520d2a02268be32db9757d8ee1c23433dc1b56e58f57aa1257e50
     # via recurring-ical-events
-xlsxwriter==3.3.7 \
-    --hash=sha256:2ccfa028fba09a864806f78894f3b225fe8691cf7cdad01c377fbefffafab97e \
-    --hash=sha256:84de3a3305e003b4d5a8dfaa48af9b62dc0f3c8a216bda967d032e9e6ec738ae
+xlsxwriter==3.3.8 \
+    --hash=sha256:a34a7924a26d8c302d3a05f6324e18c76ff65f7b47efd7d0af585b786b79c007 \
+    --hash=sha256:a7c8cf88c9037346e01d669fafed2af75b9def42d562b51cefa58eff39921475
     # via
     #   -r images/sandbox/requirements.in
     #   python-pptx
